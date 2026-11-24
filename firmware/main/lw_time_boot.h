@@ -1,13 +1,10 @@
 /* Little World - boot-time wiring of the effective clock (lw_day) to the rest
  * of the system.
  *
- * Three clocks exist in this firmware and none of them may be presented as
- * something it is not:
- *   1. the hardware hook (lw_hw_time_get) - there is no RTC battery, so it says
- *      "no" and the UI falls back to the labelled demo clock;
- *   2. the SNTP service (lw_time_service in lw_net) - real seconds, but only
- *      after a successful sync, and it goes STALE when the link drops;
- *   3. the demo rehearsal clock - fixed at 19:30, always labelled as a demo.
+ * The board has no battery-backed RTC. The SNTP service can set the effective
+ * clock after a successful sync. When offline, the user can enter local time
+ * for this boot. Until a time is available, the UI labels the rehearsal clock
+ * as a demo. The last network estimate is marked stale when the link drops.
  *
  * lw_day (lw_engine, host tested) is the ONE place that decides which of them is
  * in effect, what the day phase is and which theme follows. This file is the
@@ -27,6 +24,7 @@
 
 #include "lw_day.h"
 #include "lw_services.h"
+#include "lw/lw_time.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -35,6 +33,9 @@ extern "C" {
 /* Initialise to the demo clock. Call once, before the UI starts. */
 void lw_time_boot_init(void);
 
+/* Running uptime counter for both the clock anchor and its readers. */
+uint32_t lw_time_boot_now_ms(void);
+
 /* Apply the service snapshot. Idempotent: calling it with the same state every
  * second must not reset the phase or the hysteresis timer. */
 void lw_time_boot_update(const lw_net_status_t *status, uint32_t now_ms);
@@ -42,6 +43,9 @@ void lw_time_boot_update(const lw_net_status_t *status, uint32_t now_ms);
 /* The platform wall-clock hook. Returns false unless the effective source is
  * trusted (REAL or MANUAL); the caller then shows the demo clock. */
 bool lw_time_boot_get_tm(struct tm *out);
+
+/* Apply local fields for this boot when the device has no trusted sync. */
+bool lw_time_boot_set_manual(lw_date_t date, unsigned hour, unsigned minute);
 
 /* Read-only view for the UI and the console. */
 const lw_day_t *lw_time_boot_day(void);

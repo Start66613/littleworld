@@ -98,7 +98,7 @@ foreach ($job in $jobs) {
     $target = Join-Path $generatedDir ($job.Name + '.c')
 
     $fontArgs = @($genFontsJs, '--font', $job.Font, '--charset', $job.Charset,
-        '--size', $job.Size, '--output', $target)
+        '--size', $job.Size, '--output', $target, '--converter', $lvFontConvJs)
 
 
     if ($Check) {

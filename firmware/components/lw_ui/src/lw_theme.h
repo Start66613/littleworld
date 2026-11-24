@@ -15,7 +15,8 @@ LV_FONT_DECLARE(lw_font_22);
 LV_FONT_DECLARE(lw_font_28);
 LV_FONT_DECLARE(lw_font_44);
 
-#define LW_VERSION "0.2.0-demo"
+#define LW_VERSION "4.25.0"
+#define LW_RELEASE_NAME "Little World V4.25"
 
 #define LW_SCREEN_W 1024
 #define LW_SCREEN_H 600

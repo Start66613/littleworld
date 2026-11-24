@@ -31,7 +31,7 @@ extern "C" {
 typedef enum {
     LW_DAY_SOURCE_INVALID = 0, /* no clock at all: show "--:--" */
     LW_DAY_SOURCE_DEMO = 1,    /* fixed rehearsal clock, never presented as real */
-    LW_DAY_SOURCE_MANUAL = 2,  /* the user set it; survives reboots */
+    LW_DAY_SOURCE_MANUAL = 2,  /* the user set it during this boot */
     LW_DAY_SOURCE_REAL = 3     /* synced this boot (or restored from RTC) */
 } lw_day_source_t;
 

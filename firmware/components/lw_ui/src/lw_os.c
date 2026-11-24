@@ -6,6 +6,8 @@
 #include "lw_apps.h"
 #include "lw_shell.h"
 #include "lw_app_state.h"
+#include "lw_almanac_view.h"
+#include "lw_clock_settings.h"
 #include "lw_ui_content.h"
 #include "lw_ui_clock.h"
 #include "lw_visual_assets.h"
@@ -25,6 +27,9 @@ typedef struct {
     lw_duo_t duo; lw_sprite_t *sprites[2]; const lw_clip_t *clips[2]; lv_obj_t *shadows[2];
     const lw_app_t *legacy;
     lw_rpg_view_t *rpg;
+    lw_almanac_view_t almanac;
+    bool refresh_widgets;
+    lv_obj_t *journal_status;
     lw_os_page_t page; lw_os_overlay_t overlay;
     lv_timer_t *timer; uint32_t last_tick,last_revision,toast_ms,last_clock; lw_wifi_status_t last_wifi;
     unsigned preview_theme,preview_wallpaper,selected_ap,section;
@@ -391,27 +396,30 @@ static lv_obj_t *entry_chip(lv_obj_t *parent,int x,int y,int w,int h,const char 
     register_control(o,id);
     return o;
 }
-/* Gift-edition launcher row on the desktop.  It used to be a bar of five
- * identical pills that sat right on the couple's feet and gave the room's
- * most interesting door - 小冒险, the RPG - the same weight as 设置.  Now the
- * four everyday doors are small chips on the left and 小冒险 gets its own
- * accent card on the right, with the icon and a line that says what it is.
- * The row also moved down to y=486 so it clears the feet; the dock handle at
- * the bottom is untouched. */
+/* The journal and adventure are destinations alongside the everyday apps. */
 static void desktop_entries(void)
 {
     static const lw_os_control_t ids[]={OC_MEMORIES,OC_PET,OC_MUSIC,OC_GAMES};
     static const char *const names[]={"回忆","陪伴","音乐","一起玩"};
     static const lw_os_icon_t icons[]={OS_I_ALBUM,OS_I_HEART,OS_I_MUSIC,OS_I_GAME};
     const int y=486, h=64;
-    for (unsigned i=0;i<4;i++) entry_chip(s->content,96+(int)i*124,y,116,h,names[i],icons[i],ids[i]);
-    lv_obj_t *hero=lw_os_box(s->content,604,y,320,h,0xb87686,20,220);
+    for (unsigned i=0;i<4;i++) entry_chip(s->content,32+(int)i*121,y,116,h,names[i],icons[i],ids[i]);
+
+    lv_obj_t *journal=button(s->content,"",518,y,198,h,OC_ALMANAC,false);
+    lv_obj_set_style_radius(journal,18,0);
+    lv_obj_set_style_bg_color(journal,lv_color_hex(0x385e59),0);
+    lv_obj_set_style_bg_opa(journal,242,0);
+    lw_os_icon(journal,OS_I_LEAF,150,20,26,0xf0e6c9);
+    lw_os_label(journal,"微光手札",&lw_font_22,16,8,135,0xfff9ed);
+    s->journal_status=lw_os_label(journal,"今日散步",&lw_font_18,18,36,132,0xede6d4);
+
+    lv_obj_t *hero=lw_os_box(s->content,728,y,264,h,0xb87686,20,220);
     lv_obj_set_style_border_width(hero,1,0);lv_obj_set_style_border_color(hero,lv_color_hex(0xd9a0ad),0);lv_obj_set_style_border_opa(hero,140,0);
     lv_obj_add_flag(hero,LV_OBJ_FLAG_CLICKABLE);
     lv_obj_set_style_bg_opa(hero,255,LV_STATE_PRESSED);
-    lw_os_icon(hero,OS_I_PLAY,262,20,24,0xfff4f6);
-    lw_os_label(hero,"小冒险",&lw_font_22,20,8,200,0xfff7f8);
-    lw_os_label(hero,"和倩倩一起出门",&lw_font_18,22,36,210,0xf7dbe1);
+    lw_os_icon(hero,OS_I_PLAY,212,20,24,0xfff4f6);
+    lw_os_label(hero,"小冒险",&lw_font_22,20,8,186,0xfff7f8);
+    lw_os_label(hero,"和倩倩一起出门",&lw_font_18,22,36,186,0xf7dbe1);
     lw_os_motion_touch(hero);
     lv_obj_add_event_cb(hero,event_action,LV_EVENT_CLICKED,(void *)(intptr_t)OC_RPG);
     register_control(hero,OC_RPG);
@@ -498,10 +506,13 @@ static void build_settings(void)
         button(panel,"动态与反馈",28,298,580,52,OC_MOTION,false);
     } else if (s->section==4) {
         lw_os_label(panel,"跟着窗外，慢慢过一天。",&lw_font_22,28,94,580,c->text);
-        lw_os_label(panel,lw_ambience_clock_valid() ? "自动使用本机当地时间 · 预览仅本次生效" : "时钟暂不可用 · 当前为演示氛围",&lw_font_18,28,140,580,c->muted);
+        lw_os_label(panel,"桌面与手札共用日期和时间。",&lw_font_18,28,140,580,c->muted);
         static const char *const times[]={"恢复实时","清晨","白天","黄昏","夜晚","深夜"};
         for(unsigned i=0;i<6;i++)button(panel,times[i],28+(int)(i%3)*194,200+(int)(i/3)*64,180,48,(lw_os_control_t)(OC_TIME_AUTO+i),i==0);
-        lw_os_label(panel,"仅改变场景氛围，不改纪念日与宠物存档。",&lw_font_18,28,338,580,c->muted);
+        if (lw_clock_settings_available())
+            button(panel,"手动设置日期与时间",28,330,280,48,OC_TIME_MANUAL,false);
+        else
+            lw_os_label(panel,"场景氛围预览仅本次生效。",&lw_font_18,28,338,580,c->muted);
     } else if (s->section==5) {
         lw_os_icon(panel,OS_I_ALBUM,28,100,58,c->accent);
         lw_os_label(panel,capabilities.storage==LW_SERVICE_READY ? "资源服务已就绪" : "存储卡尚未挂载",&lw_font_22,108,111,480,c->text);
@@ -515,8 +526,8 @@ static void build_settings(void)
         }
         lw_os_label(panel,"关闭动效会保存；减少动态仅本次生效。",&lw_font_18,28,337,580,c->muted);
     } else {
-        lw_os_label(panel,s->section==6 ? "Little World V4.2" : "开发验证",&lw_font_28,28,100,580,c->text);
-        lw_os_label(panel,s->section==6 ? "7 英寸 · 1024 × 600\nESP32-P4 / LVGL 9.5\nWindows 原型 · 硬件功能未在本次验证" : "所有网络与音量为 Windows Mock。\n真实硬件能力由服务适配层独立报告。\n设备诊断由后端提供。",&lw_font_18,28,165,580,c->muted);
+        lw_os_label(panel,s->section==6 ? LW_RELEASE_NAME : "开发验证",&lw_font_28,28,100,580,c->text);
+        lw_os_label(panel,s->section==6 ? "7 英寸 · 1024 × 600\nESP32-P4 / LVGL 9.5\n微光手札 · 本地收藏" : "所有网络与音量为 Windows Mock。\n真实硬件能力由服务适配层独立报告。\n设备诊断由后端提供。",&lw_font_18,28,165,580,c->muted);
         if (s->section==6) button(panel,"开发者选项",28,300,280,50,OC_DEVELOPER,false);
     }
 }
@@ -573,24 +584,31 @@ static void render(void)
     uint32_t render_mark=render_started;
     freeze_begin();
     if (s->legacy && s->legacy->destroy) s->legacy->destroy();
-    s->legacy=NULL; s->mount=NULL; s->rpg=NULL; s->foreground=NULL; s->closing=NULL; s->pull_active=s->pull_moved=false;
+    s->legacy=NULL; s->mount=NULL; s->rpg=NULL; s->journal_status=NULL; s->foreground=NULL; s->closing=NULL; s->pull_active=s->pull_moved=false;
     s->sprites[0]=s->sprites[1]=NULL; s->clips[0]=s->clips[1]=NULL; s->toast=NULL; s->front_actor=2; s->control_panel=NULL;s->dock=s->dock_handle=s->light=NULL; s->lock_sprites[0]=s->lock_sprites[1]=NULL; s->lock_couple=NULL; s->lock_photo_area=s->lock_photo_caption=s->lock_hint=s->lock_photo_img=NULL; s->story_couple=NULL;
     /* s->boot and its sprites are children of the top layer, not of s->root:
      * lv_obj_clean(s->root) cannot touch them, and on the first build the
      * splash is already on the panel while this runs. Clearing the pointers
      * here used to be how the old root-parented overlay was forgotten. */
+    lw_almanac_view_detach(&s->almanac);
     lv_obj_clean(s->root); memset(s->base_controls,0,sizeof(s->base_controls)); memset(s->over_controls,0,sizeof(s->over_controls)); s->over=NULL; s->overlay=OS_OVER_NONE;
     unsigned wallpaper=s->page==OS_THEMES ? s->preview_wallpaper : s->system->prefs.wallpaper;
     s->phase=lw_ambience_phase();if(s->page==OS_DESKTOP || s->page==OS_WORLD || s->page==OS_PET)wallpaper=lw_ambience_wallpaper();
     const lw_os_palette_t *c=palette();
     lw_palette_t app_palette={c->bg,c->lower,c->surface,c->soft,c->text,c->muted,c->line,c->accent,c->deep,c->accent,c->deep,0x8fab9a,0xcfa873,c->line,0xffffff};
     lw_theme_session_palette(&app_palette);
-    lv_obj_t *wall=lw_os_wallpaper(s->root,wallpaper,0,0,1024,600);
-    if (s->painted && s->painted_wallpaper!=wallpaper) lw_os_wallpaper_change(wall,s->painted_wallpaper);
-    s->painted=true; s->painted_wallpaper=wallpaper;
-    s->light=lw_ambience_layer(s->root,0,0);s->content=lw_os_box(s->root,0,0,1024,600,0,0,0);
+    if (s->page==OS_ALMANAC) {
+        lw_os_box(s->root,0,0,1024,600,0xf7f0e2,0,LV_OPA_COVER);
+    } else {
+        lv_obj_t *wall=lw_os_wallpaper(s->root,wallpaper,0,0,1024,600);
+        if (s->painted && s->painted_wallpaper!=wallpaper) lw_os_wallpaper_change(wall,s->painted_wallpaper);
+        s->painted=true; s->painted_wallpaper=wallpaper;
+        s->light=lw_ambience_layer(s->root,0,0);
+    }
+    s->content=lw_os_box(s->root,0,0,1024,600,0,0,0);
     { uint32_t now=lv_tick_get(); s_frames.wall_ms=now-render_mark; render_mark=now; }
     if (s->page==OS_DESKTOP || s->page==OS_WORLD) build_desktop(s->page==OS_WORLD);
+    else if (s->page==OS_ALMANAC) lw_almanac_view_open(&s->almanac,s->content,s->phase);
     else {
         lw_os_box(s->content,0,48,1024,446,palette()->bg,0,252);
         if (s->page==OS_SETTINGS) build_settings(); else if (s->page==OS_THEMES) build_themes();
@@ -601,6 +619,7 @@ static void render(void)
     build_status(); { uint32_t now=lv_tick_get(); s_frames.status_ms=now-render_mark; render_mark=now; }
     build_dock(); if (s->page!=OS_DESKTOP){lv_obj_t *back=icon_button(s->root,OS_I_BACK,840,2,44,OC_HOME);lv_obj_set_style_bg_opa(back,0,0);lv_obj_set_style_border_width(back,0,0);}
     { uint32_t now=lv_tick_get(); s_frames.dock_ms=now-render_mark; render_mark=now; }
+    s->refresh_widgets=true;
     refresh(); update_actors(0); lw_os_motion(s->content,s->page==OS_THEMES ? LW_MOVE_THEME : s->reverse_page ? LW_MOVE_RETURN : LW_MOVE_PAGE); s->reverse_page=false;
     freeze_end();
     { uint32_t now=lv_tick_get(); s_frames.tail_ms=now-render_mark; s_frames.last_total_ms=now-render_started; s_frames.renders++; }
@@ -1073,6 +1092,7 @@ static void show_overlay(lw_os_overlay_t kind)
         lw_os_motion(p,kind==OS_OVER_LETTER ? LW_MOVE_PAPER : LW_MOVE_DIALOG);
     }
     s->building_overlay=false; freeze_end();
+    s->refresh_widgets=true;
     /* The refresh is cheap (0-1 ms measured); the cost lands in the next tick's
      * frame, so it is reported by osperf's frame counters rather than here. */
     refresh();
@@ -1126,10 +1146,12 @@ static void refresh(void)
     static unsigned last_refresh_muted=UINT32_MAX;
     static unsigned last_refresh_wifi_opa=UINT32_MAX;
     unsigned wifi_opa=s->system->wifi==LW_WIFI_CONNECTED ? 255 : s->system->wifi==LW_WIFI_OFF ? 50 : 125;
-    if (s->net_icon && wifi_opa!=last_refresh_wifi_opa) { last_refresh_wifi_opa=wifi_opa; lv_obj_set_style_opa(s->net_icon,wifi_opa,0); }
+    bool force=s->refresh_widgets;
+    s->refresh_widgets=false;
+    if (s->net_icon && (force || wifi_opa!=last_refresh_wifi_opa)) { last_refresh_wifi_opa=wifi_opa; lv_obj_set_style_opa(s->net_icon,wifi_opa,0); }
     if (s->volume_icon && s->mute_badge) {
         unsigned muted=s->system->prefs.muted ? 1u : 0u;
-        if (muted!=last_refresh_muted) {
+        if (force || muted!=last_refresh_muted) {
             last_refresh_muted=muted;
             if (s->system->prefs.muted) { lv_obj_add_flag(s->volume_icon,LV_OBJ_FLAG_HIDDEN); lv_obj_remove_flag(s->mute_badge,LV_OBJ_FLAG_HIDDEN); }
             else { lv_obj_remove_flag(s->volume_icon,LV_OBJ_FLAG_HIDDEN); lv_obj_add_flag(s->mute_badge,LV_OBJ_FLAG_HIDDEN); }
@@ -1143,11 +1165,11 @@ static void refresh(void)
          * guarded on its last written value. */
         if (controls[OC_BRIGHTNESS] && lv_slider_get_value(controls[OC_BRIGHTNESS])!=(int32_t)s->system->prefs.brightness) {lv_slider_set_value(controls[OC_BRIGHTNESS],s->system->prefs.brightness,LV_ANIM_OFF);lv_obj_send_event(controls[OC_BRIGHTNESS],LV_EVENT_REFRESH,NULL);}
         if (controls[OC_VOLUME] && lv_slider_get_value(controls[OC_VOLUME])!=(int32_t)s->system->prefs.volume) {lv_slider_set_value(controls[OC_VOLUME],s->system->prefs.volume,LV_ANIM_OFF);lv_obj_send_event(controls[OC_VOLUME],LV_EVENT_REFRESH,NULL);}
-        if (controls[OC_BRIGHT_VALUE] && s->system->prefs.brightness!=last_refresh_brightness) { last_refresh_brightness=s->system->prefs.brightness; if (available(OC_BRIGHTNESS)) lv_label_set_text_fmt(controls[OC_BRIGHT_VALUE],"%u%%",s->system->prefs.brightness); else lv_label_set_text(controls[OC_BRIGHT_VALUE],"不可用"); }
-        if (controls[OC_VOLUME_VALUE] && s->system->prefs.volume!=last_refresh_volume) { last_refresh_volume=s->system->prefs.volume; if (available(OC_VOLUME)) lv_label_set_text_fmt(controls[OC_VOLUME_VALUE],"%u%%",s->system->prefs.volume); else lv_label_set_text(controls[OC_VOLUME_VALUE],"不可用"); }
+        if (controls[OC_BRIGHT_VALUE] && (force || s->system->prefs.brightness!=last_refresh_brightness)) { last_refresh_brightness=s->system->prefs.brightness; if (available(OC_BRIGHTNESS)) lv_label_set_text_fmt(controls[OC_BRIGHT_VALUE],"%u%%",s->system->prefs.brightness); else lv_label_set_text(controls[OC_BRIGHT_VALUE],"不可用"); }
+        if (controls[OC_VOLUME_VALUE] && (force || s->system->prefs.volume!=last_refresh_volume)) { last_refresh_volume=s->system->prefs.volume; if (available(OC_VOLUME)) lv_label_set_text_fmt(controls[OC_VOLUME_VALUE],"%u%%",s->system->prefs.volume); else lv_label_set_text(controls[OC_VOLUME_VALUE],"不可用"); }
         if (controls[OC_WIFI_STATUS] && s->overlay!=OS_OVER_PASSWORD) {
             const char *text=wifi_text();
-            if (strcmp(text,last_refresh_wifi)!=0) { snprintf(last_refresh_wifi,sizeof(last_refresh_wifi),"%s",text); lv_label_set_text(controls[OC_WIFI_STATUS],text); }
+            if (force || strcmp(text,last_refresh_wifi)!=0) { snprintf(last_refresh_wifi,sizeof(last_refresh_wifi),"%s",text); lv_label_set_text(controls[OC_WIFI_STATUS],text); }
         }
     }
     /* Both skins reflect their toggle, Codex's contribution, kept. */
@@ -1157,8 +1179,8 @@ static void refresh(void)
     unsigned hour=0, minute=0; char qualifier[24]; bool demo=false;
     clock_fields(&hour,&minute,qualifier,sizeof(qualifier),&demo);
     lw_ui_clock_t clock; bool have_clock=lw_ui_clock_read(&clock);
-    lw_date_t d=have_clock ? (lw_date_t){clock.year,(int)clock.month,(int)clock.day} : lw_today();
-    bool clock_changed = hour!=last_refresh_hour || minute!=last_refresh_minute ||
+    lw_date_t d=have_clock && clock.source!=LW_DAY_SOURCE_DEMO ? (lw_date_t){clock.year,(int)clock.month,(int)clock.day} : lw_today();
+    bool clock_changed = force || hour!=last_refresh_hour || minute!=last_refresh_minute ||
         d.day!=last_refresh_day || d.month!=last_refresh_month || d.year!=last_refresh_year ||
         demo!=last_refresh_demo || have_clock!=last_refresh_have_clock ||
         strcmp(qualifier,last_refresh_qualifier)!=0;
@@ -1174,14 +1196,18 @@ static void refresh(void)
          * onto a screen whose whole job is to look calm. */
         if (s->over_controls[OC_LOCK_DATE]) lv_label_set_text_fmt(s->over_controls[OC_LOCK_DATE],"%d 年 %d 月 %d 日",d.year,d.month,d.day);
     }
+    if (s->journal_status && s->almanac.loaded && clock_changed) {
+        const char *status=lw_almanac_claimed(&s->almanac.journal,d)>=0 ? "今日已留存" : "今日散步";
+        if (strcmp(lv_label_get_text(s->journal_status),status)!=0) lv_label_set_text(s->journal_status,status);
+    }
     if (s->over_controls[OC_LOCK_LOVE]) {
         int days=lw_days_between(lw_app_state()->anniversary,d)+1; if (days<1) days=1;
-        if ((unsigned)days!=last_refresh_days) { last_refresh_days=(unsigned)days; lv_label_set_text_fmt(s->over_controls[OC_LOCK_LOVE],"在一起的第 %d 天\n晚安也想对你说。",days); }
+        if (force || (unsigned)days!=last_refresh_days) { last_refresh_days=(unsigned)days; lv_label_set_text_fmt(s->over_controls[OC_LOCK_LOVE],"在一起的第 %d 天\n晚安也想对你说。",days); }
     }
 }
 void lw_os_open(lw_os_page_t page)
 {
-    if (!s || page>OS_RPG || page<OS_DESKTOP || s->system->locked) return;
+    if (!s || page>OS_ALMANAC || page<OS_DESKTOP || s->system->locked) return;
     s->navigation=-1; s->navigation_ms=0;
     if (s->page==OS_THEMES && page!=OS_THEMES) { s->preview_theme=s->system->prefs.theme; s->preview_wallpaper=s->system->prefs.wallpaper; }
     if (page==OS_THEMES && s->page!=OS_THEMES) s->theme_return=s->page;
@@ -1195,6 +1221,9 @@ static void navigate(lw_os_page_t page)
     if (lw_os_motion_get()==LW_MOTION_FULL && s->page!=page) { clear_overlay(); s->navigation=page; s->navigation_ms=70; lw_os_motion_exit(s->content); }
     else lw_os_open(page);
 }
+void lw_os_open_almanac(void) { if (s && !s->system->locked) s->pending=OC_ALMANAC; }
+uint32_t lw_os_almanac_count(void) { return s ? s->almanac.journal.total : 0; }
+
 static void act(int id)
 {
     if (id<0) return;
@@ -1208,6 +1237,8 @@ static void act(int id)
     case OC_GAMES:navigate(OS_GAMES);break;
     case OC_PET:navigate(OS_PET);break;
     case OC_RPG:navigate(OS_RPG);break;
+    case OC_ALMANAC:navigate(OS_ALMANAC);break;
+    case OC_TIME_MANUAL:lw_clock_settings_open(s->root);break;
     case OC_SOFA:navigate(OS_WORLD);break;
     case OC_ROOM_PHOTO:navigate(OS_ALBUM);break;
     case OC_REFRESH:render();break;
@@ -1442,7 +1473,7 @@ static void tick(lv_timer_t *timer)
      * overlay up and no boot in progress returns here - to the ambient
      * screen, never to the screen-off state, which stays a manual
      * choice from the control centre. */
-    if(touching || s->overlay!=OS_OVER_NONE || s->boot || s->system->locked)s->ambient_idle=0;else s->ambient_idle+=dt;
+    if(touching || s->overlay!=OS_OVER_NONE || s->boot || s->system->locked || lw_clock_settings_active())s->ambient_idle=0;else s->ambient_idle+=dt;
     if(s_autolock && s->ambient_idle>=30000) { s->ambient_idle=0; s->system->locked=true; s->system->screen_off=false; show_overlay(OS_OVER_LOCK); }
 #ifdef ESP_PLATFORM
     /* First-boot story (device builds only, like LW_VISUAL_WARM): once
@@ -1453,7 +1484,9 @@ static void tick(lv_timer_t *timer)
     if (!s->story_offered && !s->boot && s->overlay==OS_OVER_NONE && lw_story_progress()<LW_STORY_DONE) { s->story_offered=true; show_overlay(OS_OVER_STORY); }
 #endif
     s->last_clock+=dt; if (s->last_clock>=1000) {
-        s->last_clock=0; refresh();
+        s->last_clock=0;
+        lw_app_state_tick_pet();
+        refresh();
         /* Repaint only when the band actually changes: a per-second render()
          * would rebuild every page 60x more often than the UI needs and is
          * itself a flicker source. lw_ambience_phase() reads the effective
@@ -1465,6 +1498,7 @@ static void tick(lv_timer_t *timer)
          * the tint never changed - measured as the dominant per-second repaint
          * cost on the board. */
         lw_day_phase_t phase=lw_ambience_phase();
+        if (s->page==OS_ALMANAC && s->overlay==OS_OVER_NONE) lw_almanac_view_refresh(&s->almanac,phase);
         if (phase!=s->phase) {
             s->phase=phase;
             if (s->overlay==OS_OVER_NONE && !s->boot && (s->page==OS_DESKTOP || s->page==OS_WORLD || s->page==OS_PET)) render();
@@ -1681,6 +1715,10 @@ void lw_os_gates(lw_os_gate_t *out)
 void lw_os_stop(void)
 {
     if (!s) return;
+    lv_display_t *display=lv_obj_get_display(s->root);
+    lv_display_remove_event_cb_with_user_data(display,first_flush,NULL);
+    lv_display_remove_event_cb_with_user_data(display,render_start_cb,NULL);
+    lv_display_remove_event_cb_with_user_data(display,render_ready_cb,NULL);
     /* The splash lives on the top layer, which outlives s->root: without this
      * it would stay on the panel after the OS is torn down. */
     if (s->boot) lv_obj_delete(s->boot);
@@ -1689,7 +1727,13 @@ void lw_os_stop(void)
     if (s->legacy && s->legacy->destroy) s->legacy->destroy();
     lw_system_save(s->system); lv_screen_load(s->previous); lv_obj_delete(s->root); lv_free(s); s=NULL; lw_visual_assets_shutdown(); lw_theme_session_palette(NULL); lw_shell_bind_host(NULL);
 }
-lv_obj_t *lw_os_control(lw_os_control_t id) { return !s || id>=OC_COUNT ? NULL : s->over_controls[id] ? s->over_controls[id] : s->base_controls[id]; }
+lv_obj_t *lw_os_control(lw_os_control_t id)
+{
+    if (!s || id<0 || id>=OC_COUNT) return NULL;
+    if (s->over_controls[id]) return s->over_controls[id];
+    if (s->base_controls[id]) return s->base_controls[id];
+    return lw_almanac_view_control(&s->almanac,id);
+}
 lv_obj_t *lw_os_root(void) { return s ? s->root : NULL; }
 lw_os_page_t lw_os_page(void) { return s ? s->page : OS_DESKTOP; }
 lw_os_overlay_t lw_os_overlay(void) { return s ? s->overlay : OS_OVER_NONE; }

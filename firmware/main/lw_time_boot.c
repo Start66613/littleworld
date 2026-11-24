@@ -5,6 +5,7 @@
 #include <string.h>
 
 #include "esp_log.h"
+#include "esp_timer.h"
 
 static const char *TAG = "lw_time_boot";
 
@@ -13,6 +14,11 @@ static lw_time_state_t s_last_state;
 static int64_t s_last_utc;
 static bool s_started;
 static char s_report[192];
+
+uint32_t lw_time_boot_now_ms(void)
+{
+    return (uint32_t)(esp_timer_get_time() / 1000);
+}
 
 void lw_time_boot_init(void)
 {
@@ -78,6 +84,16 @@ void lw_time_boot_update(const lw_net_status_t *status, uint32_t now_ms)
     }
 }
 
+bool lw_time_boot_set_manual(lw_date_t date, unsigned hour, unsigned minute)
+{
+    if (!s_started || (s_day.source == LW_DAY_SOURCE_REAL && s_day.trusted) ||
+        hour >= 24 || minute >= 60) {
+        return false;
+    }
+    return lw_day_set_manual(&s_day, date.year, date.month, date.day,
+                             (int)hour, (int)minute, s_day.tz_offset_min, lw_time_boot_now_ms());
+}
+
 bool lw_time_boot_get_tm(struct tm *out)
 {
     if (out == NULL || !s_started) {
@@ -89,7 +105,7 @@ bool lw_time_boot_get_tm(struct tm *out)
     if (!s_day.trusted) {
         return false;
     }
-    uint32_t now_ms = lw_services_now_ms();
+    uint32_t now_ms = lw_time_boot_now_ms();
     int year = 0;
     int month = 0;
     int day_of_month = 0;
@@ -120,7 +136,7 @@ void lw_time_boot_line(char *out, size_t len)
         (void)snprintf(out, len, "not initialised");
         return;
     }
-    uint32_t now_ms = lw_services_now_ms();
+    uint32_t now_ms = lw_time_boot_now_ms();
     char clock[6] = "--:--";
     lw_day_hm(&s_day, now_ms, clock);
     /* "trusted" is the load-bearing word: the screen may show a rehearsal time,
@@ -136,7 +152,7 @@ const char *lw_time_boot_report(void)
     if (!s_started) {
         return "clock: not initialised";
     }
-    uint32_t now_ms = lw_services_now_ms();
+    uint32_t now_ms = lw_time_boot_now_ms();
     char clock[6] = "--:--";
     lw_day_hm(&s_day, now_ms, clock);
     uint32_t next = lw_day_until_next(&s_day, now_ms);
