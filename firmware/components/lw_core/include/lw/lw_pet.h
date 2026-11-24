@@ -45,9 +45,13 @@ typedef struct {
     uint32_t mood_until;  /* unix seconds until the temporary mood expires */
     uint32_t last_interaction;
     uint16_t interactions;
+    /* Runtime fractions carried between ticks. The on-disk record stores whole points. */
+    int16_t fullness_remainder;
+    int16_t energy_remainder;
+    int16_t affection_remainder;
 } lw_pet_t;
 
-/** Start a fresh pet (or restore fields manually and call lw_pet_retick). */
+/** Start a fresh pet. */
 void lw_pet_init(lw_pet_t *pet, uint32_t now);
 
 /** Advance time: decay, sleep/wake, mood. Safe to call with any delta. */

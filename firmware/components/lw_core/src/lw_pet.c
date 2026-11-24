@@ -23,6 +23,25 @@ static uint8_t clamp_u8(int value)
     return (uint8_t)value;
 }
 
+/* A signed remainder lets sleep offset partial awake energy loss before
+ * crediting recovery. All totals fit in int32_t after the 30-day tick cap. */
+static uint8_t advance_stat(uint8_t value, int16_t *remainder, uint32_t delta,
+                            int32_t rate, int32_t period, uint8_t floor)
+{
+    int32_t total = *remainder + (int32_t)delta * rate;
+    int32_t next = value + total / period;
+    if (rate < 0 && next <= floor) {
+        *remainder = 0;
+        return floor;
+    }
+    if (rate > 0 && next >= 100) {
+        *remainder = 0;
+        return 100;
+    }
+    *remainder = (int16_t)(total % period);
+    return (uint8_t)next;
+}
+
 void lw_pet_clamp(lw_pet_t *pet)
 {
     pet->fullness = clamp_u8(pet->fullness);
@@ -74,21 +93,27 @@ void lw_pet_tick(lw_pet_t *pet, uint32_t now)
         }
 
         if (pet->sleeping) {
-            pet->energy = clamp_u8(pet->energy + (int)((delta * ENERGY_REGEN_PER_HOUR) / HOUR));
-            pet->fullness = clamp_u8(pet->fullness - (int)((delta * 4u) / HOUR));
+            pet->energy = advance_stat(pet->energy, &pet->energy_remainder, delta,
+                                       ENERGY_REGEN_PER_HOUR, HOUR, 0);
+            pet->fullness = advance_stat(pet->fullness, &pet->fullness_remainder, delta,
+                                         -4, HOUR, 0);
             if (pet->energy >= 98) {
                 pet->sleeping = 0;
                 pet->last_interaction = now;
             }
         } else {
-            pet->fullness = clamp_u8(pet->fullness - (int)((delta * FULLNESS_DECAY_PER_HOUR) / HOUR));
-            pet->energy = clamp_u8(pet->energy - (int)((delta * ENERGY_DECAY_PER_HOUR) / HOUR));
+            pet->fullness = advance_stat(pet->fullness, &pet->fullness_remainder, delta,
+                                         -FULLNESS_DECAY_PER_HOUR, HOUR, 0);
+            pet->energy = advance_stat(pet->energy, &pet->energy_remainder, delta,
+                                       -ENERGY_DECAY_PER_HOUR, HOUR, 0);
             if (pet->affection > AFFECTION_FLOOR) {
-                pet->affection = clamp_u8(pet->affection - (int)(delta / (6u * HOUR)));
+                pet->affection = advance_stat(pet->affection, &pet->affection_remainder, delta,
+                                              -1, 6u * HOUR, AFFECTION_FLOOR);
             }
         }
         pet->last_update = now;
-    } else if (pet->last_update == 0) {
+    } else {
+        /* Resume from the corrected time without decay for the reversed interval. */
         pet->last_update = now;
     }
 

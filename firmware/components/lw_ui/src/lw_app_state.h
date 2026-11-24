@@ -18,6 +18,12 @@ lw_state_t *lw_app_state(void);
 /** Persist the current state through the platform storage hook. */
 void lw_app_state_save(void);
 
+/** Advance the pet on the shared clock and persist changes to its care state. */
+void lw_app_state_tick_pet(void);
+
+/** Current care timestamp, rebased when switching between real and demo time. */
+uint32_t lw_app_state_pet_time(void);
+
 /** Wipe the save and start over (settings, pet, progress). */
 void lw_app_state_reset(void);
 

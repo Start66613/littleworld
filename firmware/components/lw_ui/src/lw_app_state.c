@@ -7,13 +7,42 @@
 #include "lw/lw_time.h"
 
 #define LW_SAVE_KEY "littleworld"
+#define LW_PET_SAVE_RETRY_SECONDS 60u
 /* 2026-10-25 19:30 local, the demo clock base. */
 #define LW_DEMO_BASE (lw_days_from_civil(2026, 10, 25) * 86400 + 19 * 3600 + 30 * 60)
 
 static lw_state_t s_state;
 static bool s_loaded;
 static bool s_demo_forced;
-static bool s_demo_clock;
+static bool s_pet_save_pending;
+static uint32_t s_pet_save_attempt;
+
+static uint32_t read_clock(bool *demo)
+{
+    const lw_platform_t *platform = lw_platform_get();
+    struct tm tm;
+    if (!s_demo_forced && platform != NULL && platform->get_time != NULL &&
+            platform->get_time(&tm) && tm.tm_year >= 70 && tm.tm_year <= 300 &&
+            tm.tm_mon >= 0 && tm.tm_mon <= 11 && tm.tm_hour >= 0 && tm.tm_hour <= 23 &&
+            tm.tm_min >= 0 && tm.tm_min <= 59 && tm.tm_sec >= 0 && tm.tm_sec <= 59) {
+        lw_date_t date = {tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday};
+        if (lw_date_valid(date)) {
+            uint64_t epoch = (uint64_t)lw_days_from_civil(date.year, date.month, date.day) * 86400u +
+                             tm.tm_hour * 3600 + tm.tm_min * 60 + tm.tm_sec;
+            if (epoch <= UINT32_MAX) {
+                *demo = false;
+                return (uint32_t)epoch;
+            }
+        }
+    }
+
+    uint32_t uptime = 0;
+    if (platform != NULL && platform->uptime_seconds != NULL) {
+        uptime = platform->uptime_seconds();
+    }
+    *demo = true;
+    return (uint32_t)LW_DEMO_BASE + uptime;
+}
 
 void lw_app_state_init(void)
 {
@@ -22,34 +51,25 @@ void lw_app_state_init(void)
     }
     s_loaded = true;
 
-    /* When the board has no clock the UI runs on a demo clock anchored at
-     * LW_DEMO_BASE; the save record must use the same anchor, otherwise the
-     * first pet tick sees a multi-year gap and drains every stat to zero. */
-    uint32_t now = (uint32_t)LW_DEMO_BASE;
-    bool have_time = false;
+    bool demo;
+    uint32_t now = read_clock(&demo);
     const lw_platform_t *platform = lw_platform_get();
-    struct tm tm;
-    if (platform != NULL && platform->get_time != NULL && platform->get_time(&tm)) {
-        now = (uint32_t)(lw_days_from_civil(tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday) * 86400 + tm.tm_hour * 3600 +
-                         tm.tm_min * 60 + tm.tm_sec);
-        have_time = true;
-    }
-
     lw_state_defaults(&s_state, now);
-    if (!have_time) {
-        s_state.settings.demo_clock = 1;
-    }
+    s_state.settings.demo_clock = demo;
 
     uint8_t blob[LW_SAVE_BYTES];
     size_t length = sizeof(blob);
     if (platform != NULL && platform->storage_read != NULL &&
-        platform->storage_read(LW_SAVE_KEY, blob, &length) && lw_save_decode(&s_state, blob, length) == 0) {
-        /* loaded */
+            platform->storage_read(LW_SAVE_KEY, blob, &length) && lw_save_decode(&s_state, blob, length) == 0) {
+        /* A power cycle restarts demo uptime. A real/manual clock tells us
+         * how long the pet was away only when its saved timestamp used it. */
+        if (demo || s_state.settings.demo_clock) {
+            s_state.pet.last_update = now;
+        }
+        s_state.settings.demo_clock = demo;
     } else {
         lw_app_state_save();
     }
-
-    s_demo_clock = s_state.settings.demo_clock ? true : false;
 }
 
 lw_state_t *lw_app_state(void)
@@ -64,16 +84,55 @@ void lw_app_state_save(void)
         return;
     }
     const lw_platform_t *platform = lw_platform_get();
-    if (platform != NULL && platform->storage_write != NULL) {
-        platform->storage_write(LW_SAVE_KEY, blob, sizeof(blob));
+    if (platform != NULL && platform->storage_write != NULL &&
+            platform->storage_write(LW_SAVE_KEY, blob, sizeof(blob))) {
+        s_pet_save_pending = false;
+    }
+}
+
+uint32_t lw_app_state_pet_time(void)
+{
+    bool demo;
+    uint32_t now = read_clock(&demo);
+    if (s_state.settings.demo_clock != (uint8_t)demo) {
+        s_state.pet.last_update = now;
+        s_state.settings.demo_clock = demo;
+    }
+    return now;
+}
+
+void lw_app_state_tick_pet(void)
+{
+    uint32_t now = lw_app_state_pet_time();
+    lw_pet_t *pet = &s_state.pet;
+    lw_pet_t before = *pet;
+    lw_pet_tick(pet, now);
+
+    /* Timestamp and mood updates are runtime-only until a care value changes.
+     * A flash write failure leaves the latest state pending for a later retry. */
+    bool changed = pet->fullness != before.fullness || pet->energy != before.energy ||
+                   pet->affection != before.affection || pet->sleeping != before.sleeping;
+    if (!changed && !s_pet_save_pending) {
+        return;
+    }
+    const lw_platform_t *platform = lw_platform_get();
+    uint32_t uptime = platform != NULL && platform->uptime_seconds != NULL ? platform->uptime_seconds() : now;
+    if (!s_pet_save_pending) {
+        s_pet_save_pending = true;
+        s_pet_save_attempt = uptime - LW_PET_SAVE_RETRY_SECONDS;
+    }
+    if (uptime - s_pet_save_attempt >= LW_PET_SAVE_RETRY_SECONDS) {
+        s_pet_save_attempt = uptime;
+        lw_app_state_save();
     }
 }
 
 void lw_app_state_reset(void)
 {
-    uint32_t now = lw_now();
+    bool demo;
+    uint32_t now = read_clock(&demo);
     lw_state_defaults(&s_state, now);
-    s_demo_clock = false;
+    s_state.settings.demo_clock = demo;
     lw_app_state_save();
 }
 
@@ -84,34 +143,15 @@ void lw_set_demo_clock(bool on)
 
 bool lw_time_is_demo(void)
 {
-    if (s_demo_forced) {
-        return true;
-    }
-    if (s_demo_clock) {
-        return true;
-    }
-    const lw_platform_t *platform = lw_platform_get();
-    struct tm tm;
-    return platform == NULL || platform->get_time == NULL || !platform->get_time(&tm);
+    bool demo;
+    (void)read_clock(&demo);
+    return demo;
 }
 
 uint32_t lw_now(void)
 {
-    if (!lw_time_is_demo()) {
-        const lw_platform_t *platform = lw_platform_get();
-        struct tm tm;
-        if (platform->get_time(&tm)) {
-            return (uint32_t)(lw_days_from_civil(tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday) * 86400 +
-                              tm.tm_hour * 3600 + tm.tm_min * 60 + tm.tm_sec);
-        }
-    }
-
-    uint32_t uptime = 0;
-    const lw_platform_t *platform = lw_platform_get();
-    if (platform != NULL && platform->uptime_seconds != NULL) {
-        uptime = platform->uptime_seconds();
-    }
-    return (uint32_t)LW_DEMO_BASE + uptime;
+    bool demo;
+    return read_clock(&demo);
 }
 
 lw_date_t lw_today(void)

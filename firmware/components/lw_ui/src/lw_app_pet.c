@@ -120,7 +120,7 @@ static void timer_cb(lv_timer_t *timer)
 static void do_action(lw_pet_action_t action, const char *message)
 {
     lw_state_t *state = lw_app_state();
-    uint32_t now = lw_now();
+    uint32_t now = lw_app_state_pet_time();
     if (lw_pet_interact(&state->pet, action, now)) {
         lw_app_state_save();
     }
