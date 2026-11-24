@@ -7,11 +7,10 @@
  */
 #include <stdio.h>
 #include <string.h>
-#include <windows.h>
 
 #include "lvgl.h"
 #include "lw_app_state.h"
-#include "win_display.h"
+#include "host_display.h"
 
 typedef enum { STEP_WAIT, STEP_CLICK, STEP_SWIPE, STEP_CLICK_TEXT, STEP_SHOT, STEP_EXPECT_APP } step_kind_t;
 
@@ -65,7 +64,7 @@ static const step_t s_steps[] = {
     {STEP_CLICK_TEXT, 0, 0, 0, 0, 0, "音乐"},
     {STEP_WAIT, 0, 0, 0, 0, 700, NULL},
     {STEP_SHOT, 0, 0, 0, 0, 0, "12-music"},
-    {STEP_CLICK_TEXT, 0, 0, 0, 0, 0, "游戏"},
+    {STEP_CLICK_TEXT, 0, 0, 0, 0, 0, "一起玩"},
     {STEP_WAIT, 0, 0, 0, 0, 700, NULL},
     {STEP_SHOT, 0, 0, 0, 0, 0, "13-arcade"},
     {STEP_CLICK_TEXT, 0, 0, 0, 0, 0, "2048"},
@@ -120,7 +119,7 @@ static const step_t s_steps[] = {
     {STEP_CLICK_TEXT, 0, 0, 0, 0, 0, "首页"},
     {STEP_WAIT, 0, 0, 0, 0, 600, NULL},
     {STEP_SHOT, 0, 0, 0, 0, 0, "16-home-again"},
-    {STEP_CLICK_TEXT, 0, 0, 0, 0, 0, "游戏"},
+    {STEP_CLICK_TEXT, 0, 0, 0, 0, 0, "一起玩"},
     {STEP_WAIT, 0, 0, 0, 0, 500, NULL},
     {STEP_CLICK_TEXT, 0, 0, 0, 0, 0, "贪吃蛇"},
     {STEP_WAIT, 0, 0, 0, 0, 400, NULL},
@@ -141,13 +140,18 @@ static const step_t s_steps[] = {
     {STEP_WAIT, 0, 0, 0, 0, 500, NULL},
 };
 
+static uint32_t s_script_tick;
+
+static uint32_t script_tick(void)
+{
+    return s_script_tick;
+}
+
 static void pump(int ms)
 {
-    int elapsed = 0;
-    while (elapsed < ms) {
+    for (int elapsed = 0; elapsed < ms; elapsed += 5) {
+        s_script_tick += 5;
         lv_timer_handler();
-        Sleep(5);
-        elapsed += 5;
     }
 }
 
@@ -220,6 +224,8 @@ static int count_objects(lv_obj_t *obj)
 int lw_auto_run(const char *output_dir)
 {
     setvbuf(stdout, NULL, _IONBF, 0);
+    s_script_tick = lv_tick_get();
+    lv_tick_set_cb(script_tick);
     char path[512];
     int failures = 0;
     int missing = 0;
@@ -242,7 +248,7 @@ int lw_auto_run(const char *output_dir)
             }
             break;
         case STEP_SHOT:
-            snprintf(path, sizeof(path), "%s\\%s.bmp", output_dir, step->text);
+            snprintf(path, sizeof(path), "%s/%s.bmp", output_dir, step->text);
             if (lw_host_screenshot_bmp(path) == 0) {
                 printf("saved %s\n", path);
             } else {
@@ -268,8 +274,8 @@ int lw_auto_run(const char *output_dir)
         pump(400);
     }
     int after = count_objects(lv_screen_active());
-    snprintf(path, sizeof(path), "%s\\20-after-cycles.bmp", output_dir);
-    lw_host_screenshot_bmp(path);
+    snprintf(path, sizeof(path), "%s/20-after-cycles.bmp", output_dir);
+    if (lw_host_screenshot_bmp(path) != 0) failures++;
     printf("objects: %d -> %d\n", before, after);
     if (before != after) {
         printf("FAIL: object growth across page switches\n");

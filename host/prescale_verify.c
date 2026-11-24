@@ -27,7 +27,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <windows.h>
+#include "host_runtime.h"
 
 #include "lvgl.h"
 
@@ -44,7 +44,7 @@ static lv_image_dsc_t s_before_dsc;
 static lv_image_dsc_t s_after_dsc;
 static lv_obj_t *s_sprite;
 
-static uint32_t tick_cb(void) { return (uint32_t)GetTickCount(); }
+static uint32_t tick_cb(void) { return (uint32_t)(uint64_t)host_wall_ms(); }
 
 static void flush_cb(lv_display_t *disp, const lv_area_t *area, uint8_t *px_map)
 {

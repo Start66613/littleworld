@@ -1,11 +1,4 @@
-/* Little World - Windows host window + LVGL display driver (Win32 + GDI).
- *
- * No external dependency: LVGL renders into an RGB565 memory buffer and each
- * flush converts the damaged area into a 32-bit DIB which is blitted to the
- * window. Mouse input is fed to an LVGL pointer indev.
- *
- * SPDX-License-Identifier: MIT
- */
+/* LVGL framebuffer, pointer input, screenshots and window entry. SPDX-License-Identifier: MIT */
 #pragma once
 
 #include <stdint.h>
@@ -40,5 +33,7 @@ int lw_host_screenshot_bmp(const char *path);
 /** Open the 1024x600 window and run until it is closed. Returns the process exit code. */
 int lw_host_run_window(void);
 
-/** Process events once (used by the window loop); returns 0 when the window closed. */
-int lw_host_pump_once(void);
+#ifdef _WIN32
+/** Present the affected area of the RGB565 framebuffer in the Win32 window. */
+void lw_host_window_present(const lv_area_t *area, const uint16_t *pixels);
+#endif

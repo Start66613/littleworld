@@ -1,4 +1,4 @@
-/* Little World - Windows host platform implementation (storage, clock, log).
+/* Little World - simulator platform implementation (storage, clock, log).
  *
  * SPDX-License-Identifier: MIT
  */
@@ -6,11 +6,21 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#ifdef _WIN32
 #include <windows.h>
+#endif
+
+#include "host_runtime.h"
 
 #include "lw/lw_platform.h"
 
-static char s_base_dir[MAX_PATH];
+#ifdef _WIN32
+#define DATA_PATH_CAPACITY MAX_PATH
+#else
+#define DATA_PATH_CAPACITY 512
+#endif
+
+static char s_base_dir[DATA_PATH_CAPACITY];
 
 static bool host_get_time(struct tm *out)
 {
@@ -50,7 +60,11 @@ static bool host_get_time(struct tm *out)
         return false;
     }
     struct tm local;
+#ifdef _WIN32
     if (localtime_s(&local, &now) != 0) {
+#else
+    if (localtime_r(&now, &local) == NULL) {
+#endif
         return false;
     }
     *out = local;
@@ -59,12 +73,12 @@ static bool host_get_time(struct tm *out)
 
 static void save_path(char *buffer, size_t size, const char *key)
 {
-    snprintf(buffer, size, "%s\\%s.bin", s_base_dir, key);
+    snprintf(buffer, size, "%s/%s.bin", s_base_dir, key);
 }
 
 static bool host_storage_read(const char *key, void *buffer, size_t *length)
 {
-    char path[MAX_PATH];
+    char path[DATA_PATH_CAPACITY + 64];
     save_path(path, sizeof(path), key);
     FILE *file = fopen(path, "rb");
     if (file == NULL) {
@@ -78,7 +92,7 @@ static bool host_storage_read(const char *key, void *buffer, size_t *length)
 
 static bool host_storage_write(const char *key, const void *buffer, size_t length)
 {
-    char path[MAX_PATH];
+    char path[DATA_PATH_CAPACITY + 64];
     save_path(path, sizeof(path), key);
     FILE *file = fopen(path, "wb");
     if (file == NULL) {
@@ -102,9 +116,10 @@ static const lw_platform_t s_platform = {
     .log = host_log,
 };
 
-void host_platform_init(void)
+void host_platform_init(const char *isolated_path)
 {
-    const char *override=getenv("LW_DATA_DIR");
+    const char *override = isolated_path ? isolated_path : getenv("LW_DATA_DIR");
+#ifdef _WIN32
     char requested[MAX_PATH];
     if (override && override[0]) {
         if (snprintf(requested,sizeof(requested),"%s",override)>=(int)sizeof(requested)) exit(2);
@@ -122,10 +137,15 @@ void host_platform_init(void)
         fprintf(stderr,"Simulator data must be stored on D:. Set LW_DATA_DIR to an existing-parent D-drive directory.\n");
         exit(2);
     }
-    if (!CreateDirectoryA(s_base_dir,NULL) && GetLastError()!=ERROR_ALREADY_EXISTS) {
-        fprintf(stderr,"Cannot create isolated simulator data directory.\n");
-        fprintf(stderr,"  path: %s\n",s_base_dir);
-        fprintf(stderr,"  GetLastError: %lu\n",(unsigned long)GetLastError());
+#else
+    const char *requested = override && *override ? override : "LittleWorld-data";
+    if (snprintf(s_base_dir, sizeof(s_base_dir), "%s", requested) >= (int)sizeof(s_base_dir)) {
+        fputs("Simulator data path is too long.\n", stderr);
+        exit(2);
+    }
+#endif
+    if (!host_ensure_directory(s_base_dir)) {
+        fprintf(stderr, "Cannot create isolated simulator data directory: %s\n", s_base_dir);
         exit(2);
     }
     lw_platform_set(&s_platform);

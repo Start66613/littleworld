@@ -1,4 +1,5 @@
 import importlib.util
+import os
 from pathlib import Path
 import unittest
 from PIL import Image
@@ -7,12 +8,14 @@ PATH = Path(__file__).resolve().parents[1] / "tools/analyze_desktop_pet.py"
 spec = importlib.util.spec_from_file_location("desktop_pet_export", PATH)
 export = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(export)
-SOURCE = Path("D:/Espressif/LittleWorld/sources/DesktopPet")
+SOURCE = Path(os.environ.get("LW_DESKTOP_PET_SOURCE", "D:/Espressif/LittleWorld/sources/DesktopPet"))
 
 
 class DesktopPetExportTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        if "LW_DESKTOP_PET_SOURCE" not in os.environ and not SOURCE.is_dir():
+            raise unittest.SkipTest("private DesktopPet project absent; set LW_DESKTOP_PET_SOURCE to test it")
         cls.clips = {c["name"]: c for c in export.parse_frames(SOURCE)}
 
     def test_runtime_resource_identity_and_animation_count(self):

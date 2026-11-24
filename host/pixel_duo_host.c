@@ -1,12 +1,11 @@
-/* Windows execution proof for real qianqian frames. SPDX-License-Identifier: MIT */
+/* Simulator acceptance for real qianqian frames. SPDX-License-Identifier: MIT */
 #include "pixel_pack.h"
-#include "win_display.h"
+#include "host_display.h"
 #include "lw_app_state.h"
 #include "lw_theme.h"
 #include <math.h>
 #include <stdio.h>
-#include <windows.h>
-#include <psapi.h>
+#include "host_runtime.h"
 
 static uint32_t s_tick;
 static uint32_t fake_tick(void) { return s_tick; }
@@ -20,7 +19,7 @@ static unsigned objects(lv_obj_t *o)
 { unsigned n=1; for (unsigned i=0;i<lv_obj_get_child_count(o);i++) n+=objects(lv_obj_get_child(o,(int32_t)i)); return n; }
 static void shot(const char *dir,const char *name)
 {
-    char path[512]; snprintf(path,sizeof(path),"%s\\%s.bmp",dir,name); advance(40);
+    char path[512]; snprintf(path,sizeof(path),"%s/%s.bmp",dir,name); advance(40);
     CHECK("real screenshot written",lw_host_screenshot_bmp(path)==0);
 }
 typedef struct { lw_duo_t *model; lw_interaction_t kind; int wake_actor; } button_context_t;
@@ -35,12 +34,6 @@ static lv_obj_t *label(lv_obj_t *parent,const char *value,int x,int y,const lv_f
     lv_obj_t *o=lv_label_create(parent); lv_label_set_text(o,value); lv_obj_set_pos(o,x,y);
     lv_obj_set_style_text_font(o,font,0); lv_obj_set_style_text_color(o,lv_color_hex(0x554553),0);
     lv_obj_remove_flag(o,LV_OBJ_FLAG_CLICKABLE); return o;
-}
-static uint64_t filetime(FILETIME value) { return (uint64_t)value.dwLowDateTime|((uint64_t)value.dwHighDateTime<<32); }
-static double cpu_ms(void)
-{
-    FILETIME creation,exit,kernel,user; if (!GetProcessTimes(GetCurrentProcess(),&creation,&exit,&kernel,&user)) return 0;
-    return (double)(filetime(kernel)+filetime(user))/10000.0;
 }
 int lw_pixel_duo_run(const char *pack_path,const char *output)
 {
@@ -82,7 +75,7 @@ int lw_pixel_duo_run(const char *pack_path,const char *output)
         int result=lw_host_run_window(); lw_duo_view_destroy(view); lv_screen_load(previous); lv_obj_delete(screen);
         return lw_pixel_pack_close(pack) ? result : 2;
     }
-    LARGE_INTEGER begin,end,frequency; QueryPerformanceFrequency(&frequency); QueryPerformanceCounter(&begin); double cpu_begin=cpu_ms();
+    double start=host_wall_ms(), cpu_begin=host_cpu_ms();
     CHECK("one room timer plus two paused players",timer_count()==base_timers+3);
     CHECK("only two active frame leases",lw_assets_stats().live_leases==2 && lw_assets_stats().live_bytes==393216);
     shot(output,"01-duo-idle");
@@ -129,13 +122,11 @@ int lw_pixel_duo_run(const char *pack_path,const char *output)
     lv_obj_clean(viewport); view=NULL;
     CHECK("parent deletion also destroys room timer",timer_count()==base_timers && lw_assets_stats().live_leases==0);
     CHECK("pack closes only after all leases return",lw_pixel_pack_close(pack)); pack=NULL;
-    QueryPerformanceCounter(&end); double elapsed=(double)(end.QuadPart-begin.QuadPart)*1000.0/(double)frequency.QuadPart;
-    double used_cpu=cpu_ms()-cpu_begin;
-    PROCESS_MEMORY_COUNTERS memory={0}; memory.cb=sizeof(memory); GetProcessMemoryInfo(GetCurrentProcess(),&memory,sizeof(memory));
-    char path[512]; snprintf(path,sizeof(path),"%s\\runtime-results.json",output); FILE *report=fopen(path,"wb");
+    double elapsed=host_wall_ms()-start, used_cpu=host_cpu_ms()-cpu_begin;
+    char path[512]; snprintf(path,sizeof(path),"%s/runtime-results.json",output); FILE *report=fopen(path,"wb");
     if (report) {
-        fprintf(report,"{\n \"scope\":\"Windows real LVGL P1; qianqian source art and explicit male fixture; not final art or board validation\",\n \"checks\":%d,\n \"failures\":%d,\n \"scene_switches\":100,\n \"pixel_peak_bytes\":%zu,\n \"loaded_frames\":%u,\n \"live_leases_after_exit\":%u,\n \"wall_ms\":%.3f,\n \"process_cpu_ms\":%.3f,\n \"process_peak_working_set_bytes\":%zu,\n \"unthrottled_test\":true,\n \"missing_joint_poses_are_explicit_fallbacks\":true\n}\n",
-                s_checks,s_failures,peak,loaded,lw_assets_stats().live_leases,elapsed,used_cpu,(size_t)memory.PeakWorkingSetSize); fclose(report);
+        fprintf(report,"{\n \"scope\":\"" LW_HOST_PLATFORM " real LVGL P1; qianqian source art and explicit male fixture; not final art or board validation\",\n \"checks\":%d,\n \"failures\":%d,\n \"scene_switches\":100,\n \"pixel_peak_bytes\":%zu,\n \"loaded_frames\":%u,\n \"live_leases_after_exit\":%u,\n \"wall_ms\":%.3f,\n \"process_cpu_ms\":%.3f,\n \"process_peak_working_set_bytes\":%zu,\n \"unthrottled_test\":true,\n \"missing_joint_poses_are_explicit_fallbacks\":true\n}\n",
+                s_checks,s_failures,peak,loaded,lw_assets_stats().live_leases,elapsed,used_cpu,host_peak_working_set_bytes()); fclose(report);
     } else s_failures++;
     lv_screen_load(previous); lv_obj_delete(screen);
     printf("PIXEL DUO: %d checks, %d failures, 100 switches, peak pixels %zu B, wall %.1f ms, CPU %.1f ms.\n",s_checks,s_failures,peak,elapsed,used_cpu);
