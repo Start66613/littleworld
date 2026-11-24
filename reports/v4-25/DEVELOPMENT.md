@@ -1,6 +1,6 @@
 # Little World V4.25 持续开发记录
 
-## 2026-11-25 · 基线与产品决策
+## 2026-11-24 · 基线与产品决策
 
 - 目标硬件为 Waveshare ESP32-P4-WIFI6-Touch-LCD-7B（1024×600，rev3_x）。这是两个人共用的私人桌面世界，日常陪伴、收集和纪念使用同一套本地数据与界面。
 - 已检查 GitHub 公共仓库的 37 个远端分支、全部分支头、提交图、历史开发与板测报告，以及目标分支的 `AGENTS.md`。`main@8af0637` 是全部远端分支的祖先。详细分叉计数见下表。
@@ -10,7 +10,7 @@
 - 参考《动物森友会》的现实时间与日常发现，《星露谷物语》的季节性收藏与家庭感，以及拓麻歌子的照顾回馈。主题、文字和美术均由本项目提供。 [Nintendo](https://animalcrossing.nintendo.com/new-horizons/explore/) · [Stardew Valley](https://www.stardewvalley.net/about/) · [Tamagotchi](https://tamagotchi-official.com/us/series/original/item/01_795/)
 - 第一轮目标为 Linux 实际渲染基线、ESP32-P4 编译基线、核心存档和玩法、美术与触摸界面。第二轮目标为低频渲染刷新、离线时钟和宠物日常，随后用截图、资源检查和回归迭代。
 - 远端读取正常。Git 推送试运行与 GitHub 创建分支均返回 HTTP 403。有效工作在本分支按阶段提交，等待可用的 GitHub 写入路径。
-- 接续时运行 `git status --short --branch`、`git log --oneline test/muse-gift..HEAD` 并查阅本页后续记录。原 Windows 入口见 `README.md`；新增云端命令随各阶段记录更新。
+- 接续时运行 `git status --short --branch`、`git log --oneline origin/test/muse-gift..HEAD` 并查阅本页后续记录。原 Windows 入口见 `README.md`；新增云端命令随各阶段记录更新。
 
 | 分支 | main 独有 | 分支独有 |
 | --- | ---: | ---: |
@@ -51,3 +51,10 @@
 | `test/muse-ambient` | 0 | 138 |
 | `test/muse-gift` | 0 | 144 |
 | `wip/wifi-hosted` | 0 | 160 |
+
+## 交付检查点
+
+- `ccaba64` 确定礼物版本基线；`81c3d52` 完成手札规则和双槽记录；`56843ef` 修复宠物衰减与时钟切换；`a68a6b7` 集成手札、日夜场景和手动校时；`25c96e3` 固定固件构建与版本；`519d68b` 增加 Linux 模拟器和回归。
+- 固件使用上述提交交叉编译。Linux CTest 7/7、OS 729 项、纯 C ASan/UBSan 15 套、字体和原创美术重建检查通过。详见 [中文开发报告](RELEASE.md)。
+- Git / GitHub REST / GitHub 连接器均返回 403。云端仓库挂载变更已保存，执行器反馈 `runtime_update_failed`。当前没有远端开发分支或 PR。源文件、测试、预览和报告作为 Git 成果包交付。
+- 接续优先事项为 P4 真机开机、离线设时、连续进入手札的帧耗时与 PSRAM 水位、断电重启后收藏完整性，然后进行 Wi-Fi 分支的独立回归。

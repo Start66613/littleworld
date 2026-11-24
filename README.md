@@ -1,3 +1,13 @@
+# Little World V4.25 · 微光手札
+
+从桌面的「微光手札」出门，在湖边、松林或桥头走一段，每天带回一件季节纪念物。在收藏页翻看最近的散步，也可以从「回忆 → 纪念日」重新打开同一本手札。离线设备可以在「设置 → 日期与时间」校时。
+
+Windows 运行现有开发工具链的 `Start-Visual-V4.bat`。Linux 执行 `bash tools/run_headless.sh` 运行同一套 LVGL 画面和触摸回归。目标板离线固件执行 `bash tools/build_firmware.sh`，实际开机和触摸待验证。
+
+[本版中文开发报告](reports/v4-25/RELEASE.md) · [持续开发记录](reports/v4-25/DEVELOPMENT.md) · [固件构建](docs/p4/CLOUD_BUILD.md)
+
+![微光湖日景与散步选择](reports/v4-25/screenshots/v425-almanac-walk.png)
+
 # Little World V4 · 当前开发入口
 
 本分支 `agent/visual-v4-meowa-motion` 在稳定版上集成三套像素小屋、固定身份双角色动画和可操作的原生LVGL动效。**[点击看三主题与真实运行动态预览](reports/visual-v4/README.md)**；[最终报告与未完成事项](reports/visual-v4/FINAL_REPORT.md)。工作区 `D:\LittleWorld-V4-Visual`，双击 **Start-Visual-V4.bat** 自动构建并运行 Windows 模拟器；完整回归入口 `tools/verify_visual_v4.ps1`。
