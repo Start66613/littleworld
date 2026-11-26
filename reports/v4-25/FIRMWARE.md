@@ -38,3 +38,29 @@
 交叉编译完成后，目标板仍需要验证开机和触摸方向、首次设时与断电恢复、SD 卡缺失回退、扬声器播放、新场景停留时的 PSRAM 与帧时间。此轮没有连接或写入设备。
 
 [历史 Wi-Fi 联调结果](https://github.com/Start66613/littleworld/blob/wip/wifi-hosted/docs/WIFI_BACKEND.md) · [接收池补丁](https://github.com/Start66613/littleworld/blob/wip/wifi-hosted/tools/patches/esp_hosted-psram-mempool.md)
+
+## 合并 Wi-Fi 之后：手札图改为行程编码（2026-11-26）
+
+`wip/wifi-hosted` 与 V4.25 都从礼物基线 `0ed00ec` 分出，合并后第一次链接通过、但**分区检查失败**：
+镜像 `0x614020`（6,374,432 B）超出 6 MiB 应用分区 82,976 B。Wi-Fi 栈（esp_hosted + esp_wifi_remote +
+`lw_net` 适配器）合计约 280,704 B，而 V4.25 只留下 196,240 B。
+
+这 792,000 B 里最大的一块就是两幅 600×330 手札图。它们是大面积平涂的像素画，行程编码后
+**112,396 B**（day 55,168 + night 57,228）：
+
+- 生成器仍按 300×165 绘画；旧资产靠「横向复制每个像素 + 整行复制两次」展开成 600×330，解码器
+  仍然做同样的展开，因此交给 LVGL 的字节与旧数组逐字节相同（Python 往返核对两幅图 0 像素差，
+  宿主仍正常渲染手札页）；
+- 编码格式：`op 0 + 颜色` 表示一个像素，`op 1 + 颜色 + 计数` 表示一段横向行程；
+- 首次打开该页时按相位解码到 PSRAM（内部 RAM 放不下 396 KiB；PSRAM 不是瓶颈），分配失败时
+  页面继续用程序化回退背景。
+
+| 镜像 | 合并前 | 合并后 | 6 MiB 剩余 |
+| --- | ---: | ---: | ---: |
+| `os`（无射频，V4.25 功能） | 6,095,216 B | **5,554,000 B** | 737,456 B（12%） |
+| `os-wifi`（本分支） | 6,374,432 B（超限） | **5,694,256 B** | 597,200 B（9%） |
+
+ESP-IDF 5.5.5、同一套 `sdkconfig.defaults;sdkconfig.defaults.rev3_x;sdkconfig.{os,extra.wifi}`。
+宿主编译与三套测试全绿：`HOST TESTS PASSED`、`V4 RESOURCE TESTS OK`、`CORE REGRESSION PASSED`
+（Duo 82 / RPG 336 / Storage 33），`--os-v2-test` 803 项检查 1 项既有失败。
+

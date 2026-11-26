@@ -490,9 +490,31 @@ static int cmd_wifi(int argc, char **argv)
     return 0;
 }
 
-static int cmd_story(int argc, char **argv)
+/* The screenshot transfer takes about forty seconds at 115200 baud, which is
+ * longer than the thirty-second idle timeout - so a capture of any page that
+ * is not the standby screen kept being replaced by the standby screen halfway
+ * through. Turning autolock off for the capture makes board screenshots
+ * reproducible. */
+static int cmd_autolock(int argc, char **argv)
 {
-    const char *what = argc > 1 ? argv[1] : "status";
+    const bool on = argc <= 1 || strcmp(argv[1], "off") != 0;
+    lw_os_ambient_autolock(on);
+    printf("autolock: %s\n", on ? "on" : "off");
+    fflush(stdout);
+    return 0;
+}
+
+static int cmd_almanac(int argc, char **argv)
+{    (void)argc;
+    (void)argv;
+    lw_os_open_almanac();
+    printf("almanac: opening the lakeside journal (%u entries)\n", lw_os_almanac_count());
+    fflush(stdout);
+    return 0;
+}
+
+static int cmd_story(int argc, char **argv)
+{    const char *what = argc > 1 ? argv[1] : "status";
     if (strcmp(what, "replay") == 0) {
         lw_os_story_replay();
         printf("story: replaying from the opening\n");
@@ -1102,6 +1124,19 @@ bool lw_capture_console_start(void)
                                         .help = "story: status|replay|done - first-boot story",
                                         .func = &cmd_story };
     esp_console_cmd_register(&c_story);
+
+    /* The almanac is reachable from the launcher and the memories page, but not
+     * from the console, which made it awkward to check on the board: every look
+     * meant walking the UI by touch. */
+    const esp_console_cmd_t c_almanac = { .command = "almanac",
+                                          .help = "almanac: open the lakeside journal",
+                                          .func = &cmd_almanac };
+    esp_console_cmd_register(&c_almanac);
+
+    const esp_console_cmd_t c_autolock = { .command = "autolock",
+                                           .help = "autolock: on|off - standby screen while capturing",
+                                           .func = &cmd_autolock };
+    esp_console_cmd_register(&c_autolock);
 #endif
     /* A real restart, so "how long since boot" can be reproduced without
      * reflashing. esptool's --after hard_reset does not take on this CH343 link
