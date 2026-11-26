@@ -228,17 +228,20 @@ void lw_day_clear_manual(lw_day_t *day, uint32_t now_ms)
     commit_now(day, now_ms);
 }
 
-/* Local seconds for the effective source. DEMO and MANUAL are frozen (a
- * rehearsal clock that drifted into the next phase during a demo would be a
- * surprise); REAL advances with uptime, stale or not, because the last known
- * value is still the best estimate. */
+static bool running_clock(lw_day_source_t source)
+{
+    return source == LW_DAY_SOURCE_REAL || source == LW_DAY_SOURCE_MANUAL;
+}
+
+/* A typed local time and a synced time both advance with device uptime.
+ * The rehearsal clock remains fixed at its labelled preview time. */
 static bool local_seconds(const lw_day_t *day, uint32_t now_ms, int64_t *local)
 {
     if (day == NULL || local == NULL || !day->has_time) {
         return false;
     }
     int64_t utc = day->utc_seconds;
-    if (day->source == LW_DAY_SOURCE_REAL) {
+    if (running_clock(day->source)) {
         utc += (int64_t)((now_ms - day->base_ms) / 1000u);
     }
     *local = utc + (int64_t)day->tz_offset_min * 60;
@@ -313,6 +316,14 @@ void lw_day_tick(lw_day_t *day, uint32_t now_ms)
         return;
     }
     day->last_eval_second = second;
+    /* Keep the anchor recent during long runs so subtraction still measures
+     * elapsed time after the 32-bit millisecond counter wraps. Carry any
+     * fractional second forward by moving the anchor by whole seconds. */
+    uint32_t elapsed_seconds = (now_ms - day->base_ms) / 1000u;
+    if (running_clock(day->source) && elapsed_seconds >= SECONDS_PER_DAY) {
+        day->utc_seconds += elapsed_seconds;
+        day->base_ms += elapsed_seconds * 1000u;
+    }
     lw_day_refresh(day, now_ms);
 }
 

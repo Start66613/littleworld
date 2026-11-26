@@ -1,4 +1,4 @@
-/* Little World - Windows host entry point.
+/* Little World - host entry point.
  *
  * Two modes:
  *   LittleWorld.exe                 interactive 1024x600 window (mouse = touch)
@@ -10,15 +10,18 @@
 #include <stdlib.h>
 #include <string.h>
 
+#ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#endif
 
 #include "lvgl.h"
 #include "lw_app_state.h"
 #include "lw_ui.h"
-#include "win_display.h"
+#include "host_display.h"
+#include "host_runtime.h"
 
-void host_platform_init(void);
+void host_platform_init(const char *isolated_path);
 const char *host_platform_dir(void);
 int lw_auto_run(const char *output_dir);
 int lw_ui_v2_test(const char *output_dir);
@@ -42,17 +45,23 @@ int lw_os_host_run(const char *pack_path,const char *output_dir);
  */
 static bool console_is_interactive(void)
 {
+#ifdef _WIN32
     DWORD mode = 0;
     HANDLE out = GetStdHandle(STD_OUTPUT_HANDLE);
     if (out == NULL || out == INVALID_HANDLE_VALUE) return false;
     return GetConsoleMode(out, &mode) != 0;
+#else
+    return false;
+#endif
 }
 
 static int refuse_window(void)
 {
     printf("headless build: no window requested.\n");
     printf("  screenshots : --os-v2-test PACK DIR   (or --auto DIR / --ui-v2-test DIR)\n");
+#ifdef _WIN32
     printf("  simulator   : --window                (1024x600 window, Esc to quit)\n");
+#endif
     return 0;
 }
 
@@ -81,7 +90,7 @@ int main(int argc, char **argv)
         } else if (strcmp(argv[i],"--os-v2-test")==0 && i+2<argc) {
             os_pack=argv[++i]; os_output=argv[++i];
         } else {
-            fprintf(stderr,"Usage: LittleWorld.exe [--legacy | --os-v2 PACK | --os-v2-test PACK DIR | --auto DIR | --ui-v2-test DIR]\n"); return 2;
+            fprintf(stderr,"Usage: LittleWorld [--legacy | --window | --os-v2 PACK | --os-v2-test PACK|- DIR | --auto DIR | --ui-v2-test DIR]\n"); return 2;
         }
     }
 
@@ -91,15 +100,23 @@ int main(int argc, char **argv)
      * console is a person asking for the simulator; anything with a redirected
      * stdout is a script and stays headless. */
     if (!want_window && console_is_interactive() && (argc == 1 || (legacy && argc == 2))) want_window = true;
-    if (auto_dir || v2_dir || pixel_output || os_output) {
-        char isolated[512];
-        const char *directory=auto_dir ? auto_dir : v2_dir ? v2_dir : pixel_output ? pixel_output : os_output;
-        if (snprintf(isolated,sizeof(isolated),"%s\\.state",directory)>=(int)sizeof(isolated)) return 2;
-        if (_putenv_s("LW_DATA_DIR",isolated)!=0) return 2;
-    }
-    host_platform_init();
+    const char *output = auto_dir ? auto_dir : v2_dir ? v2_dir : pixel_output ? pixel_output : os_output;
+    if (!output && !want_window) return refuse_window();
+#ifndef _WIN32
+    if (!output) return lw_host_run_window();
+#endif
 
-    if (auto_dir != NULL || v2_dir != NULL || pixel_output || os_output) {
+    char isolated[512];
+    if (output) {
+        if (snprintf(isolated, sizeof(isolated), "%s/.state", output) >= (int)sizeof(isolated)) return 2;
+        if (!host_ensure_directory(output)) {
+            fprintf(stderr, "Cannot create simulator output directory: %s\n", output);
+            return 2;
+        }
+    }
+    host_platform_init(output ? isolated : NULL);
+
+    if (output) {
         lw_set_demo_clock(true); /* reproducible screenshots */
         /* deterministic start: wipe the save so screenshots are reproducible */
         lw_app_state_init();
@@ -109,11 +126,7 @@ int main(int argc, char **argv)
 
     lw_host_display_init();
     lw_ui_start();
-    /* These two entry points open the window themselves when the output
-     * directory is NULL, so the opt-in check has to happen here as well. */
-    if (os_pack && !os_output && !want_window) return refuse_window();
-    if (pixel_pack && !pixel_output && !want_window) return refuse_window();
-    if (os_pack) return lw_os_host_run(os_pack,os_output);
+    if (os_pack) return lw_os_host_run(strcmp(os_pack, "-") == 0 ? NULL : os_pack, os_output);
     if (pixel_pack) return lw_pixel_duo_run(pixel_pack,pixel_output);
 
     if (v2_dir) return lw_ui_v2_test(v2_dir);
@@ -126,11 +139,9 @@ int main(int argc, char **argv)
     if (!legacy) {
         os_pack=getenv("LW_PIXEL_PACK");
         if (!os_pack || !*os_pack) os_pack="private/pixel-duo/qianqian/qianqian.lwpx";
-        if (!want_window) return refuse_window();
         return lw_os_host_run(os_pack,NULL);
     }
 
-    if (!want_window) return refuse_window();
     printf("Little World desktop simulator ready (%dx%d). Esc quits.\n", LW_HOST_WIDTH, LW_HOST_HEIGHT);
     printf("save directory: %s\n", host_platform_dir());
     fflush(stdout);

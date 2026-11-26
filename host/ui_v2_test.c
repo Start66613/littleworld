@@ -9,7 +9,7 @@
 #include "lw_world.h"
 #include "lw_app_state.h"
 #include "lw_theme.h"
-#include "win_display.h"
+#include "host_display.h"
 
 static int s_checks, s_failed;
 #define CHECK(name,expr) do { s_checks++; if (!(expr)) { s_failed++; printf("FAIL: %s (line %d)\n",name,__LINE__); } } while(0)
@@ -24,7 +24,7 @@ static bool read_fixture(void *context, uint16_t frame, uint8_t *data, size_t by
     size_t pixels=(size_t)f->w*f->h;
     for (size_t i=0;i<pixels;i++) {
         unsigned x=(unsigned)(i%f->w), y=(unsigned)(i/f->w);
-        uint16_t color=((x/4+y/4)%2) ? (uint16_t)(0xe490+frame*3) : (uint16_t)(0xaf1e+frame*17);
+        uint16_t color=((x/4+y/4)%2) ? (uint16_t)(0xe490+frame*3) : (uint16_t)(0xaf1e + frame*17);
         data[i*2]=(uint8_t)color; data[i*2+1]=(uint8_t)(color>>8);
         if (f->alpha) data[pixels*2+i]=(x<3 || y<3 || x>=(unsigned)f->w-3 || y>=(unsigned)f->h-3) ? 0 :
                                        (x<5 || y<5 ? 128 : 255);
@@ -66,7 +66,7 @@ static void click(int x,int y)
 }
 static void shot(const char *dir,const char *name)
 {
-    char path[512]; pump(30); snprintf(path,sizeof(path),"%s\\%s.bmp",dir,name);
+    char path[512]; pump(30); snprintf(path,sizeof(path),"%s/%s.bmp",dir,name);
     CHECK("real LVGL screenshot saved",lw_host_screenshot_bmp(path)==0);
 }
 static void caption(lv_obj_t *parent,int y,const char *text)
@@ -120,7 +120,7 @@ int lw_ui_v2_test(const char *output_dir)
     s_pet.fail_frame=-1;
 
     /* Standard file backend is the same C provider usable with an IDF VFS. */
-    char raw_path[512]; snprintf(raw_path,sizeof(raw_path),"%s\\.state\\fixture.raw",output_dir);
+    char raw_path[512]; snprintf(raw_path,sizeof(raw_path),"%s/.state/fixture.raw",output_dir);
     FILE *raw=fopen(raw_path,"wb");
     CHECK("create local test payload",raw!=NULL);
     if (raw) { const uint8_t bytes[]={1,2,3,4,5,6,7,8}; fwrite(bytes,1,sizeof(bytes),raw); fclose(raw); }
@@ -252,7 +252,7 @@ int lw_ui_v2_test(const char *output_dir)
     CHECK("clear borrowed stack registry",lw_assets_register(NULL,0,2u*1024u*1024u));
     lv_obj_delete(viewport);
     lv_screen_load(previous); lv_obj_delete(screen);
-    char report_path[512]; snprintf(report_path,sizeof(report_path),"%s\\test-results.json",output_dir);
+    char report_path[512]; snprintf(report_path,sizeof(report_path),"%s/test-results.json",output_dir);
     FILE *report=fopen(report_path,"wb");
     if (!report) return 2;
     fprintf(report,"{\n  \"scope\": \"real Windows LVGL technical fixtures, not final art or board tests\",\n  \"checks\": %d,\n  \"failures\": %d,\n  \"cycles\": 50,\n  \"production_pixel_peak_bytes\": %zu,\n  \"live_leases\": %u,\n  \"live_bytes\": %zu\n}\n",

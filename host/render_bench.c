@@ -29,7 +29,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <windows.h>
+#include "host_runtime.h"
 
 #include "lvgl.h"
 
@@ -51,16 +51,8 @@ static lv_image_dsc_t s_dsc;
 static lv_obj_t *s_sprite;
 static lv_obj_t *s_background;
 
-static double s_freq;
-
-static uint32_t tick_cb(void) { return (uint32_t)GetTickCount(); }
-
-static double now_ms(void)
-{
-    LARGE_INTEGER c;
-    QueryPerformanceCounter(&c);
-    return (double)c.QuadPart * 1000.0 / s_freq;
-}
+static int dest_dim(int src, uint16_t scale);
+static uint32_t tick_cb(void) { return (uint32_t)(uint64_t)host_wall_ms(); }
 
 static void flush_cb(lv_display_t *disp, const lv_area_t *area, uint8_t *px_map)
 {
@@ -375,12 +367,12 @@ static double measure(const config_t *c)
         lv_obj_invalidate(s_sprite);
         lv_refr_now(NULL);
     }
-    double t0 = now_ms();
+    double t0 = host_wall_ms();
     for (int i = 0; i < s_iterations; i++) {
         lv_obj_invalidate(s_sprite);
         lv_refr_now(NULL);
     }
-    double t1 = now_ms();
+    double t1 = host_wall_ms();
     return (t1 - t0) / (double)s_iterations;
 }
 
@@ -426,10 +418,6 @@ int main(int argc, char **argv)
     if (npos > 6) s_scale = (uint16_t)pos[6];
     if (npos > 7) s_iterations = pos[7];
     if (!s_iterations || s_iterations > 5000) s_iterations = 40;
-
-    LARGE_INTEGER f;
-    QueryPerformanceFrequency(&f);
-    s_freq = (double)f.QuadPart;
 
     lv_init();
     lv_tick_set_cb(tick_cb);

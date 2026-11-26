@@ -63,3 +63,20 @@ bool lw_net_esp_wifi_coprocessor_version(char *buf, size_t len)
     return false;
 }
 
+/* The radio image starts the link lazily, from a control the user touches. On
+ * the build machine there is nothing to start, so these answer "no link" - the
+ * same shape as an image compiled without CONFIG_LW_NET_WIFI_ENABLE. */
+bool lw_net_esp_wifi_built(void) { return false; }
+
+bool lw_net_esp_wifi_start_async(uint32_t settle_ms)
+{
+    (void)settle_ms;
+    return false;
+}
+
+bool lw_net_esp_wifi_wait(uint32_t timeout_ms)
+{
+    (void)timeout_ms;
+    return false;
+}
+

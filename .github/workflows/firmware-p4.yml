@@ -1,0 +1,32 @@
+name: ESP32-P4 offline firmware
+
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/firmware-p4.yml"
+      - "firmware/**"
+      - "rpg/**"
+      - "tools/build_firmware.sh"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    container:
+      image: espressif/idf:v5.5.5@sha256:a9231d0697ab8f7517cc072e93b7c83e04907bfbfba80b6440d7dbbf90665cf2
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Compile ESP32-P4 rev3.x OS image
+        shell: bash
+        env:
+          IDF_PY_BUILD_JOBS: "2"
+        run: |
+          source "$IDF_PATH/export.sh"
+          bash tools/build_firmware.sh
+          idf.py -C firmware -B "$GITHUB_WORKSPACE/build/p4-os" size

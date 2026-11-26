@@ -325,7 +325,7 @@ static void publish_capabilities(void)
  * task through lw_platform. */
 static void publish_time(void)
 {
-    uint32_t now_ms = lw_services_now_ms();
+    uint32_t now_ms = lw_time_boot_now_ms();
     lw_net_status_t status;
     lw_services_status(&s_services, now_ms, &status);
     lw_time_boot_update(&status, now_ms);
@@ -436,6 +436,7 @@ static void start_os(void)
     /* Hand the one clock to the UI before the first frame: pages read it, they
      * never decide the time themselves. */
     lw_ui_clock_attach(lw_time_boot_day());
+    lw_ui_clock_attach_editor(lw_time_boot_set_manual, lw_time_boot_now_ms);
 
     /* The OS keeps a pointer to this descriptor for the lifetime of the
      * session, so it must not live on the stack. */

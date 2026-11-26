@@ -180,13 +180,58 @@ static void test_pet(void)
     lw_pet_t away;
     lw_pet_init(&away, 1000);
     lw_pet_tick(&away, 1000 + 60u * 24u * 3600u);
-    CHECK(away.fullness >= 0);
+    CHECK_EQ(away.affection, 20);
     CHECK_EQ(away.last_update, 1000 + 60u * 24u * 3600u);
 
     /* mood names exist for every mood */
     for (int mood = 0; mood < LW_PET_MOOD_COUNT; mood++) {
         CHECK(lw_pet_mood_name((lw_pet_mood_t)mood) != NULL);
     }
+}
+
+static void test_pet_tick_cadence(void)
+{
+    const uint32_t start = 1000;
+    const uint32_t evening = start + 6 * 3600;
+    lw_pet_t frequent;
+    lw_pet_init(&frequent, start);
+    lw_pet_t infrequent = frequent;
+    for (uint32_t now = start + 10; now <= evening; now += 10) {
+        lw_pet_tick(&frequent, now);
+    }
+    lw_pet_tick(&infrequent, evening);
+    CHECK_EQ(frequent.fullness, 36);
+    CHECK_EQ(frequent.energy, 38);
+    CHECK_EQ(frequent.affection, 59);
+    CHECK_EQ(frequent.fullness, infrequent.fullness);
+    CHECK_EQ(frequent.energy, infrequent.energy);
+    CHECK_EQ(frequent.affection, infrequent.affection);
+
+    /* A sleeping pet gains its first point after exactly 144 seconds. */
+    lw_pet_t sleeper;
+    lw_pet_init(&sleeper, start);
+    CHECK(lw_pet_interact(&sleeper, LW_PET_ACTION_SLEEP, start));
+    for (uint32_t now = start + 1; now < start + 144; ++now) {
+        lw_pet_tick(&sleeper, now);
+    }
+    CHECK_EQ(sleeper.energy, 68);
+    lw_pet_tick(&sleeper, start + 144);
+    CHECK_EQ(sleeper.energy, 69);
+
+    /* Sleep first offsets partially accumulated awake energy loss. */
+    lw_pet_t catnap;
+    lw_pet_init(&catnap, start);
+    CHECK(lw_pet_interact(&catnap, LW_PET_ACTION_SLEEP, start + 360));
+    lw_pet_tick(&catnap, start + 360 + 144);
+    CHECK_EQ(catnap.energy, 68);
+    lw_pet_tick(&catnap, start + 360 + 216);
+    CHECK_EQ(catnap.energy, 69);
+
+    /* A backwards correction resumes accumulation at the corrected time. */
+    lw_pet_tick(&frequent, start);
+    CHECK_EQ(frequent.fullness, 36);
+    lw_pet_tick(&frequent, start + 600);
+    CHECK_EQ(frequent.fullness, 35);
 }
 
 /* ----------------------------------------------------------------- state */
@@ -297,6 +342,7 @@ int main(void)
 {
     test_time();
     test_pet();
+    test_pet_tick_cadence();
     test_state();
     test_memories();
 

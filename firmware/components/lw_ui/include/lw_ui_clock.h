@@ -1,7 +1,7 @@
 /* Little World - what the UI is allowed to know about the clock.
  *
  * The UI must never decide what time it is; it renders what the effective clock
- * says and labels it honestly. This header is the read-only window onto that
+ * says and labels it honestly. This header is the window onto that
  * clock, so a page can show "19:30 · demo", pick a theme for the current phase,
  * or tell the user that the time is an estimate because the link dropped.
  *
@@ -17,6 +17,7 @@
 #include <stdint.h>
 
 #include "lw_day.h"
+#include "lw/lw_time.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -48,6 +49,15 @@ typedef struct {
 /* Attach the process-wide clock. Called once by the boot layer. Passing NULL
  * detaches, which makes every read fail. */
 void lw_ui_clock_attach(const lw_day_t *day);
+
+typedef bool (*lw_ui_clock_setter_t)(lw_date_t date, unsigned hour, unsigned minute);
+typedef uint32_t (*lw_ui_clock_now_t)(void);
+
+/* Optional manual-time backend and the counter used to anchor lw_day.
+ * NULL counter keeps the LVGL tick source for host simulations. */
+void lw_ui_clock_attach_editor(lw_ui_clock_setter_t setter, lw_ui_clock_now_t now);
+bool lw_ui_clock_can_set_manual(void);
+bool lw_ui_clock_set_manual(lw_date_t date, unsigned hour, unsigned minute);
 
 /* Fill @p out from the attached clock. Returns false when nothing is attached
  * or the clock has no value yet; @p out is zeroed in that case. */

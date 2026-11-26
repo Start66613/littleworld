@@ -3,7 +3,7 @@
 #include "lw_system.h"
 #include "lw_duo_view.h"
 #include "lw_rpg_view.h"
-typedef enum { OS_DESKTOP,OS_WORLD,OS_SETTINGS,OS_THEMES,OS_ALBUM,OS_MEMORIES,OS_MUSIC,OS_GAMES,OS_PET,OS_RPG } lw_os_page_t;
+typedef enum { OS_DESKTOP,OS_WORLD,OS_SETTINGS,OS_THEMES,OS_ALBUM,OS_MEMORIES,OS_MUSIC,OS_GAMES,OS_PET,OS_RPG,OS_ALMANAC } lw_os_page_t;
 typedef enum { OS_OVER_NONE,OS_OVER_CONTROL,OS_OVER_WIFI,OS_OVER_PASSWORD,OS_OVER_LOCK,OS_OVER_LETTER,OS_OVER_EDIT,OS_OVER_STORY } lw_os_overlay_t;
 typedef enum {
     OC_HOME,OC_WORLD,OC_ALBUM,OC_MEMORIES,OC_MUSIC,OC_GAMES,OC_SETTINGS,OC_CONTROL,OC_CLOSE,OC_BACK,
@@ -12,17 +12,22 @@ typedef enum {
     OC_LOCK,OC_UNLOCK,OC_EDITOR,OC_ENVELOPE,OC_WIDGETS,OC_WALLPAPER,OC_PLAY,OC_SCREEN_OFF,
     OC_NETWORK,OC_DISPLAY,OC_SOUND,OC_PERSONAL,OC_TIME,OC_STORAGE,OC_ABOUT,OC_DEVELOPER,
     OC_GREET,OC_LETTER,OC_REST,OC_BRIGHT_VALUE,OC_VOLUME_VALUE,OC_WIFI_STATUS,OC_KEYBOARD,OC_PET,OC_REFRESH,OC_LOCK_CLOCK,OC_LOCK_DATE,OC_LOCK_LOVE,OC_RPG,
-    OC_MOTION,OC_MOTION_FULL,OC_MOTION_REDUCED,OC_MOTION_OFF,OC_SETTINGS_BACK,OC_ANNIVERSARY,OC_WINDOW,OC_SOFA,OC_ROOM_PHOTO,OC_DOCK_TOGGLE,OC_TIME_AUTO,OC_DAWN,OC_DAY,OC_DUSK,OC_NIGHT,OC_DEEP_NIGHT,OC_STORY_NEXT,OC_STORY_SKIP,OC_STORY_ENTER,OC_COUNT
+    OC_MOTION,OC_MOTION_FULL,OC_MOTION_REDUCED,OC_MOTION_OFF,OC_SETTINGS_BACK,OC_ANNIVERSARY,OC_WINDOW,OC_SOFA,OC_ROOM_PHOTO,OC_DOCK_TOGGLE,OC_TIME_AUTO,OC_DAWN,OC_DAY,OC_DUSK,OC_NIGHT,OC_DEEP_NIGHT,OC_STORY_NEXT,OC_STORY_SKIP,OC_STORY_ENTER,
+    OC_ALMANAC,OC_ALMANAC_WALK,OC_ALMANAC_COLLECTION,OC_ALMANAC_TRAIL0,OC_ALMANAC_TRAIL1,OC_ALMANAC_TRAIL2,OC_ALMANAC_CLAIM,OC_ALMANAC_NEWER,OC_ALMANAC_OLDER,OC_TIME_MANUAL,OC_COUNT
 } lw_os_control_t;
 bool lw_os_start(lw_system_t *,const lw_actor_art_t [2]);
 void lw_os_stop(void);
 void lw_os_open(lw_os_page_t);
 void lw_os_show(lw_os_overlay_t);
-
 /* Ask the OS to run a control as if it had been tapped. The click handlers only
  * queue the id and the tick applies it, so this is safe to call from another
  * task (for example the console), unlike sending an LVGL event by hand. */
 void lw_os_activate(lw_os_control_t id);
+/* The lakeside almanac also has a console entry: the board has no obvious way
+ * to open a page the launcher does not list, and it is the only screen that
+ * needs a clock the user can set by hand. */
+void lw_os_open_almanac(void);
+uint32_t lw_os_almanac_count(void);
 /* Replay the 《拾取回忆》 story from the start (memories page entry);
  * never lowers the stored progress. */
 void lw_os_story_replay(void);

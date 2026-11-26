@@ -1,0 +1,17 @@
+{
+"checks":729,
+"failures":0,
+"feature_checks":47,
+"overlay_cycles":100,
+"page_cycles":100,
+"pixel_peak_bytes":0,
+"working_set_peak_bytes":10338304,
+"wall_ms":41145.744,
+"process_cpu_ms":36036.863,
+"feature_wall_ms":183.627,
+"feature_process_cpu_ms":182.173,
+"virtual_clock_unthrottled":true,
+"network":"Linux simulated services",
+"art":"no character pack; labelled fallback",
+"board_tested":false
+}

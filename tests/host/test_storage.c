@@ -1,15 +1,47 @@
+#ifndef _WIN32
+#define _POSIX_C_SOURCE 200809L
+#endif
 #include "lw_storage.h"
 #include <stdio.h>
 #include <stdint.h>
 #include <string.h>
+#ifdef _WIN32
 #include <windows.h>
 #include <direct.h>
+#else
+#include <dirent.h>
+#include <sys/stat.h>
+#include <time.h>
+#endif
 static unsigned checks,failures;
 #define CHECK(name,expr) do { checks++; if (!(expr)) { failures++; printf("FAIL %s line %d\n",name,__LINE__); } } while(0)
 #define FRAME 2048
+static void pause_worker(void)
+{
+#ifdef _WIN32
+    Sleep(1);
+#else
+    const struct timespec delay={0,1000000};
+    nanosleep(&delay,NULL);
+#endif
+}
+static long open_handles(void)
+{
+#ifdef _WIN32
+    DWORD count;
+    return GetProcessHandleCount(GetCurrentProcess(),&count) ? (long)count : -1;
+#else
+    DIR *dir=opendir("/proc/self/fd");
+    if (!dir) return -1;
+    long count=0;
+    while (readdir(dir)) count++;
+    closedir(dir);
+    return count;
+#endif
+}
 static bool idle(lw_file_cache_t *c)
 {
-    for (unsigned i=0;i<3000;i++) { lw_file_cache_stats_t s=lw_file_cache_stats(c); if (!s.pending && !s.loading) return true; Sleep(1); }
+    for (unsigned i=0;i<3000;i++) { lw_file_cache_stats_t s=lw_file_cache_stats(c); if (!s.pending && !s.loading) return true; pause_worker(); }
     return false;
 }
 static bool pattern(const uint8_t *data,unsigned frame)
@@ -17,7 +49,12 @@ static bool pattern(const uint8_t *data,unsigned frame)
 int main(int argc,char **argv)
 {
     if (argc!=2) return 2;
-    _mkdir(argv[1]); char file[600]; snprintf(file,sizeof(file),"%s/frames.dat",argv[1]);
+#ifdef _WIN32
+    _mkdir(argv[1]);
+#else
+    mkdir(argv[1],0700);
+#endif
+    char file[600]; snprintf(file,sizeof(file),"%s/frames.dat",argv[1]);
     FILE *f=fopen(file,"wb"); if (!f) return 2;
     for (unsigned i=0;i<16*FRAME;i++) fputc((int)((i/FRAME*37+i%FRAME)&255),f);
     fclose(f);
@@ -50,11 +87,11 @@ int main(int argc,char **argv)
     for (unsigned i=0;i<100;i++) { (void)lw_file_cache_prefetch(c,"frames.dat",(i%16)*FRAME,FRAME); lw_file_cache_invalidate(c); }
     CHECK("invalidation finishes bounded",idle(c) && lw_file_cache_stats(c).peak_bytes<=3*FRAME);
     lw_file_cache_close(c);
-    DWORD before=0,after=0; GetProcessHandleCount(GetCurrentProcess(),&before);
+    long before=open_handles();
     bool clean=true;
     for (unsigned i=0;i<100;i++) { c=lw_file_cache_open(argv[1],FRAME); if (!c) { clean=false; break; } (void)lw_file_cache_prefetch(c,"frames.dat",FRAME,FRAME); lw_file_cache_close(c); }
-    GetProcessHandleCount(GetCurrentProcess(),&after);
-    CHECK("100 close cycles join active workers",clean && after<=before);
-    printf("Storage: %u checks, %u failures; handles %lu -> %lu\n",checks,failures,(unsigned long)before,(unsigned long)after);
+    long after=open_handles();
+    CHECK("100 close cycles join active workers",clean && before>=0 && after>=0 && after<=before);
+    printf("Storage: %u checks, %u failures; handles %ld -> %ld\n",checks,failures,before,after);
     return failures ? 1 : 0;
 }

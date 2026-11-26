@@ -2,6 +2,8 @@ cmake_minimum_required(VERSION 3.16)
 project(little_world_host C)
 
 set(CMAKE_C_STANDARD 11)
+include(CTest)
+find_package(Threads REQUIRED)
 
 set(LVGL_DIR "${CMAKE_CURRENT_LIST_DIR}/../firmware/managed_components/lvgl__lvgl" CACHE PATH "Pinned LVGL 9.5.0 source")
 if(NOT EXISTS "${LVGL_DIR}/lvgl.h")
@@ -30,16 +32,22 @@ file(GLOB LW_DUO_SOURCES "${CMAKE_CURRENT_LIST_DIR}/../firmware/components/lw_du
 file(GLOB LW_ENGINE_SOURCES "${CMAKE_CURRENT_LIST_DIR}/../firmware/components/lw_engine/src/*.c")
 set(LW_RPG_SOURCES ../rpg/src/lw_rpg.c ../rpg/src/lw_rpg_save.c ../rpg/data/lw_rpg_home.c)
 
+add_library(HostRuntime STATIC host_runtime.c)
+if(WIN32)
+    target_link_libraries(HostRuntime PUBLIC psapi)
+endif()
+
 add_executable(LittleWorld
     main_host.c
     auto_host.c
+    clock_settings_test.c
     ui_v2_test.c
     pixel_pack.c
     pixel_duo_host.c
     os_host.c
     ../firmware/components/lw_storage/src/lw_storage.c
     ../firmware/components/lw_system/src/lw_system.c
-    win_display.c
+    host_display.c
     host_platform.c
     ${LW_UI_SOURCES}
     ${LW_UI_ARCADE_SOURCES}
@@ -66,6 +74,14 @@ target_include_directories(LittleWorld PRIVATE
 
 target_compile_definitions(LittleWorld PRIVATE LV_CONF_INCLUDE_SIMPLE LV_LVGL_H_INCLUDE_SIMPLE)
 
+if(WIN32)
+    target_sources(LittleWorld PRIVATE win_display.c)
+    target_link_libraries(LittleWorld PRIVATE user32 gdi32)
+else()
+    target_link_libraries(LittleWorld PRIVATE m)
+endif()
+target_link_libraries(LittleWorld PRIVATE lvgl HostRuntime Threads::Threads)
+
 if(MSVC)
     target_compile_options(LittleWorld PRIVATE /utf-8)
 endif()
@@ -76,7 +92,7 @@ endif()
 add_executable(RenderBench render_bench.c)
 target_include_directories(RenderBench PRIVATE "${LVGL_DIR}")
 target_compile_definitions(RenderBench PRIVATE LV_CONF_INCLUDE_SIMPLE LV_LVGL_H_INCLUDE_SIMPLE)
-target_link_libraries(RenderBench PRIVATE lvgl)
+target_link_libraries(RenderBench PRIVATE lvgl HostRuntime)
 
 # V4.5 P0: the baked-pack claim is "same picture, cheaper draw". This proves the
 # first half by rendering the shipped frame and the baked frame through the same
@@ -85,10 +101,11 @@ target_link_libraries(RenderBench PRIVATE lvgl)
 add_executable(PrescaleVerify prescale_verify.c)
 target_include_directories(PrescaleVerify PRIVATE "${LVGL_DIR}")
 target_compile_definitions(PrescaleVerify PRIVATE LV_CONF_INCLUDE_SIMPLE LV_LVGL_H_INCLUDE_SIMPLE)
-target_link_libraries(PrescaleVerify PRIVATE lvgl user32 gdi32)
+target_link_libraries(PrescaleVerify PRIVATE lvgl HostRuntime)
 
 add_executable(StorageTests ../tests/host/test_storage.c ../firmware/components/lw_storage/src/lw_storage.c ../firmware/components/lw_core/src/lw_fault.c ../firmware/components/lw_core/src/lw_path.c)
 target_include_directories(StorageTests PRIVATE ../firmware/components/lw_storage/include ../firmware/components/lw_core/include)
+target_link_libraries(StorageTests PRIVATE Threads::Threads)
 if(MSVC)
     target_compile_options(StorageTests PRIVATE /W4 /WX /utf-8 /D_CRT_SECURE_NO_WARNINGS)
 endif()
@@ -98,10 +115,11 @@ if(MSVC)
     target_compile_options(RPGModelTests PRIVATE /W4 /WX /utf-8 /D_CRT_SECURE_NO_WARNINGS)
 endif()
 
-target_link_libraries(LittleWorld PRIVATE lvgl user32 gdi32 psapi)
-
 add_executable(PixelDuoModelTests ../tests/host/test_lw_duo.c ${LW_DUO_SOURCES})
 target_include_directories(PixelDuoModelTests PRIVATE ../firmware/components/lw_duo/include)
+if(NOT WIN32)
+    target_link_libraries(PixelDuoModelTests PRIVATE m)
+endif()
 if(MSVC)
     target_compile_options(PixelDuoModelTests PRIVATE /W4 /WX /utf-8)
 endif()
@@ -109,4 +127,18 @@ add_executable(SystemModelTests ../tests/host/test_lw_system.c ../firmware/compo
 target_include_directories(SystemModelTests PRIVATE ../firmware/components/lw_system/include ../firmware/components/lw_core/include)
 if(MSVC)
     target_compile_options(SystemModelTests PRIVATE /W4 /WX /utf-8 /D_CRT_SECURE_NO_WARNINGS)
+endif()
+
+if(BUILD_TESTING)
+    add_test(NAME storage COMMAND StorageTests "${CMAKE_CURRENT_BINARY_DIR}/storage-fixtures")
+    add_test(NAME rpg COMMAND RPGModelTests)
+    add_test(NAME duo COMMAND PixelDuoModelTests)
+    add_test(NAME system COMMAND SystemModelTests)
+    add_test(NAME simulator-ui COMMAND LittleWorld --ui-v2-test "${CMAKE_CURRENT_BINARY_DIR}/ui-technical")
+    add_test(NAME simulator-legacy COMMAND LittleWorld --auto "${CMAKE_CURRENT_BINARY_DIR}/ui-legacy")
+    add_test(NAME simulator-os COMMAND LittleWorld --os-v2-test - "${CMAKE_CURRENT_BINARY_DIR}/ui-os")
+    set_tests_properties(simulator-ui simulator-legacy simulator-os PROPERTIES
+        WORKING_DIRECTORY "${CMAKE_CURRENT_LIST_DIR}/.."
+        ENVIRONMENT "LW_FAKE_TIME=15:04"
+        TIMEOUT 240)
 endif()

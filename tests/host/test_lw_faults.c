@@ -12,17 +12,26 @@
  * it, and the tests carry all of it.
  *
  * SPDX-License-Identifier: MIT */
+#ifndef _WIN32
+#define _POSIX_C_SOURCE 200809L
+#endif
+
 #include "lw_fault.h"
 #include "lw_resource.h"
 #include "lw_resource_mount.h"
 #include "lw_storage.h"
 #include "lw_store.h"
 
-#include <direct.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef _WIN32
+#include <direct.h>
 #include <windows.h>
+#else
+#include <sys/stat.h>
+#include <time.h>
+#endif
 
 static int s_checks;
 static int s_failures;
@@ -189,7 +198,12 @@ static bool cache_idle(lw_file_cache_t *cache)
     for (unsigned i = 0; i < 3000; i++) {
         lw_file_cache_stats_t stats = lw_file_cache_stats(cache);
         if (!stats.pending && !stats.loading) return true;
+#ifdef _WIN32
         Sleep(1);
+#else
+        const struct timespec delay = {0, 1000000};
+        nanosleep(&delay, NULL);
+#endif
     }
     return false;
 }
@@ -198,7 +212,11 @@ static void test_failed_frame_read_keeps_the_destination(void)
 {
     char dir[512];
     snprintf(dir, sizeof(dir), "build/host_tests/fault-fixtures");
+#ifdef _WIN32
     _mkdir(dir);
+#else
+    mkdir(dir, 0700);
+#endif
     char path[600];
     snprintf(path, sizeof(path), "%s/frames.dat", dir);
     FILE *f = fopen(path, "wb");

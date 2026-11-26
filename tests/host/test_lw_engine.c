@@ -434,6 +434,8 @@ static void test_day_sources(void)
     lw_day_hm(&manual, 0, hm);
     CHECK("manual shows the typed time", strcmp(hm, "09:15") == 0);
     CHECK("manual phase is day", manual.phase == LW_DAY_PHASE_DAY);
+    lw_day_hm(&manual, 60u * 1000u, hm);
+    CHECK("manual advances with device uptime", strcmp(hm, "09:16") == 0);
 
     /* Manual refuses impossible input instead of storing garbage. */
     CHECK("manual refuses 2025-02-30", !lw_day_set_manual(&manual, 2025, 2, 30, 9, 0, 480, 0));
@@ -585,6 +587,22 @@ static void test_day_clock_fields(void)
     lw_day_set_manual(&west, 2026, 10, 27, 1, 0, -480, 0);
     CHECK("negative offset clock", lw_day_clock(&west, 0, NULL, NULL, NULL, &hour, &minute, NULL));
     CHECK("negative offset hour", hour == 1 && minute == 0);
+
+    lw_day_t running = make_day();
+    uint32_t start = UINT32_MAX - 20000u;
+    CHECK("manual time can start near uptime wrap",
+          lw_day_set_manual(&running, 2028, 2, 28, 23, 59, 480, start));
+    CHECK("manual crosses midnight and uptime wrap",
+          lw_day_clock(&running, start + 61000u, &year, &month, &date, &hour, &minute, &second)
+          && year == 2028 && month == 2 && date == 29 && hour == 0 && minute == 0 && second == 1);
+    uint32_t now = start;
+    for (unsigned i = 0; i < 52; ++i) {
+        now += 24u * 60u * 60u * 1000u;
+        lw_day_tick(&running, now);
+    }
+    CHECK("manual time survives more than one full counter span",
+          lw_day_clock(&running, now + 61000u, &year, &month, &date, &hour, &minute, &second)
+          && year == 2028 && month == 4 && date == 21 && hour == 0 && minute == 0 && second == 1);
 }
 
 /* ------------------------------------------------------------------ ui asset */

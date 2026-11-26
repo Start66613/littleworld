@@ -13,9 +13,6 @@
 const fs = require('fs');
 const path = require('path');
 
-const TOOL = 'D:/LittleWorld-Main-DSH/tools/fonts/node_modules/lv_font_conv';
-const cli = require(path.join(TOOL, 'lib/cli'));
-
 function parseArgs(argv) {
   const out = {};
   for (let i = 0; i < argv.length; i++) {
@@ -28,6 +25,8 @@ function parseArgs(argv) {
 
 async function main() {
   const args = parseArgs(process.argv.slice(2));
+  const converter = args.converter || path.join(__dirname, 'fonts/node_modules/lv_font_conv/lib/cli.js');
+  const cli = require(path.resolve(converter));
   const charsetPath = args.charset;
   const charset = fs.readFileSync(charsetPath, 'utf8').replace(/[\r\n]/g, '');
   const argv = [

@@ -11,9 +11,11 @@
 #include "freertos/task.h"
 #include "freertos/semphr.h"
 #include "esp_heap_caps.h"
-#else
+#elif defined(_WIN32)
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#else
+#include <pthread.h>
 #endif
 /* Frame slots. Four was enough for the old static desktop, where only two
  * images were ever shown, but the animated characters cycle eight 196 KB frames
@@ -44,29 +46,39 @@ struct lw_file_cache {
     uint32_t generation; uint64_t clock; bool stop,active; lw_file_cache_stats_t stats;
 #ifdef ESP_PLATFORM
     SemaphoreHandle_t mutex,event,done; TaskHandle_t worker;
-#else
+#elif defined(_WIN32)
     CRITICAL_SECTION mutex; HANDLE event,worker;
+#else
+    pthread_mutex_t mutex;
+    pthread_cond_t event;
+    pthread_t worker;
 #endif
 };
 static void lock(lw_file_cache_t *c) {
 #ifdef ESP_PLATFORM
     xSemaphoreTake(c->mutex,portMAX_DELAY);
-#else
+#elif defined(_WIN32)
     EnterCriticalSection(&c->mutex);
+#else
+    pthread_mutex_lock(&c->mutex);
 #endif
 }
 static void unlock(lw_file_cache_t *c) {
 #ifdef ESP_PLATFORM
     xSemaphoreGive(c->mutex);
-#else
+#elif defined(_WIN32)
     LeaveCriticalSection(&c->mutex);
+#else
+    pthread_mutex_unlock(&c->mutex);
 #endif
 }
 static void signal_worker(lw_file_cache_t *c) {
 #ifdef ESP_PLATFORM
     xSemaphoreGive(c->event);
-#else
+#elif defined(_WIN32)
     SetEvent(c->event);
+#else
+    pthread_cond_signal(&c->event);
 #endif
 }
 static void *pixels(size_t bytes) {
@@ -194,7 +206,11 @@ void lw_file_cache_unborrow(lw_file_cache_t *c,const void *data)
 static void worker_loop(lw_file_cache_t *c){
     for (;;) {
         cache_key_t key={0}; bool work=false;
-        lock(c); bool stop=c->stop;
+        lock(c);
+#if !defined(ESP_PLATFORM) && !defined(_WIN32)
+        while (!c->stop && !c->count) pthread_cond_wait(&c->event,&c->mutex);
+#endif
+        bool stop=c->stop;
         if (!stop && c->count) { key=c->queue[c->head]; c->head=(c->head+1)%QUEUE; c->count--; work=true; c->active=true; }
         unlock(c); if (stop) break;
         if (work) { /* Invalidation may have dropped the request before dispatch. */
@@ -204,7 +220,7 @@ static void worker_loop(lw_file_cache_t *c){
         } else {
 #ifdef ESP_PLATFORM
             xSemaphoreTake(c->event,portMAX_DELAY);
-#else
+#elif defined(_WIN32)
             WaitForSingleObject(c->event,INFINITE);
 #endif
         }
@@ -212,8 +228,10 @@ static void worker_loop(lw_file_cache_t *c){
 }
 #ifdef ESP_PLATFORM
 static void worker(void *arg) { lw_file_cache_t *c=arg; worker_loop(c); xSemaphoreGive(c->done); vTaskDelete(NULL); }
-#else
+#elif defined(_WIN32)
 static DWORD WINAPI worker(void *arg) { worker_loop(arg); return 0; }
+#else
+static void *worker(void *arg) { worker_loop(arg); return NULL; }
 #endif
 lw_file_cache_t *lw_file_cache_open(const char *root,size_t budget)
 {
@@ -230,11 +248,26 @@ lw_file_cache_t *lw_file_cache_open(const char *root,size_t budget)
         free(c); return NULL;
     }
     if (xTaskCreate(worker,"lw-read-ahead",4096,c,3,&c->worker)!=pdPASS) c->worker=NULL;
-#else
+#elif defined(_WIN32)
     InitializeCriticalSection(&c->mutex); c->event=CreateEventA(NULL,FALSE,FALSE,NULL);
     if (c->event) c->worker=CreateThread(NULL,0,worker,c,0,NULL);
+#else
+    if (pthread_mutex_init(&c->mutex,NULL) != 0) { free(c); return NULL; }
+    if (pthread_cond_init(&c->event,NULL) != 0) {
+        pthread_mutex_destroy(&c->mutex);
+        free(c);
+        return NULL;
+    }
+    if (pthread_create(&c->worker,NULL,worker,c) != 0) {
+        pthread_cond_destroy(&c->event);
+        pthread_mutex_destroy(&c->mutex);
+        free(c);
+        return NULL;
+    }
 #endif
+#if defined(ESP_PLATFORM) || defined(_WIN32)
     if (!c->worker) { lw_file_cache_close(c); return NULL; }
+#endif
     return c;
 }
 bool lw_file_cache_read(lw_file_cache_t *c,const char *file,uint64_t offset,void *dst,size_t bytes)
@@ -261,6 +294,7 @@ void lw_file_cache_close(lw_file_cache_t *c)
 {
     if (!c) return;
     lock(c); c->stop=true; c->count=0; unlock(c);
+#if defined(ESP_PLATFORM) || defined(_WIN32)
     if (c->worker) {
         signal_worker(c);
 #ifdef ESP_PLATFORM
@@ -269,12 +303,19 @@ void lw_file_cache_close(lw_file_cache_t *c)
         WaitForSingleObject(c->worker,INFINITE); CloseHandle(c->worker);
 #endif
     }
+#else
+    signal_worker(c);
+    pthread_join(c->worker,NULL);
+#endif
     for (unsigned i=0;i<ENTRIES;i++) free(c->entries[i].data);
 #ifdef ESP_PLATFORM
     vSemaphoreDelete(c->mutex); vSemaphoreDelete(c->event); vSemaphoreDelete(c->done);
-#else
+#elif defined(_WIN32)
     if (c->event) CloseHandle(c->event);
     DeleteCriticalSection(&c->mutex);
+#else
+    pthread_cond_destroy(&c->event);
+    pthread_mutex_destroy(&c->mutex);
 #endif
     free(c);
 }

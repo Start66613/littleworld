@@ -25,7 +25,6 @@ static int s_dock_count;
 static const lw_app_t *s_current;
 static lv_timer_t *s_clock_timer;
 static lv_timer_t *s_state_timer;
-static uint32_t s_last_save;
 static const lw_shell_host_t *s_host;
 bool lw_shell_host_active(void) { return s_host!=NULL; }
 
@@ -229,14 +228,7 @@ static void clock_timer_cb(lv_timer_t *timer)
 static void state_timer_cb(lv_timer_t *timer)
 {
     (void)timer;
-    lw_state_t *state = lw_app_state();
-    uint32_t now = lw_now();
-    lw_pet_tick(&state->pet, now);
-
-    if (s_last_save == 0 || now > s_last_save + 60) {
-        s_last_save = now;
-        lw_app_state_save();
-    }
+    lw_app_state_tick_pet();
 }
 
 /* ------------------------------------------------------------------- start */

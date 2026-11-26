@@ -184,6 +184,12 @@ static void story_entry_clicked(lv_event_t *event)
     }
 }
 
+static void almanac_entry_clicked(lv_event_t *event)
+{
+    (void)event;
+    lw_os_open_almanac();
+}
+
 static void build_tab_today(lv_obj_t *page)
 {
     const lw_palette_t *palette = lw_palette();
@@ -198,6 +204,12 @@ static void build_tab_today(lv_obj_t *page)
     lv_obj_align_to(s_days_unit, s_days_label, LV_ALIGN_OUT_RIGHT_BOTTOM, 8, -10);
     s_next_label = lw_text(hero, "", &lw_font_18, palette->dim, 32, lw_shell_host_active() ? 166 : 136);
     lw_text_wrap(hero,"这张卡片记录一起走过的日子。\n真实故事可以慢慢补进来。",&lw_font_22,palette->text,32,200,400);
+
+    if (lw_shell_host_active()) {
+        lv_obj_t *journal = lw_button(hero, "微光手札", 156, 46, 0x385e59, 0xfff9ed, &lw_font_18);
+        lv_obj_set_pos(journal, 32, 274);
+        lv_obj_add_event_cb(journal, almanac_entry_clicked, LV_EVENT_CLICKED, NULL);
+    }
 
     lv_obj_t *edit_card = lw_card(page, 522, 16, 470, 208);
     lw_text(edit_card, "纪念日设置（DEMO 可改）", &lw_font_22, palette->text, 28, 18);

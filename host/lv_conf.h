@@ -1,4 +1,4 @@
-/* Little World - lv_conf.h for the Windows desktop build only. */
+/* Little World - lv_conf.h for the desktop simulator build. */
 #ifndef LV_CONF_H
 #define LV_CONF_H
 

@@ -18,7 +18,7 @@ typedef struct {
     uint8_t sound;      /* 0/1 */
     uint8_t animations; /* 0/1 */
     uint8_t theme;      /* 0 cream, 1 pink, 2 lavender */
-    uint8_t demo_clock; /* 1 = the UI uses its demo clock */
+    uint8_t demo_clock; /* 1 = the pet's saved timestamp uses demo time */
 } lw_settings_t;
 
 typedef struct {

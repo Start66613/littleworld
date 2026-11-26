@@ -1,0 +1,46 @@
+name: Linux host
+on:
+  push:
+    branches:
+      - main
+      - 'codex/**'
+    paths:
+      - 'firmware/components/**'
+      - 'host/**'
+      - 'rpg/**'
+      - 'tests/**'
+      - 'tools/run_headless.sh'
+      - 'tools/run_host_tests.sh'
+      - '.github/workflows/linux-host.yml'
+  pull_request:
+    paths:
+      - 'firmware/components/**'
+      - 'host/**'
+      - 'rpg/**'
+      - 'tests/**'
+      - 'tools/run_headless.sh'
+      - 'tools/run_host_tests.sh'
+      - '.github/workflows/linux-host.yml'
+permissions:
+  contents: read
+jobs:
+  headless:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: Run core suites with ASan and UBSan
+        run: LW_SANITIZE=1 tools/run_host_tests.sh
+      - name: Build and test native LVGL simulator
+        run: tools/run_headless.sh
+      - name: Save simulator results
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: linux-simulator-results
+          path: |
+            build/host-linux/ui-os/*.json
+            build/host-linux/ui-os/v425-almanac-*.bmp
+            build/host-linux/ui-os/v425-manual-clock.bmp
+            build/host-linux/Testing/Temporary/LastTest.log
+          if-no-files-found: ignore
