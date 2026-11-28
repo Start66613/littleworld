@@ -25,6 +25,7 @@ typedef struct {
     lw_memory_t memories[LW_CONTENT_MAX_MEMORIES];
     lw_content_photo_t photos[LW_CONTENT_MAX_PHOTOS];
     lw_content_letter_t letters[LW_CONTENT_MAX_LETTERS];
+    lw_content_reminder_t reminders[LW_CONTENT_MAX_REMINDERS];
     lw_content_dialogue_t dialogues[LW_CONTENT_MAX_DIALOGUES];
     lw_content_line_t lines[LW_CONTENT_MAX_LINES];
     char arena[LW_CONTENT_MAX_BYTES + 1u];
@@ -40,6 +41,7 @@ typedef enum {
     SEC_MEMORY,
     SEC_ALBUM,
     SEC_LETTER,
+    SEC_REMINDER,
     SEC_DIALOGUE
 } section_t;
 
@@ -128,14 +130,23 @@ static store_result_t store_value(const char *src, size_t len, size_t limit, con
     size_t n = 0;
     for (size_t i = 0; i < len; i++) {
         char c = src[i];
-        if (c == '\\' && i + 1u < len) {
+        if (c == '\\' && (i + 1u < len || s_content.content_version >= 2u)) {
+            if (i + 1u == len) return STORE_MALFORMED;
             char next = src[i + 1u];
             if (next == 'n') { c = '\n'; i++; }
             else if (next == '\\') { c = '\\'; i++; }
+            else if (s_content.content_version >= 2u && next == 's') { c = ' '; i++; }
+            else if (s_content.content_version >= 2u && next == 't') {
+                dst[n++] = '\t';
+                if (n > limit) return STORE_TOO_LONG;
+                i++;
+                continue;
+            }
             else return STORE_MALFORMED;
         }
-        if ((unsigned char)c < 0x20u && c != '\n') return STORE_MALFORMED;
-        if (n > limit) return STORE_TOO_LONG;
+        if (((unsigned char)c < 0x20u && c != '\n') || c == 0x7f)
+            return STORE_MALFORMED;
+        if (n >= limit) return STORE_TOO_LONG;
         dst[n++] = c;
     }
     if (n > limit) return STORE_TOO_LONG;
@@ -217,6 +228,8 @@ typedef struct {
     bool have_body;
     bool have_id;
     bool have_path;
+    bool have_time;
+    bool have_repeat;
 } parse_ctx_t;
 
 static bool fail(lw_content_status_t status, unsigned line)
@@ -226,7 +239,7 @@ static bool fail(lw_content_status_t status, unsigned line)
     reset_state();
     s_report.content_version = 0;
     s_report.memories = s_report.photos = 0;
-    s_report.letters = s_report.dialogues = s_report.lines = 0;
+    s_report.letters = s_report.dialogues = s_report.lines = s_report.reminders = 0;
     s_report.status = status;
     return false;
 }
@@ -252,6 +265,11 @@ static bool close_section(parse_ctx_t *ctx, unsigned line)
         if (!ctx->have_title || !ctx->have_body) return fail(LW_CONTENT_MALFORMED, line);
         s_content.letter_count++;
         break;
+    case SEC_REMINDER:
+        if (!ctx->have_title || !ctx->have_date || !ctx->have_time || !ctx->have_repeat)
+            return fail(LW_CONTENT_MALFORMED, line);
+        s_content.reminder_count++;
+        break;
     case SEC_DIALOGUE:
         if (!ctx->have_id || s_arena.dialogues[ctx->index].line_count == 0) {
             return fail(LW_CONTENT_MALFORMED, line);
@@ -263,6 +281,7 @@ static bool close_section(parse_ctx_t *ctx, unsigned line)
     }
     ctx->section = SEC_NONE;
     ctx->have_date = ctx->have_title = ctx->have_body = ctx->have_id = ctx->have_path = false;
+    ctx->have_time = ctx->have_repeat = false;
     return true;
 }
 
@@ -281,6 +300,11 @@ static bool open_section(parse_ctx_t *ctx, const char *name, size_t len, unsigne
         if (s_content.letter_count >= LW_CONTENT_MAX_LETTERS) return fail(LW_CONTENT_TOO_MANY, line);
         ctx->section = SEC_LETTER;
         ctx->index = s_content.letter_count;
+    } else if (span_equals(name, len, "reminder")) {
+        if (s_content.content_version < 2u) return fail(LW_CONTENT_BAD_VERSION, line);
+        if (s_content.reminder_count >= LW_CONTENT_MAX_REMINDERS) return fail(LW_CONTENT_TOO_MANY, line);
+        ctx->section = SEC_REMINDER;
+        ctx->index = s_content.reminder_count;
     } else if (span_equals(name, len, "dialogue")) {
         if (s_content.dialogue_count >= LW_CONTENT_MAX_DIALOGUES) return fail(LW_CONTENT_TOO_MANY, line);
         ctx->section = SEC_DIALOGUE;
@@ -305,7 +329,8 @@ static bool assign_key(parse_ctx_t *ctx, const char *key, size_t key_len,
         if (span_equals(key, key_len, "content_version")) {
             unsigned version = 0;
             if (!parse_unsigned(value, value_len, &version)) return fail(LW_CONTENT_MALFORMED, line);
-            if (version < 1u || version > LW_CONTENT_VERSION) return fail(LW_CONTENT_BAD_VERSION, line);
+            if (version < 1u || version > LW_CONTENT_VERSION || s_content.content_version)
+                return fail(LW_CONTENT_BAD_VERSION, line);
             s_content.content_version = version;
             return true;
         }
@@ -361,14 +386,55 @@ static bool assign_key(parse_ctx_t *ctx, const char *key, size_t key_len,
     }
     case SEC_LETTER: {
         lw_content_letter_t *l = &s_arena.letters[ctx->index];
+        bool v2 = s_content.content_version >= 2u;
+        const char **field = NULL;
+        size_t limit = LW_CONTENT_TITLE_MAX;
         if (span_equals(key, key_len, "title")) {
-            store_result_t st = store_value(value, value_len, LW_CONTENT_TITLE_MAX, &l->title);
-            if (st != STORE_OK) return store_failed(st, line);
+            field = &l->title;
             ctx->have_title = true;
         } else if (span_equals(key, key_len, "body")) {
-            store_result_t st = store_value(value, value_len, LW_CONTENT_BODY_MAX, &l->body);
-            if (st != STORE_OK) return store_failed(st, line);
+            field = &l->body;
+            limit = v2 ? LW_CONTENT_LETTER_BODY_MAX : LW_CONTENT_BODY_MAX;
             ctx->have_body = true;
+        } else if (v2 && span_equals(key, key_len, "greeting")) {
+            field = &l->greeting;
+        } else if (v2 && span_equals(key, key_len, "signature")) {
+            field = &l->signature;
+        } else if (v2 && span_equals(key, key_len, "date")) {
+            if (ctx->have_date) return fail(LW_CONTENT_MALFORMED, line);
+            if (!parse_date(value, value_len, &l->date)) return fail(LW_CONTENT_BAD_DATE, line);
+            ctx->have_date = true;
+            return true;
+        } else {
+            return fail(LW_CONTENT_MALFORMED, line);
+        }
+        if (*field) return fail(LW_CONTENT_MALFORMED, line);
+        store_result_t st = store_value(value, value_len, limit, field);
+        return st == STORE_OK || store_failed(st, line);
+    }
+    case SEC_REMINDER: {
+        lw_content_reminder_t *r = &s_arena.reminders[ctx->index];
+        if (span_equals(key, key_len, "title") && !ctx->have_title) {
+            store_result_t st = store_value(value, value_len, LW_CONTENT_REMINDER_TITLE_MAX, &r->title);
+            if (st != STORE_OK) return store_failed(st, line);
+            if (r->title[strspn(r->title, " ")] == '\0' || strpbrk(r->title, "\n\t"))
+                return fail(LW_CONTENT_MALFORMED, line);
+            ctx->have_title = true;
+        } else if (span_equals(key, key_len, "date") && !ctx->have_date) {
+            if (!parse_date(value, value_len, &r->date)) return fail(LW_CONTENT_BAD_DATE, line);
+            ctx->have_date = true;
+        } else if (span_equals(key, key_len, "time") && !ctx->have_time) {
+            if (value_len != 5u || value[2] != ':' ||
+                !parse_unsigned(value, 2u, &r->hour) || r->hour >= 24u ||
+                !parse_unsigned(value + 3, 2u, &r->minute) || r->minute >= 60u) {
+                return fail(LW_CONTENT_MALFORMED, line);
+            }
+            ctx->have_time = true;
+        } else if (span_equals(key, key_len, "repeat") && !ctx->have_repeat) {
+            r->daily = span_equals(value, value_len, "daily");
+            if (!r->daily && !span_equals(value, value_len, "once"))
+                return fail(LW_CONTENT_MALFORMED, line);
+            ctx->have_repeat = true;
         } else {
             return fail(LW_CONTENT_MALFORMED, line);
         }
@@ -464,7 +530,8 @@ bool lw_content_parse(const char *text, size_t length)
                 if (ctx.section == SEC_NONE) return fail(LW_CONTENT_MALFORMED, line_no);
                 const char *expect = ctx.section == SEC_MEMORY ? "memory"
                                    : ctx.section == SEC_ALBUM ? "album"
-                                   : ctx.section == SEC_LETTER ? "letter" : "dialogue";
+                                   : ctx.section == SEC_LETTER ? "letter"
+                                   : ctx.section == SEC_REMINDER ? "reminder" : "dialogue";
                 if (!span_equals(name, name_len, expect)) return fail(LW_CONTENT_MALFORMED, line_no);
                 if (!close_section(&ctx, line_no)) return false;
             } else if (!open_section(&ctx, name, name_len, line_no)) {
@@ -492,6 +559,7 @@ bool lw_content_parse(const char *text, size_t length)
     s_content.memories = s_arena.memories;
     s_content.photos = s_arena.photos;
     s_content.letters = s_arena.letters;
+    s_content.reminders = s_arena.reminders;
     s_content.dialogues = s_arena.dialogues;
     s_content.lines = s_arena.lines;
     if (!s_content.welcome) s_content.welcome = "";
@@ -501,6 +569,7 @@ bool lw_content_parse(const char *text, size_t length)
     s_report.memories = s_content.memory_count;
     s_report.photos = s_content.photo_count;
     s_report.letters = s_content.letter_count;
+    s_report.reminders = s_content.reminder_count;
     s_report.dialogues = s_content.dialogue_count;
     s_report.lines = s_content.line_count;
     return true;
@@ -515,6 +584,16 @@ bool lw_content_resolve_path(char *dst, size_t cap, const char *root)
      * relative name that escapes the root and any overflow. The content file
      * name is a constant here, so the only variable is the root. */
     return lw_path_join(dst, cap, root, LW_CONTENT_FILE_NAME);
+}
+
+bool lw_content_load_root(const char *root)
+{
+    char path[192];
+    if (!lw_content_resolve_path(path, sizeof(path), root)) {
+        lw_content_clear();
+        return false;
+    }
+    return lw_content_load(path);
 }
 
 bool lw_content_load(const char *path)

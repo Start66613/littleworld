@@ -3,6 +3,7 @@
 *.lwp  binary
 *.lwfa binary
 *.lwpx binary
+*.lwph binary
 *.rgb565a8 binary
 *.png  binary
 *.webp binary

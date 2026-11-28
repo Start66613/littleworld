@@ -32,6 +32,8 @@ Usage
     python tools/studio_to_device.py project.lwpack --allow-partial --out ...
     python tools/studio_to_device.py --verify out.lwcx      # parse with the real C code
 
+V5 device card builds use tools/package_v5_content.py.
+
 Exit codes: 0 fully converted, 1 refused or partial without --allow-partial,
 2 usage error.
 """
@@ -77,7 +79,7 @@ FIXED_JSON = (
     "story.json",
     "resources.json",
 )
-MAX_ENTRIES = 87
+MAX_ENTRIES = 88
 MAX_ARCHIVE = 64 * 1024 * 1024
 MAX_JSON = 4 * 1024 * 1024
 
@@ -213,7 +215,7 @@ def escape_value(text: str) -> str:
 
 
 def check_date(text: str, what: str) -> str:
-    match = re.fullmatch(r"(\d{4})-(\d{2})-(\d{2})", text)
+    match = re.fullmatch(r"(\d{4})-(\d{2})-(\d{2})", text, re.ASCII)
     if not match:
         raise ConversionError(f"{what} is not YYYY-MM-DD: {text!r}")
     year, month, day = (int(part) for part in match.groups())

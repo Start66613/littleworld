@@ -248,6 +248,77 @@ static void test_limits(void)
     }
 }
 
+
+static void test_v5_content(void)
+{
+    static const char prefix[] = "LWCX0001\nschema=1\ncontent_version=2\n[letter]\ntitle=测试\n"
+                                 "greeting=你好\nsignature=测试落款\ndate=2024-02-29\nbody=";
+    static const char suffix[] = "\\s\\n\\t结束\\s\n[/letter]\n"
+                                 "[reminder]\ntitle=浇花\ndate=2024-02-29\ntime=23:59\n"
+                                 "repeat=daily\n[/reminder]\n";
+    static char file[LW_CONTENT_MAX_BYTES];
+    size_t at = strlen(prefix);
+    memcpy(file, prefix, at);
+    for (unsigned i = 0; i < 3000u; ++i) {
+        memcpy(file + at, "文", 3u);
+        at += 3u;
+    }
+    memcpy(file + at, suffix, sizeof(suffix));
+
+    CHECK("3000 Han characters and trailing text parse", parse(file));
+    const lw_content_t *c = lw_content_get();
+    CHECK("long letter available", c->letter_count == 1u);
+    CHECK("one default reminder available", c->reminder_count == 1u);
+    if (c->letter_count == 1u) {
+        const lw_content_letter_t *letter = &c->letters[0];
+        CHECK("precise whitespace at end", strcmp(letter->body + 9000, " \n\t结束 ") == 0);
+        CHECK("untruncated UTF-8 body", strlen(letter->body) == 9010u);
+        CHECK("greeting", strcmp(letter->greeting, "你好") == 0);
+        CHECK("signature", strcmp(letter->signature, "测试落款") == 0);
+        CHECK("letter date", letter->date.year == 2024 && letter->date.day == 29);
+    }
+    if (c->reminder_count == 1u) {
+        const lw_content_reminder_t *reminder = &c->reminders[0];
+        CHECK("reminder title", strcmp(reminder->title, "浇花") == 0);
+        CHECK("reminder date", reminder->date.day == 29);
+        CHECK("reminder time and daily repeat", reminder->daily &&
+              reminder->hour == 23u && reminder->minute == 59u);
+    }
+
+    const char *body = strstr(file, "body=") + 5;
+    file[(size_t)(body - file) + 8999u] = 'z';
+    expect_failure("truncated final code point rejects the entire file", file, LW_CONTENT_BAD_UTF8);
+    CHECK("bad v2 parse discards reminders", lw_content_get()->reminder_count == 0u);
+
+    at = strlen(prefix);
+    memset(file + at, 'a', LW_CONTENT_LETTER_BODY_MAX + 1u);
+    memcpy(file + at + LW_CONTENT_LETTER_BODY_MAX, "\n[/letter]\n", sizeof("\n[/letter]\n"));
+    CHECK("decoded V2 letter limit is accepted", parse(file));
+    memcpy(file + at + LW_CONTENT_LETTER_BODY_MAX + 1u, "\n[/letter]\n", sizeof("\n[/letter]\n"));
+    file[at + LW_CONTENT_LETTER_BODY_MAX] = 'a';
+    expect_failure("decoded V2 letter limit plus one", file, LW_CONTENT_TOO_MANY);
+
+    const char *legacy = "LWCX0001\nschema=1\ncontent_version=1\n[letter]\ntitle=t\nbody=";
+    at = strlen(legacy);
+    memcpy(file, legacy, at);
+    memset(file + at, 'a', LW_CONTENT_BODY_MAX + 1u);
+    memcpy(file + at + LW_CONTENT_BODY_MAX + 1u, "\n[/letter]\n", sizeof("\n[/letter]\n"));
+    expect_failure("V1 letter retains the original byte limit", file, LW_CONTENT_TOO_MANY);
+
+    expect_failure("invalid reminder time",
+                   "LWCX0001\ncontent_version=2\n[reminder]\ntitle=t\ndate=2024-01-01\n"
+                   "time=24:00\nrepeat=once\n[/reminder]\n", LW_CONTENT_MALFORMED);
+    expect_failure("invalid reminder repeat",
+                   "LWCX0001\ncontent_version=2\n[reminder]\ntitle=t\ndate=2024-01-01\n"
+                   "time=12:00\nrepeat=weekly\n[/reminder]\n", LW_CONTENT_MALFORMED);
+    expect_failure("reminder sections must declare V2",
+                   "LWCX0001\ncontent_version=1\n[reminder]\n", LW_CONTENT_BAD_VERSION);
+
+    CHECK("reset from root call", parse(k_good) && !lw_content_load_root(NULL));
+    CHECK("root absence discards older content", lw_content_get()->letter_count == 0u &&
+          lw_content_report()->status == LW_CONTENT_MISSING);
+}
+
 static void test_comments_and_blanks(void)
 {
     const char *text = "# prepared on the computer\n"
@@ -318,6 +389,7 @@ int main(int argc, char **argv)
     test_rejections();
     test_dates();
     test_limits();
+    test_v5_content();
     test_comments_and_blanks();
     test_clear_and_reload();
     test_missing_file();

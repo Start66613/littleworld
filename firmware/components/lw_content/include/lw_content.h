@@ -31,6 +31,12 @@
  *   body=……
  *   [/letter]
  *
+ * Content version 2 adds optional greeting=, signature= and date= keys to
+ * [letter], a 12 KiB decoded body, and [reminder] sections containing title=,
+ * date= (first occurrence), time=HH:MM and repeat=once|daily. V2 additionally
+ * accepts escaped space and tab to retain indentation and edge whitespace.
+ * The container magic and schema are unchanged.
+ *
  *   [dialogue]
  *   id=10
  *   line=男方|照片盒里有一叠空白的相纸。
@@ -64,6 +70,11 @@ extern "C" {
 #define LW_CONTENT_MAX_LINES 64u
 #define LW_CONTENT_TITLE_MAX 128u
 #define LW_CONTENT_BODY_MAX 512u
+/* V2 keeps the same 32 KiB file and arena budget. The limit below is on the
+ * decoded UTF-8 bytes of each letter, not on the legacy memory/dialogue fields. */
+#define LW_CONTENT_LETTER_BODY_MAX 12288u
+#define LW_CONTENT_MAX_REMINDERS 16u
+#define LW_CONTENT_REMINDER_TITLE_MAX 95u
 #define LW_CONTENT_PATH_MAX 96u
 /* A speaker label is a name, not a sentence. 24 UTF-8 bytes is eight Chinese
  * characters: enough for "男方"/"阿妈"/"陌生女人" plus a qualifier, and small
@@ -86,7 +97,7 @@ typedef enum {
 } lw_content_status_t;
 
 /** Bump when the on-card shape changes in a way the firmware must know about. */
-#define LW_CONTENT_VERSION 1u
+#define LW_CONTENT_VERSION 2u
 #define LW_CONTENT_SCHEMA 1u
 
 /** Album index entry. The picture itself is not decoded here. */
@@ -98,7 +109,18 @@ typedef struct {
 typedef struct {
     const char *title;
     const char *body;
+    const char *greeting;
+    const char *signature;
+    lw_date_t date;
 } lw_content_letter_t;
+
+typedef struct {
+    const char *title;
+    lw_date_t date;
+    unsigned hour;
+    unsigned minute;
+    bool daily;
+} lw_content_reminder_t;
 
 typedef struct {
     const char *speaker;
@@ -121,6 +143,8 @@ typedef struct {
     unsigned photo_count;
     const lw_content_letter_t *letters;
     unsigned letter_count;
+    const lw_content_reminder_t *reminders;
+    unsigned reminder_count;
     const lw_content_dialogue_t *dialogues;
     unsigned dialogue_count;
     const lw_content_line_t *lines;
@@ -130,7 +154,7 @@ typedef struct {
 typedef struct {
     lw_content_status_t status;
     unsigned content_version;
-    unsigned memories, photos, letters, dialogues, lines;
+    unsigned memories, photos, letters, dialogues, lines, reminders;
     unsigned bytes;      /* size of the accepted file */
     unsigned rejected;   /* first offending line, 0 when unknown */
     char source[128];    /* path the report refers to, may be "" */
@@ -164,6 +188,9 @@ bool lw_content_load(const char *path);
  * lw_path.h rejects the root.
  */
 bool lw_content_resolve_path(char *dst, size_t cap, const char *root);
+
+/** Load content.lwcx directly inside the device or simulator resource root. */
+bool lw_content_load_root(const char *root);
 
 /** Drop the current content; lw_content_get() then reports zero entries. */
 void lw_content_clear(void);
