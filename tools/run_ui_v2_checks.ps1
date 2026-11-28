@@ -11,7 +11,7 @@ New-Item -ItemType Directory -Force -Path "$root/reports/ui-v2/technical","$root
 if (-not (Test-Path -LiteralPath $Python)) { throw 'Pass -Python pointing to a D-drive Python with Pillow 13.0.0; no paid generation API is used.' }
 & powershell.exe -NoProfile -File "$PSScriptRoot/run_host_tests.ps1"
 if ($LASTEXITCODE -ne 0) { throw 'Core tests failed' }
-& powershell.exe -NoProfile -File "$PSScriptRoot/build_demo.ps1"
+& powershell.exe -NoProfile -File "$PSScriptRoot/build_demo.ps1" -Legacy
 if ($LASTEXITCODE -ne 0) { throw 'Host build failed' }
 $exe=Join-Path $root 'build/host/LittleWorld.exe'
 & $exe --ui-v2-test "$root/reports/ui-v2/technical"

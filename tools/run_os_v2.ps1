@@ -14,7 +14,7 @@ if (-not (Test-Path -LiteralPath $pack)) {
     if ($LASTEXITCODE -ne 0) {throw 'Source export failed'}
 }
 if (-not $SkipBuild) {
-    $buildArgs=@('-NoProfile','-File','tools/build_demo.ps1','-Reconfigure')
+    $buildArgs=@('-NoProfile','-File','tools/build_demo.ps1','-Reconfigure','-Legacy')
     if ($LvglDir) { $buildArgs+=@('-LvglDir',$LvglDir) }
     & powershell.exe @buildArgs
     if ($LASTEXITCODE -ne 0) {throw 'Host build failed'}

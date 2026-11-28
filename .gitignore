@@ -149,3 +149,4 @@ COMMIT_MSG_RECOVER.txt
 /reports/v5/local/
 *.lwstudio
 LittleWorld-SD.zip
+**/.state-*/

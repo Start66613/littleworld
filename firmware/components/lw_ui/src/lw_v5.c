@@ -464,8 +464,10 @@ static void gesture_event(lv_event_t *event)
     lv_indev_t *input = lv_indev_active();
     if (input == NULL) return;
     const lv_dir_t direction = lv_indev_get_gesture_dir(input);
-    if (direction == LV_DIR_LEFT) photo_step(1);
-    if (direction == LV_DIR_RIGHT) photo_step(-1);
+    if (direction != LV_DIR_LEFT && direction != LV_DIR_RIGHT) return;
+    /* A recognized swipe still emits a click when released by default. */
+    lv_indev_wait_release(input);
+    photo_step(direction == LV_DIR_LEFT ? 1 : -1);
 }
 
 static void viewer_visibility(bool show)
@@ -764,7 +766,11 @@ void lw_v5_show(lw_v5_page_t page)
 {
     if (ui.root == NULL || page < LW_V5_HOME || page > LW_V5_NIGHT || page == ui.current) return;
     if (page == LW_V5_FULLSCREEN) ui.viewer_return = ui.current == LW_V5_ALBUM ? LW_V5_ALBUM : LW_V5_HOME;
-    if (ui.current == LW_V5_NIGHT) ui.night_override = true;
+    if (ui.current == LW_V5_NIGHT) {
+        lw_ui_clock_t clock;
+        ui.night_override = ui.prefs.night_auto && lw_ui_clock_read(&clock) &&
+                            clock.trusted && night_due(clock);
+    }
     ui.auto_entered = false;
     paint_page(page);
 }
@@ -943,6 +949,7 @@ static void finish_editor(lv_event_t *event)
                 prefs.night_start = edit.hour * 60 + edit.minute;
             }
             saved = save_preferences(prefs);
+            if (saved && edit.kind == EDIT_NIGHT) ui.night_override = false;
         }
         if (!saved) {
             update_label(edit.error, "设置未能保存，请重试。");

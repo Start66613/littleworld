@@ -92,6 +92,19 @@ static bool prefs_save(void *context, const uint8_t bytes[LW_SYS_PREF_BYTES])
     return lw_platform_get()->storage_write("v5_host_prefs", bytes, LW_SYS_PREF_BYTES);
 }
 
+static bool simulate_brightness(void *context, unsigned brightness)
+{
+    (void)context;
+    return brightness >= 10 && brightness <= 100;
+}
+
+static bool simulate_volume(void *context, unsigned volume, bool muted)
+{
+    (void)context;
+    (void)muted;
+    return volume <= 100;
+}
+
 static void chime(void)
 {
     if (s_system.prefs.muted || !s_system.prefs.volume) {
@@ -166,7 +179,13 @@ int main(int argc, char **argv)
         sync_local(NULL);
         lv_timer_create(sync_local, 1000, NULL);
     }
-    lw_system_backend_t backend = {.simulated = true, .load = prefs_load, .store = prefs_save};
+    lw_system_backend_t backend = {
+        .simulated = true,
+        .brightness = simulate_brightness,
+        .volume = simulate_volume,
+        .load = prefs_load,
+        .store = prefs_save,
+    };
     lw_system_init(&s_system, &backend);
     bool loaded = lw_content_load_root(root);
     if (s_test && root && !loaded) {

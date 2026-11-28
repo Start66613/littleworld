@@ -33,6 +33,21 @@ static void tap(int x, int y)
     v5_host_test_advance(80);
 }
 
+static void swipe_photo_left(void)
+{
+    lw_host_pointer_t *pointer = lw_host_pointer();
+    pointer->x = 490;
+    pointer->y = 270;
+    pointer->pressed = true;
+    v5_host_test_advance(30);
+    for (unsigned i = 0; i < 10; ++i) {
+        pointer->x -= 22;
+        v5_host_test_advance(30);
+    }
+    pointer->pressed = false;
+    v5_host_test_advance(60);
+}
+
 static void control(lw_v5_control_t control_id)
 {
     lv_obj_t *object = lw_v5_control(control_id);
@@ -102,14 +117,21 @@ static void photos_and_letter(const char *out)
     control(LW_V5_PHOTO);
     expect(lw_v5_page() == LW_V5_FULLSCREEN, "tap the home photo to start full screen");
     screenshot(out, "02-full-screen");
+    swipe_photo_left();
+    lv_obj_t *next = lw_v5_control(LW_V5_NEXT);
+    expect(lw_v5_photo_index() != paused && lw_v5_photo_bytes() == landscape && next &&
+           lv_obj_has_flag(lv_obj_get_parent(next), LV_OBJ_FLAG_HIDDEN), "swipe rotates without revealing controls");
     control(LW_V5_PHOTO);
     control(LW_V5_NEXT);
-    expect(lw_v5_photo_index() != paused && lw_v5_photo_bytes() == landscape, "full-screen next decodes landscape");
+    expect(lw_v5_photo_index() == paused, "touch reveals the working next control");
+    control(LW_V5_NEXT);
     control(LW_V5_BACK);
     expect(lw_v5_page() == LW_V5_HOME, "full-screen return goes home");
     control(LW_V5_OPEN_ALBUM);
     expect(lw_v5_page() == LW_V5_ALBUM, "album entry opens");
     screenshot(out, "03-album");
+    swipe_photo_left();
+    expect(lw_v5_photo_index() == paused && lw_v5_page() == LW_V5_ALBUM, "album swipe stays in the album");
     control(LW_V5_BACK);
 
     control(LW_V5_OPEN_LETTER);
@@ -217,11 +239,32 @@ int v5_host_test(const char *root, const char *out, bool render_only)
     night_and_alert(out, sample);
 
     control(LW_V5_OPEN_SETTINGS);
+    lv_obj_t *brightness = lw_v5_control(LW_V5_SET_BRIGHTNESS);
+    int32_t old_brightness = brightness ? lv_slider_get_value(brightness) : -1;
+    control(LW_V5_SET_BRIGHTNESS);
+    expect(brightness && lv_slider_get_value(brightness) != old_brightness, "simulated brightness adjusts");
+
+    control(LW_V5_SET_INTERVAL);
+    tap(512, 224);
+    control(LW_V5_CONFIRM);
+    expect(has_label(lw_v5_root(), "每 30 秒切换"), "change and save the photo interval");
+
+    lw_ui_clock_t clock;
+    unsigned minute = lw_ui_clock_read(&clock) ? clock.minute : 0;
     control(LW_V5_SET_TIME);
     expect(lw_v5_control(LW_V5_CONFIRM) != NULL, "open manual date and time editor");
+    tap(805, 224);
     control(LW_V5_CONFIRM);
-    lw_ui_clock_t clock;
-    expect(lw_ui_clock_read(&clock) && clock.trusted && clock.manual, "confirm makes the clock manual and trusted");
+    expect(lw_ui_clock_read(&clock) && clock.trusted && clock.manual && clock.minute == (minute + 1) % 60,
+           "adjust and confirm a trusted manual time");
+
+    control(LW_V5_SET_NIGHT);
+    tap(673, 224);
+    control(LW_V5_CONFIRM);
+    control(LW_V5_BACK);
+    v5_host_test_clock((lw_date_t){2026, 11, 28}, 22, 30, true);
+    v5_host_test_advance(1200);
+    expect(lw_v5_page() == LW_V5_NIGHT, "configured auto night begins at the selected time");
     control(LW_V5_BACK);
     if (!render_only) {
         unsigned baseline = active_timers();
@@ -235,6 +278,7 @@ int v5_host_test(const char *root, const char *out, bool render_only)
         expect(active_timers() == baseline && lv_anim_count_running() == 0, "500 page changes leave no new timers or animations");
         expect(v5_host_restart(root), "reminder persistence reloads on app restart");
         v5_host_test_advance(1200);
+        expect(lw_v5_page() == LW_V5_NIGHT, "night setting survives restart");
         if (sample) {
             expect(!has_label(lv_layer_top(), "给花浇水（示例）"), "restart does not repeat an acknowledged reminder");
         }

@@ -21,7 +21,7 @@ if (-not (Test-Path -LiteralPath $pack)) {
 }
 
 Write-Output 'building the Windows host...'
-& powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $root 'tools/build_demo.ps1') -Reconfigure
+& powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $root 'tools/build_demo.ps1') -Reconfigure -Legacy
 if ($LASTEXITCODE -ne 0) { throw 'host build failed' }
 
 $out = Join-Path $root 'reports/ui-v2/os-v2'

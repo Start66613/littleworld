@@ -1,3 +1,13 @@
+# Little World 5.0 · Anniversary Edition
+
+桌面相框打开即见照片、时间、纪念日和下一条提醒。Windows 双击 `Start-Anniversary.bat`，用 `--sample` 查看公开演示。私人内容通过本地 Studio 制作与导入。
+
+[相框使用与构建](docs/V5_PRODUCT.md) · [Studio 导入指南](docs/V5_CONTENT_GUIDE.md) · [验收与 LVGL 截图](reports/v5/TEST_REPORT.md)
+
+![Little World 5.0 的 LVGL 首页](reports/v5/screenshots/01-desktop.png)
+
+## 历史版本
+
 # Little World V4.25 · 微光手札
 
 从桌面的「微光手札」出门，在湖边、松林或桥头走一段，每天带回一件季节纪念物。在收藏页翻看最近的散步，也可以从「回忆 → 纪念日」重新打开同一本手札。离线设备可以在「设置 → 日期与时间」校时。
