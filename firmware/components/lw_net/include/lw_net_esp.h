@@ -65,6 +65,11 @@ bool lw_net_esp_wifi_start_async(uint32_t settle_ms);
  * once it is actually true instead of guessing at boot. */
 bool lw_net_esp_wifi_wait(uint32_t timeout_ms);
 
+/* Resets the C6 and starts the handshake again. A host reset does not reset the
+ * coprocessor, so after a run of hard resets the link can stay mute until the
+ * cable is pulled; this is the software way back. */
+void lw_net_esp_wifi_recover(void);
+
 /* Asks the station whether it is already associated (a hosted slave can keep a
  * credential across reboots). Reports the link as an unsolicited event, so the
  * service layer and the UI never show "not connected" while traffic flows.

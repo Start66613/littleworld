@@ -270,6 +270,34 @@ bool lw_net_esp_wifi_start_async(uint32_t settle_ms)
     return s_started;
 }
 
+/* Recover a link that has stopped answering.
+ *
+ * The C6 is a separate computer on the other side of SDIO, and a host reset does
+ * not reset it: after several hard resets in a row it can be left in a state
+ * where the RPC never answers, which shows up as "link did not answer" on the
+ * first Wi-Fi open and no way back short of unplugging USB. esp_hosted_slave_reset()
+ * toggles the C6 reset line, so the console gets a way to bring it back without
+ * touching the cable. */
+void lw_net_esp_wifi_recover(void)
+{
+#if LW_NET_HAVE_WIFI && CONFIG_ESP_HOSTED_ENABLED
+    ESP_LOGW(TAG, "recovering the link: resetting the coprocessor");
+    s_started = false;
+    s_link_up = false;
+    s_handlers = false;
+    (void)esp_hosted_slave_reset();
+    /* Only the slave reset is safe here. esp_hosted_reinit() looks like the
+     * obvious follow-up, but calling it at run time rebooted the board ("boot 2,
+     * previous crashed after 10391 ms"): the host side tears down tasks that
+     * other callers still hold. A transport that is up but whose RPC peer is
+     * mute needs the C6 power-cycled, not re-initialised underneath it. */
+    vTaskDelay(pdMS_TO_TICKS(1200));
+    (void)lw_net_esp_wifi_start_async(0);
+#else
+    ESP_LOGW(TAG, "recover: this build has no hosted transport");
+#endif
+}
+
 /* Waits for the link after the UI is up, so callers can publish the capability
  * once it is actually true. */
 bool lw_net_esp_wifi_wait(uint32_t timeout_ms)

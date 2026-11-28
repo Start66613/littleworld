@@ -34,6 +34,7 @@
 #include "esp_log.h"
 #include "esp_system.h"
 #include "esp_timer.h"
+#include "lw_net_esp.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "lw_diag_board.h"
@@ -482,6 +483,13 @@ static int cmd_wifi(int argc, char **argv)
         lw_os_activate(OC_SCAN);
     } else if (strcmp(argv[1], "on") == 0) {
         lw_os_activate(OC_WIFI_TOGGLE);
+    } else if (strcmp(argv[1], "recover") == 0) {
+        /* The C6 keeps running across a host reset, so after a run of hard
+         * resets the link can stay mute. This toggles its reset line. */
+        lw_net_esp_wifi_recover();
+        printf("wifi recover: coprocessor reset, handshake restarted\n");
+        fflush(stdout);
+        return 0;
     } else {
         printf("wifi: unknown verb '%s'\n", argv[1]);
         return 1;
