@@ -13,3 +13,4 @@
 - 调度使用独立提醒记录和最近两份有效快照。夜间、信纸和全屏页共享调度。加入中文提醒模板与限定汉字键盘。
 - 原生 LVGL 完成第一轮及第二轮截图检查，随后添测滑动和自动夜间。进一步修复手势结束后的误点和配置自动夜间后的临时退出状态。
 - Windows、真实 Studio 导出、离线设备编译和镜像完整性已验收。板上供电、触摸、背光、SD、扬声器以及长时运行待实板验证。[测试报告](../reports/v5/TEST_REPORT.md)
+- 发布分支已推送，Linux 核心 sanitizer 与原生 LVGL 回归通过。[GitHub Actions](https://github.com/Start66613/littleworld/actions/runs/46158720931)
