@@ -2,10 +2,13 @@ menu "Little World startup"
 
     choice LW_BOOT_MODE
         prompt "Startup mode"
-        default LW_BOOT_MODE_OS_V2
+        default LW_BOOT_MODE_V5
         help
             Selects which UI the firmware starts after board bring-up.
-            OS V2 is the integrated desktop; Legacy keeps the pre-OS shell.
+            Anniversary Edition starts the photo frame directly.
+
+        config LW_BOOT_MODE_V5
+            bool "V5 Anniversary Edition"
 
         config LW_BOOT_MODE_OS_V2
             bool "OS V2 desktop (lw_os_start)"

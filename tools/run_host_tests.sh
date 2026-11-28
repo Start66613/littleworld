@@ -50,3 +50,4 @@ for suite in store system net stress diag recovery faults content; do
     LW_RESOURCE_ROOT= run_suite "$suite" "test_lw_$suite.c" "${backend[@]}"
 done
 run_suite bridge test_wifi_bridge.c "${backend[@]}"
+run_suite reminders test_lw_v5_reminders.c "${backend[@]}" "$components/lw_ui/src/lw_v5_reminders.c"

@@ -94,13 +94,19 @@ static bool host_storage_write(const char *key, const void *buffer, size_t lengt
 {
     char path[DATA_PATH_CAPACITY + 64];
     save_path(path, sizeof(path), key);
-    FILE *file = fopen(path, "wb");
+    char pending[sizeof(path) + 8];
+    snprintf(pending, sizeof(pending), "%s.pending", path);
+    FILE *file = fopen(pending, "wb");
     if (file == NULL) {
         return false;
     }
     size_t written = fwrite(buffer, 1, length, file);
-    fclose(file);
-    return written == length;
+    bool closed = fclose(file) == 0;
+    if (closed && written == length && host_replace_file(pending, path)) {
+        return true;
+    }
+    (void)remove(pending);
+    return false;
 }
 
 static void host_log(const char *message)

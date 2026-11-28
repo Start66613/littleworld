@@ -122,7 +122,7 @@ foreach ($name in $Configs) {
             $overlay = $true
         }
         $inner = "Set-Location '$fw'; . '$PSScriptRoot\activate_env.ps1'; " +
-                 "idf.py -B 'build/$($cfg.dir)' -DSDKCONFIG='build/$($cfg.dir)/sdkconfig' " +
+                 "idf.py -DLW_LEGACY_FIRMWARE=ON -B 'build/$($cfg.dir)' -DSDKCONFIG='build/$($cfg.dir)/sdkconfig' " +
                  "-DSDKCONFIG_DEFAULTS='$defaults' build *> '$log'"
         & powershell.exe -NoProfile -ExecutionPolicy Bypass -Command $inner
         $code = $LASTEXITCODE

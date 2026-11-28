@@ -61,7 +61,7 @@ foreach ($cfg in $Configs) {
         & (Join-Path $PSScriptRoot 'setup_wifi_components.ps1') | Out-Null
     }
     try {
-        & idf.py -B $dir -DSDKCONFIG="$dir/sdkconfig" -DSDKCONFIG_DEFAULTS="$base$extra" build *> $log
+        & idf.py -DLW_LEGACY_FIRMWARE=ON -B $dir -DSDKCONFIG="$dir/sdkconfig" -DSDKCONFIG_DEFAULTS="$base$extra" build *> $log
         $code = $LASTEXITCODE
     } finally {
         if ($wifi) {

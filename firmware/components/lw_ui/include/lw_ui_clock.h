@@ -32,6 +32,7 @@ typedef struct {
     unsigned day;
     unsigned hour;
     unsigned minute;
+    unsigned second;
     /* Where it came from and whether it may be presented as the real time. */
     lw_day_source_t source;
     bool trusted;

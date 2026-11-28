@@ -18,6 +18,9 @@ extern "C" {
  * medium again. */
 bool lw_resource_mount(void);
 
+/* Mount the same medium without reading legacy art manifests or pack headers. */
+bool lw_resource_mount_content(void);
+
 /* Whether a medium was successfully joined (independent of payload validity). */
 bool lw_resource_medium_mounted(void);
 

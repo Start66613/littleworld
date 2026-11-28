@@ -1,0 +1,1082 @@
+/* Little World Anniversary Edition LVGL application. SPDX-License-Identifier: MIT */
+#include "lw_v5.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "lw/lw_platform.h"
+#include "lw/lw_state.h"
+#include "lw_content.h"
+#include "lw_path.h"
+#include "lw_ui_clock.h"
+#include "lw_v5_photo.h"
+#include "lw_v5_reminders_ui.h"
+
+LV_FONT_DECLARE(lw_font_18);
+LV_FONT_DECLARE(lw_font_22);
+LV_FONT_DECLARE(lw_font_28);
+LV_FONT_DECLARE(lw_font_44);
+LV_FONT_DECLARE(lw_font_88);
+
+#define ARRAY_COUNT(array) (sizeof(array) / sizeof((array)[0]))
+
+enum { WIDTH = 1024, HEIGHT = 600, PHOTO_SECONDS_DEFAULT = 15, NIGHT_END = 7 * 60 };
+enum { PAPER = 0xf7f2e9, SHEET = 0xfffaf1, MAT = 0xece2d6, PETAL = 0xeee1d9,
+       INK = 0x302923, SOFT = 0x6f5f53, LINE = 0xddd3c5, ROSE = 0x90584a,
+       DARK = 0x1e1b1a, DARK_PANEL = 0x312a28, GLOW = 0xc9a895, NIGHT_TEXT = 0xaf9689 };
+
+typedef struct {
+    lw_date_t anniversary;
+    unsigned interval;
+    unsigned night_start;
+    bool night_auto;
+    bool night_photo;
+} preferences_t;
+
+typedef enum { EDIT_TIME, EDIT_ANNIVERSARY, EDIT_INTERVAL, EDIT_NIGHT } edit_kind_t;
+
+static struct {
+    lv_obj_t *root, *page, *overlay, *controls[LW_V5_CONTROL_COUNT];
+    lv_obj_t *photo, *caption, *album_list, *letter_scroll, *viewer_bar;
+    lv_obj_t *time, *date, *status, *anniversary, *next, *slider_values[2];
+    lv_timer_t *timer;
+    lw_system_t *system;
+    lw_v5_page_t current, viewer_return;
+    preferences_t prefs;
+    uint32_t last_switch;
+    bool paused, night_override, auto_entered;
+#if LV_USE_FS_MEMFS
+    lv_font_t *content_font;
+#endif
+} ui;
+
+static const unsigned intervals[] = {5, 10, 15, 30, 60, 120, 300};
+static const char *const weekdays[] = {"星期日", "星期一", "星期二", "星期三", "星期四", "星期五", "星期六"};
+
+static void paint_page(lw_v5_page_t page);
+static void refresh_data(void);
+static void paint_settings(void);
+static void open_editor(lv_event_t *event);
+
+static uint32_t le32(const unsigned char *data)
+{
+    return data[0] | ((uint32_t)data[1] << 8) |
+           ((uint32_t)data[2] << 16) | ((uint32_t)data[3] << 24);
+}
+
+static bool store_blob(const char *key, const void *bytes, size_t length)
+{
+    const lw_platform_t *platform = lw_platform_get();
+    return platform != NULL && platform->storage_write != NULL &&
+           platform->storage_write(key, bytes, length);
+}
+
+static bool read_blob(const char *key, void *bytes, size_t length)
+{
+    const lw_platform_t *platform = lw_platform_get();
+    size_t actual = length;
+    return platform != NULL && platform->storage_read != NULL &&
+           platform->storage_read(key, bytes, &actual) && actual == length;
+}
+
+static bool save_preferences(preferences_t prefs)
+{
+    unsigned char data[20] = {'L', 'W', 'V', '5', 1,
+        (unsigned char)(prefs.night_auto | (prefs.night_photo << 1)),
+        (unsigned char)prefs.interval, (unsigned char)(prefs.interval >> 8),
+        (unsigned char)prefs.anniversary.year, (unsigned char)(prefs.anniversary.year >> 8),
+        (unsigned char)prefs.anniversary.month, (unsigned char)prefs.anniversary.day,
+        (unsigned char)prefs.night_start, (unsigned char)(prefs.night_start >> 8)};
+    const uint32_t crc = lw_crc32(data, 16);
+    for (unsigned i = 0; i < 4; ++i) data[16 + i] = (unsigned char)(crc >> (i * 8));
+    if (!store_blob("lwv5prefs", data, sizeof(data))) return false;
+    ui.prefs = prefs;
+    return true;
+}
+
+static void load_preferences(void)
+{
+    unsigned char data[20];
+    ui.prefs = (preferences_t){.interval = PHOTO_SECONDS_DEFAULT, .night_start = 22 * 60};
+    if (!read_blob("lwv5prefs", data, sizeof(data)) || memcmp(data, "LWV5\1", 5) != 0 ||
+        data[5] > 3 || lw_crc32(data, 16) != le32(data + 16)) return;
+    const unsigned interval = data[6] | ((unsigned)data[7] << 8);
+    const unsigned night = data[12] | ((unsigned)data[13] << 8);
+    const lw_date_t date = {data[8] | (data[9] << 8), data[10], data[11]};
+    if (interval < intervals[0] || interval > intervals[6] || night >= 24 * 60) return;
+    if (lw_date_valid(date)) ui.prefs.anniversary = date;
+    ui.prefs.interval = interval;
+    ui.prefs.night_start = night;
+    ui.prefs.night_auto = (data[5] & 1) != 0;
+    ui.prefs.night_photo = (data[5] & 2) != 0;
+}
+
+static lw_date_t anniversary_date(void)
+{
+    return lw_date_valid(ui.prefs.anniversary) ? ui.prefs.anniversary : lw_content_get()->anniversary;
+}
+
+const lv_font_t *lw_v5_body_font(void)
+{
+#if LV_USE_FS_MEMFS
+    if (ui.content_font != NULL) return ui.content_font;
+#endif
+    return &lw_font_22;
+}
+
+#if LV_USE_FS_MEMFS
+static unsigned le16(const unsigned char *data)
+{
+    return data[0] | ((unsigned)data[1] << 8);
+}
+
+static unsigned read_bits(const unsigned char *data, unsigned bit, unsigned count)
+{
+    unsigned value = 0;
+    for (unsigned i = bit; i < bit + count; ++i) value = (value << 1) | (data[i / 8] >> (7 - i % 8) & 1u);
+    return value;
+}
+
+/* Accept the bounded, uncompressed lv_font_conv subset written by Studio.
+ * Check the section sizes, map indices and glyph extents before resizing or
+ * allocating from any external offsets in the LVGL loader. */
+static bool font_valid(const unsigned char *data, size_t length)
+{
+    const char *const tags[] = {"head", "cmap", "loca", "glyf"};
+    const unsigned minimums[] = {48, 12, 12, 8};
+    const unsigned char *table[4];
+    unsigned size[4];
+    for (unsigned i = 0; i < ARRAY_COUNT(tags); ++i) {
+        if (length < minimums[i] || memcmp(data + 4, tags[i], 4) != 0) return false;
+        size[i] = le32(data);
+        if (size[i] < minimums[i] || size[i] > length) return false;
+        table[i] = data;
+        data += size[i];
+        length -= size[i];
+    }
+    const unsigned char *head = table[0];
+    const int descent = (int16_t)le16(head + 18);
+    if (length != 0 || size[0] != 48 || le32(head + 8) != 1 || le16(head + 12) != 3 ||
+        le16(head + 14) != 22 || le16(head + 16) > 64 || descent < -64 || descent > 0 ||
+        head[34] > 1 || head[35] > 1 || head[36] > 1 || head[37] != 2 ||
+        head[38] == 0 || head[38] > 8 || head[39] == 0 || head[39] > 8 ||
+        head[40] > 12 || head[41] != 0 || head[42] != 0) return false;
+
+    const unsigned char *cmap = table[1], *loca = table[2], *glyf = table[3];
+    const unsigned maps = le32(cmap + 8), glyphs = le32(loca + 8);
+    const unsigned offset_bytes = head[34] ? 4 : 2;
+    if (maps == 0 || maps > 511 || maps > (size[1] - 12) / 16 ||
+        glyphs < 2 || glyphs > 8192 || glyphs > (size[2] - 12) / offset_bytes) return false;
+    for (unsigned i = 0; i < maps; ++i) {
+        const unsigned char *map = cmap + 12 + i * 16;
+        const unsigned offset = le32(map), range = le16(map + 8);
+        const unsigned first = le16(map + 10), entries = le16(map + 12), format = map[14];
+        if (range == 0 || first >= glyphs || format > 3 || offset > size[1] ||
+            (format != LV_FONT_FMT_TXT_CMAP_FORMAT0_TINY && offset < 12 + maps * 16)) return false;
+        if (format == LV_FONT_FMT_TXT_CMAP_FORMAT0_TINY) {
+            if (range > glyphs - first) return false;
+        } else if (format == LV_FONT_FMT_TXT_CMAP_FORMAT0_FULL) {
+            if (range != entries || entries > size[1] - offset) return false;
+            for (unsigned j = 0; j < entries; ++j) if (cmap[offset + j] >= glyphs - first) return false;
+        } else {
+            const bool with_glyph_ids = format == LV_FONT_FMT_TXT_CMAP_SPARSE_FULL;
+            if (entries == 0 || entries > (size[1] - offset) / (with_glyph_ids ? 4 : 2)) return false;
+            for (unsigned j = 0; j < entries; ++j) {
+                const unsigned code = le16(cmap + offset + j * 2);
+                const unsigned glyph = with_glyph_ids ? le16(cmap + offset + (entries + j) * 2) : j;
+                if (code >= range || glyph >= glyphs - first) return false;
+            }
+        }
+    }
+
+    const unsigned dimension_bit = head[40] + 2u * head[38];
+    const unsigned header_bits = dimension_bit + 2u * head[39];
+    for (unsigned i = 0; i < glyphs; ++i) {
+        const unsigned char *index = loca + 12 + i * offset_bytes;
+        const unsigned offset = offset_bytes == 2 ? le16(index) : le32(index);
+        const unsigned char *next_index = index + offset_bytes;
+        const unsigned next = i + 1 == glyphs ? size[3] : offset_bytes == 2 ? le16(next_index) : le32(next_index);
+        if (offset < 8 || next > size[3] || offset > next || (i != 0 && offset == next) ||
+            header_bits > (size[3] - offset) * 8u) return false;
+        if (i == 0) continue;
+        const unsigned width = read_bits(glyf + offset, dimension_bit, head[39]);
+        const unsigned height = read_bits(glyf + offset, dimension_bit + head[39], head[39]);
+        if (width > 64 || height > 64 || header_bits + width * height * 2 > (next - offset) * 8u) return false;
+    }
+    return true;
+}
+#endif
+
+static void load_content_font(const char *root)
+{
+#if LV_USE_FS_MEMFS
+    char path[416];
+    if (!lw_path_join(path, sizeof(path), root, "content-font.bin")) return;
+    FILE *file = fopen(path, "rb");
+    if (file == NULL) return;
+    long length = fseek(file, 0, SEEK_END) == 0 ? ftell(file) : -1;
+    if (length < 48 || length > 512 * 1024 || fseek(file, 0, SEEK_SET) != 0) {
+        fclose(file);
+        return;
+    }
+    unsigned char *data = malloc((size_t)length);
+    if (data != NULL && fread(data, 1, (size_t)length, file) == (size_t)length && font_valid(data, (size_t)length)) {
+        ui.content_font = lv_binfont_create_from_buffer(data, (uint32_t)length);
+        if (ui.content_font != NULL) ui.content_font->fallback = &lw_font_22;
+    }
+    free(data);
+    fclose(file);
+#else
+    (void)root;
+#endif
+}
+
+static lv_obj_t *box(lv_obj_t *parent, int x, int y, int w, int h, uint32_t color, int radius)
+{
+    lv_obj_t *object = lv_obj_create(parent);
+    lv_obj_remove_style_all(object);
+    lv_obj_set_pos(object, x, y);
+    lv_obj_set_size(object, w, h);
+    lv_obj_set_style_bg_color(object, lv_color_hex(color), 0);
+    lv_obj_set_style_bg_opa(object, LV_OPA_COVER, 0);
+    lv_obj_set_style_radius(object, radius, 0);
+    lv_obj_remove_flag(object, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+    return object;
+}
+
+static lv_obj_t *label(lv_obj_t *parent, const char *text, const lv_font_t *font,
+                       int x, int y, int width, uint32_t color)
+{
+    lv_obj_t *object = lv_label_create(parent);
+    lv_obj_remove_style_all(object);
+    lv_obj_set_style_text_font(object, font, 0);
+    lv_obj_set_style_text_color(object, lv_color_hex(color), 0);
+    lv_label_set_text(object, text);
+    lv_obj_set_width(object, width > 0 ? width : LV_SIZE_CONTENT);
+    lv_obj_set_pos(object, x, y);
+    return object;
+}
+
+static lv_obj_t *center_label(lv_obj_t *parent, const char *text, const lv_font_t *font,
+                              int x, int y, int width, uint32_t color)
+{
+    lv_obj_t *object = label(parent, text, font, x, y, width, color);
+    lv_obj_set_style_text_align(object, LV_TEXT_ALIGN_CENTER, 0);
+    return object;
+}
+
+static void update_label(lv_obj_t *object, const char *text)
+{
+    if (object != NULL && strcmp(lv_label_get_text(object), text) != 0) {
+        lv_label_set_text(object, text);
+    }
+}
+
+static void button_press(lv_obj_t *object, lv_event_cb_t callback, intptr_t action)
+{
+    lv_obj_add_flag(object, LV_OBJ_FLAG_CLICKABLE);
+    if (callback != NULL) lv_obj_add_event_cb(object, callback, LV_EVENT_CLICKED, (void *)action);
+}
+
+static lv_obj_t *button(lv_obj_t *parent, const char *text, int x, int y, int width, int height,
+                        uint32_t surface, uint32_t text_color, lv_event_cb_t callback, intptr_t action)
+{
+    lv_obj_t *object = box(parent, x, y, width, height, surface, 8);
+    lv_obj_set_style_bg_color(object, lv_color_hex(surface == PAPER ? MAT : PETAL), LV_STATE_PRESSED);
+    if (surface == DARK_PANEL || surface == ROSE) lv_obj_set_style_bg_opa(object, LV_OPA_70, LV_STATE_PRESSED);
+    lv_obj_t *title = center_label(object, text, &lw_font_22, 0, 0, width, text_color);
+    lv_obj_center(title);
+    button_press(object, callback, action);
+    return object;
+}
+
+static void update_button(lv_obj_t *object, const char *text)
+{
+    if (object != NULL) update_label(lv_obj_get_child(object, 0), text);
+}
+
+typedef enum { ICON_PHOTO, ICON_LETTER, ICON_BELL, ICON_SETTINGS, ICON_MOON } icon_t;
+
+static void stroke(lv_obj_t *parent, const lv_point_precise_t *points, uint16_t length,
+                   int x, int y, uint32_t color)
+{
+    lv_obj_t *object = lv_line_create(parent);
+    lv_obj_remove_style_all(object);
+    lv_line_set_points(object, points, length);
+    lv_obj_set_pos(object, x, y);
+    lv_obj_set_style_line_width(object, 2, 0);
+    lv_obj_set_style_line_color(object, lv_color_hex(color), 0);
+    lv_obj_set_style_line_rounded(object, true, 0);
+}
+
+#define STROKE(parent, path, x, y, color) stroke(parent, path, ARRAY_COUNT(path), x, y, color)
+
+static void icon(lv_obj_t *parent, icon_t which, int x, int y, uint32_t color)
+{
+    static const lv_point_precise_t frame[] = {{2, 4}, {25, 4}, {25, 21}, {2, 21}, {2, 4}};
+    static const lv_point_precise_t mountains[] = {{4, 17}, {10, 12}, {14, 16}, {18, 13}, {23, 17}};
+    static const lv_point_precise_t envelope[] = {{3, 5}, {13, 13}, {24, 5}};
+    static const lv_point_precise_t bell[] = {{3, 19}, {6, 16}, {6, 10}, {7, 6}, {11, 3},
+        {16, 3}, {20, 6}, {21, 10}, {21, 16}, {24, 19}, {3, 19}};
+    static const lv_point_precise_t clapper[] = {{11, 23}, {16, 23}};
+    static const lv_point_precise_t sliders[] = {{3, 6}, {24, 6}, {24, 12}, {3, 12}, {3, 18}, {24, 18}};
+    static const lv_point_precise_t moon[] = {{20, 5}, {15, 3}, {9, 4}, {5, 8}, {4, 13}, {6, 18},
+        {11, 21}, {17, 20}, {22, 16}, {17, 16}, {13, 13}, {13, 9}, {15, 6}, {20, 5}};
+
+    switch (which) {
+    case ICON_PHOTO: STROKE(parent, frame, x, y, color); STROKE(parent, mountains, x, y, color); break;
+    case ICON_LETTER: STROKE(parent, frame, x, y, color); STROKE(parent, envelope, x, y, color); break;
+    case ICON_BELL: STROKE(parent, bell, x, y, color); STROKE(parent, clapper, x, y, color); break;
+    case ICON_SETTINGS:
+        STROKE(parent, sliders, x, y, color);
+        for (int i = 0; i < 3; ++i) {
+            box(parent, x + 7 + i * 4, y + 3 + i * 6, 4, 6, color, 1);
+        }
+        break;
+    case ICON_MOON: STROKE(parent, moon, x, y, color); break;
+    }
+}
+
+static void show_event(lv_event_t *event)
+{
+    lw_v5_show((lw_v5_page_t)(intptr_t)lv_event_get_user_data(event));
+}
+
+static void open_reminders(lv_event_t *event)
+{
+    (void)event;
+    lw_v5_reminders_open();
+}
+
+static void page_head(const char *title)
+{
+    ui.controls[LW_V5_BACK] = button(ui.page, "返回", 28, 22, 96, 50,
+                                    PAPER, SOFT, show_event, LW_V5_HOME);
+    label(ui.page, title, &lw_font_28, 146, 32, 600, INK);
+    box(ui.page, 40, 86, 944, 1, LINE, 0);
+}
+
+static lv_obj_t *nav(const char *text, icon_t which, int x,
+                     lv_event_cb_t action, intptr_t value)
+{
+    lv_obj_t *object = box(ui.page, x, 479, 86, 76, PAPER, 8);
+    lv_obj_set_style_bg_color(object, lv_color_hex(MAT), LV_STATE_PRESSED);
+    icon(object, which, 29, 9, ROSE);
+    center_label(object, text, &lw_font_18, 0, 42, 86, INK);
+    button_press(object, action, value);
+    return object;
+}
+
+static void placeholder(lv_obj_t *parent, int w, int h, bool dark, const char *hint)
+{
+    const uint32_t ink = dark ? NIGHT_TEXT : SOFT;
+    icon(parent, ICON_PHOTO, (w - 27) / 2, h / 2 - 50, ink);
+    center_label(parent, hint, &lw_font_28, 0, h / 2 - 12, w, ink);
+    if (!dark && lw_v5_photos_count() == 0) {
+        center_label(parent, "导入照片后会显示在这里", &lw_font_18, 0, h / 2 + 30, w, SOFT);
+    }
+}
+
+static uint32_t photo_zoom(const lv_image_dsc_t *image, unsigned w, unsigned h)
+{
+    const uint32_t horizontal = w * LV_SCALE_NONE / image->header.w;
+    const uint32_t vertical = h * LV_SCALE_NONE / image->header.h;
+    /* A nearly square landscape fills the desk mat. Portraits, panoramas and
+     * the two viewing pages keep their full composition. */
+    const bool fill = ui.current == LW_V5_HOME && image->header.w >= image->header.h &&
+                      2u * image->header.w <= 3u * image->header.h;
+    const uint32_t smaller = horizontal < vertical ? horizontal : vertical;
+    const uint32_t larger = horizontal > vertical ? horizontal : vertical;
+    const uint32_t scale = fill ? larger : smaller;
+    return scale > 2 * LV_SCALE_NONE ? 2 * LV_SCALE_NONE : scale;
+}
+
+static void paint_photo(void)
+{
+    if (ui.photo == NULL) return;
+    const int w = lv_obj_get_style_width(ui.photo, 0);
+    const int h = lv_obj_get_style_height(ui.photo, 0);
+    const lv_image_dsc_t *data = lw_v5_photos_image();
+    if (data != NULL) {
+        lv_obj_t *image = lv_image_create(ui.photo);
+        lv_image_set_src(image, data);
+        lv_image_set_scale(image, photo_zoom(data, (unsigned)w, (unsigned)h));
+        lv_obj_center(image);
+        if (ui.current == LW_V5_NIGHT) lv_obj_set_style_image_opa(image, LV_OPA_40, 0);
+    } else {
+        placeholder(ui.photo, w, h, ui.current == LW_V5_NIGHT || ui.current == LW_V5_FULLSCREEN,
+                    lw_v5_photos_count() ? "照片无法读取" : "还没有照片");
+    }
+    const char *title = lw_v5_photos_title(lw_v5_photos_index());
+    char caption[176];
+    if (data != NULL && title != NULL) {
+        snprintf(caption, sizeof(caption), "%s    %u / %u", title,
+                 lw_v5_photos_index() + 1, lw_v5_photos_count());
+    } else {
+        caption[0] = '\0';
+    }
+    update_label(ui.caption, caption);
+    if (ui.album_list != NULL) {
+        const unsigned count = lv_obj_get_child_count(ui.album_list);
+        for (unsigned i = 0; i < count; ++i) {
+            lv_obj_t *row = lv_obj_get_child(ui.album_list, (int32_t)i);
+            const bool selected = i == lw_v5_photos_index();
+            lv_obj_set_style_bg_color(row, lv_color_hex(selected ? PETAL : PAPER), 0);
+            if (selected) lv_obj_scroll_to_view(row, LV_ANIM_OFF);
+        }
+    }
+}
+
+static void photo_step(int direction)
+{
+    if (ui.photo == NULL || lw_v5_photos_count() == 0) return;
+    lv_obj_clean(ui.photo);
+    (void)lw_v5_photos_step(direction);
+    paint_photo();
+    ui.last_switch = lv_tick_get();
+}
+
+static void step_event(lv_event_t *event)
+{
+    photo_step((int)(intptr_t)lv_event_get_user_data(event));
+}
+
+static void select_photo(lv_event_t *event)
+{
+    if (ui.photo == NULL) return;
+    lv_obj_clean(ui.photo);
+    (void)lw_v5_photos_select((unsigned)(uintptr_t)lv_event_get_user_data(event));
+    paint_photo();
+}
+
+static void pause_event(lv_event_t *event)
+{
+    (void)event;
+    ui.paused = !ui.paused;
+    ui.last_switch = lv_tick_get();
+    update_button(ui.controls[LW_V5_PAUSE], ui.paused ? "播放" : "暂停");
+}
+
+static void gesture_event(lv_event_t *event)
+{
+    (void)event;
+    lv_indev_t *input = lv_indev_active();
+    if (input == NULL) return;
+    const lv_dir_t direction = lv_indev_get_gesture_dir(input);
+    if (direction == LV_DIR_LEFT) photo_step(1);
+    if (direction == LV_DIR_RIGHT) photo_step(-1);
+}
+
+static void viewer_visibility(bool show)
+{
+    if (show) lv_obj_remove_flag(ui.viewer_bar, LV_OBJ_FLAG_HIDDEN);
+    else lv_obj_add_flag(ui.viewer_bar, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_set_height(ui.photo, show ? HEIGHT - 68 : HEIGHT);
+    lv_obj_clean(ui.photo);
+    paint_photo();
+}
+
+static void viewer_tap(lv_event_t *event)
+{
+    (void)event;
+    viewer_visibility(lv_obj_has_flag(ui.viewer_bar, LV_OBJ_FLAG_HIDDEN));
+}
+
+static void paint_home(void)
+{
+    box(ui.page, 24, 22, 572, 556, SHEET, 3);
+    ui.photo = box(ui.page, 34, 32, 552, 503, MAT, 2);
+    ui.controls[LW_V5_PHOTO] = ui.photo;
+    button_press(ui.photo, show_event, LW_V5_FULLSCREEN);
+    lv_obj_remove_flag(ui.photo, LV_OBJ_FLAG_GESTURE_BUBBLE);
+    lv_obj_add_event_cb(ui.photo, gesture_event, LV_EVENT_GESTURE, NULL);
+    ui.caption = label(ui.page, "", lw_v5_body_font(), 42, 546, 258, INK);
+    lv_label_set_long_mode(ui.caption, LV_LABEL_LONG_MODE_DOTS);
+    if (lw_v5_photos_count() > 0) {
+        ui.controls[LW_V5_PREVIOUS] = button(ui.page, "上一张", 319, 535, 78, 43, SHEET, SOFT, step_event, -1);
+        ui.controls[LW_V5_PAUSE] = button(ui.page, ui.paused ? "播放" : "暂停", 403, 535, 90, 43,
+                                          SHEET, ROSE, pause_event, 0);
+        ui.controls[LW_V5_NEXT] = button(ui.page, "下一张", 498, 535, 78, 43, SHEET, SOFT, step_event, 1);
+        (void)lw_v5_photos_load();
+    }
+    paint_photo();
+
+    ui.date = label(ui.page, "", &lw_font_22, 624, 75, 353, SOFT);
+    ui.time = label(ui.page, "", &lw_font_88, 614, 118, 370, INK);
+    lv_obj_set_style_text_letter_space(ui.time, 3, 0);
+    ui.status = label(ui.page, "", &lw_font_18, 624, 229, 347, SOFT);
+    ui.controls[LW_V5_OPEN_NIGHT] = box(ui.page, 930, 35, 54, 52, PAPER, 8);
+    icon(ui.controls[LW_V5_OPEN_NIGHT], ICON_MOON, 13, 14, ROSE);
+    button_press(ui.controls[LW_V5_OPEN_NIGHT], show_event, LW_V5_NIGHT);
+
+    box(ui.page, 624, 271, 352, 1, LINE, 0);
+    ui.anniversary = label(ui.page, "", &lw_font_28, 624, 300, 353, ROSE);
+    icon(ui.page, ICON_BELL, 624, 367, SOFT);
+    ui.next = label(ui.page, "", lw_v5_body_font(), 662, 365, 312, INK);
+    lv_label_set_long_mode(ui.next, LV_LABEL_LONG_MODE_DOTS);
+    lv_obj_set_height(ui.next, 56);
+    box(ui.page, 624, 451, 352, 1, LINE, 0);
+
+    ui.controls[LW_V5_OPEN_ALBUM] = nav("相册", ICON_PHOTO, 620, show_event, LW_V5_ALBUM);
+    ui.controls[LW_V5_OPEN_LETTER] = nav("情书", ICON_LETTER, 710, show_event, LW_V5_LETTER);
+    ui.controls[LW_V5_OPEN_REMINDERS] = nav("提醒", ICON_BELL, 800, open_reminders, 0);
+    ui.controls[LW_V5_OPEN_SETTINGS] = nav("设置", ICON_SETTINGS, 890, show_event, LW_V5_SETTINGS);
+}
+
+static void paint_album(void)
+{
+    page_head("相册");
+    ui.photo = box(ui.page, 40, 109, 620, 398, MAT, 3);
+    ui.controls[LW_V5_PHOTO] = ui.photo;
+    button_press(ui.photo, show_event, LW_V5_FULLSCREEN);
+    lv_obj_remove_flag(ui.photo, LV_OBJ_FLAG_GESTURE_BUBBLE);
+    lv_obj_add_event_cb(ui.photo, gesture_event, LV_EVENT_GESTURE, NULL);
+    ui.caption = label(ui.page, "", lw_v5_body_font(), 44, 529, 340, INK);
+    lv_label_set_long_mode(ui.caption, LV_LABEL_LONG_MODE_DOTS);
+    const unsigned count = lw_v5_photos_count();
+    if (count != 0) {
+        ui.controls[LW_V5_PREVIOUS] = button(ui.page, "上一张", 386, 517, 98, 52, PAPER, SOFT, step_event, -1);
+        ui.controls[LW_V5_NEXT] = button(ui.page, "下一张", 486, 517, 98, 52, PAPER, SOFT, step_event, 1);
+        button(ui.page, "全屏", 586, 517, 74, 52, PAPER, ROSE, show_event, LW_V5_FULLSCREEN);
+        lv_obj_t *list = ui.album_list = box(ui.page, 687, 104, 297, 459, PAPER, 0);
+        lv_obj_add_flag(list, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_set_scroll_dir(list, LV_DIR_VER);
+        lv_obj_set_scrollbar_mode(list, LV_SCROLLBAR_MODE_AUTO);
+        for (unsigned i = 0; i < count; ++i) {
+            lv_obj_t *row = box(list, 2, (int)i * 62, 280, 61, PAPER, 0);
+            lv_obj_set_style_bg_color(row, lv_color_hex(MAT), LV_STATE_PRESSED);
+            char number[16];
+            snprintf(number, sizeof(number), "%02u", i + 1);
+            label(row, number, &lw_font_18, 8, 20, 38, ROSE);
+            lv_obj_t *name = label(row, lw_v5_photos_title(i), lw_v5_body_font(), 50, 16, 220, INK);
+            lv_label_set_long_mode(name, LV_LABEL_LONG_MODE_DOTS);
+            box(row, 8, 60, 260, 1, LINE, 0);
+            button_press(row, select_photo, i);
+        }
+        (void)lw_v5_photos_load();
+    }
+    paint_photo();
+}
+
+static void paint_fullscreen(void)
+{
+    ui.photo = box(ui.page, 0, 0, WIDTH, HEIGHT, DARK, 0);
+    ui.controls[LW_V5_PHOTO] = ui.photo;
+    button_press(ui.photo, viewer_tap, 0);
+    lv_obj_remove_flag(ui.photo, LV_OBJ_FLAG_GESTURE_BUBBLE);
+    lv_obj_add_event_cb(ui.photo, gesture_event, LV_EVENT_GESTURE, NULL);
+    ui.viewer_bar = box(ui.page, 0, 532, WIDTH, 68, DARK_PANEL, 0);
+    ui.controls[LW_V5_BACK] = button(ui.viewer_bar, "返回", 20, 8, 92, 52,
+        DARK_PANEL, SHEET, show_event, ui.viewer_return);
+    ui.caption = label(ui.viewer_bar, "", lw_v5_body_font(), 138, 21, 445, SHEET);
+    lv_label_set_long_mode(ui.caption, LV_LABEL_LONG_MODE_DOTS);
+    if (lw_v5_photos_count() > 0) {
+        ui.controls[LW_V5_PREVIOUS] = button(ui.viewer_bar, "上一张", 605, 8, 111, 52, DARK_PANEL, SHEET, step_event, -1);
+        ui.controls[LW_V5_PAUSE] = button(ui.viewer_bar, ui.paused ? "播放" : "暂停", 732, 8, 126, 52,
+                                          DARK_PANEL, SHEET, pause_event, 0);
+        ui.controls[LW_V5_NEXT] = button(ui.viewer_bar, "下一张", 874, 8, 121, 52, DARK_PANEL, SHEET, step_event, 1);
+        (void)lw_v5_photos_load();
+    }
+    viewer_visibility(false);
+}
+
+static void paint_letter(void)
+{
+    page_head("情书");
+    const lw_content_t *content = lw_content_get();
+    if (content->letter_count == 0) {
+        lv_obj_t *card = box(ui.page, 253, 188, 518, 210, SHEET, 3);
+        icon(card, ICON_LETTER, 245, 43, ROSE);
+        center_label(card, "还没有收到信", &lw_font_28, 0, 87, 518, INK);
+        center_label(card, "写好后，可以从电脑导入。", &lw_font_18, 0, 138, 518, SOFT);
+        return;
+    }
+
+    const lw_content_letter_t *letter = &content->letters[0];
+    lv_obj_t *paper = box(ui.page, 132, 101, 760, 499, SHEET, 3);
+    ui.letter_scroll = paper;
+    lv_obj_add_flag(paper, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_scroll_dir(paper, LV_DIR_VER);
+    lv_obj_set_scrollbar_mode(paper, LV_SCROLLBAR_MODE_AUTO);
+    lv_obj_set_style_bg_color(paper, lv_color_hex(LINE), LV_PART_SCROLLBAR);
+    lv_obj_set_style_bg_opa(paper, LV_OPA_COVER, LV_PART_SCROLLBAR);
+    lv_obj_set_style_width(paper, 4, LV_PART_SCROLLBAR);
+    const lv_font_t *font = lw_v5_body_font();
+    lv_obj_t *title = center_label(paper, letter->title, font, 52, 35, 656, ROSE);
+    lv_obj_update_layout(title);
+    int y = 47 + lv_obj_get_height(title);
+    box(paper, 358, y + 9, 44, 1, LINE, 0);
+    y += 41;
+    if (letter->greeting != NULL && letter->greeting[0] != '\0') {
+        lv_obj_t *greeting = label(paper, letter->greeting, font, 64, y, 632, INK);
+        lv_obj_update_layout(greeting);
+        y += lv_obj_get_height(greeting) + 20;
+    }
+    lv_obj_t *body = label(paper, "", font, 64, y, 632, INK);
+    lv_label_set_text_static(body, letter->body);
+    lv_obj_set_style_text_line_space(body, 14, 0);
+    lv_obj_update_layout(body);
+    y += lv_obj_get_height(body) + 36;
+    if (letter->signature != NULL && letter->signature[0] != '\0') {
+        lv_obj_t *signature = label(paper, letter->signature, font, 64, y, 632, INK);
+        lv_obj_set_style_text_align(signature, LV_TEXT_ALIGN_RIGHT, 0);
+        lv_obj_update_layout(signature);
+        y += lv_obj_get_height(signature) + 12;
+    }
+    if (lw_date_valid(letter->date)) {
+        char date[48];
+        snprintf(date, sizeof(date), "%04d 年 %d 月 %d 日", letter->date.year, letter->date.month, letter->date.day);
+        lv_obj_t *stamp = label(paper, date, &lw_font_18, 64, y, 632, SOFT);
+        lv_obj_set_style_text_align(stamp, LV_TEXT_ALIGN_RIGHT, 0);
+        y += 24;
+    }
+    box(paper, 0, y, 1, 44, SHEET, 0);
+}
+
+static void paint_night(void)
+{
+    const int x = ui.prefs.night_photo ? 420 : 180;
+    const int width = ui.prefs.night_photo ? 568 : 664;
+    button_press(ui.page, show_event, LW_V5_HOME);
+    if (ui.prefs.night_photo) {
+        ui.photo = box(ui.page, 36, 100, 348, 385, DARK_PANEL, 3);
+        if (lw_v5_photos_count() > 0) (void)lw_v5_photos_load();
+        paint_photo();
+    }
+    ui.time = center_label(ui.page, "", &lw_font_88, x, 219, width, GLOW);
+    ui.date = center_label(ui.page, "", &lw_font_22, x, 343, width, NIGHT_TEXT);
+    ui.status = center_label(ui.page, "", &lw_font_18, x, 386, width, NIGHT_TEXT);
+    ui.controls[LW_V5_BACK] = button(ui.page, "返回桌面", x + (width - 150) / 2, 491, 150, 52,
+                                     DARK, NIGHT_TEXT, show_event, LW_V5_HOME);
+}
+
+static void format_clock(lw_ui_clock_t clock, bool present)
+{
+    char time[8] = "--:--";
+    char date[70] = "";
+    const char *qualifier = "请设置时间";
+    const lw_date_t today = {clock.year, (int)clock.month, (int)clock.day};
+    const bool valid = present && lw_date_valid(today);
+    if (valid) {
+        snprintf(time, sizeof(time), "%02u:%02u", clock.hour, clock.minute);
+        const int weekday = (lw_days_from_civil(today.year, today.month, today.day) + 4) % 7;
+        snprintf(date, sizeof(date), "%d 年 %d 月 %d 日    %s", today.year, today.month, today.day, weekdays[weekday]);
+        if (clock.source == LW_DAY_SOURCE_DEMO) qualifier = "演示时间 · 请校时";
+        else if (clock.manual) qualifier = "本地时间";
+        else if (clock.stale) qualifier = "时间待确认";
+        else qualifier = "";
+    }
+    update_label(ui.time, time);
+    update_label(ui.date, date);
+    update_label(ui.status, qualifier);
+
+    const lw_date_t start = anniversary_date();
+    char together[64] = "设置纪念日";
+    if (lw_date_valid(start)) {
+        const int days = valid && clock.trusted ? lw_days_between(start, today) : -1;
+        if (days >= 0) snprintf(together, sizeof(together), "在一起  %d  天", days);
+        else snprintf(together, sizeof(together), "%04d · %02d · %02d", start.year, start.month, start.day);
+    }
+    update_label(ui.anniversary, together);
+}
+
+static void refresh_data(void)
+{
+    lw_ui_clock_t clock;
+    const bool present = lw_ui_clock_read(&clock);
+    if (ui.time != NULL) format_clock(clock, present);
+    if (ui.next != NULL) {
+        char next[176];
+        if (!lw_v5_reminders_summary(next, sizeof(next))) strcpy(next, "暂无待办提醒");
+        update_label(ui.next, next);
+    }
+}
+
+static bool night_due(lw_ui_clock_t clock)
+{
+    const unsigned minute = clock.hour * 60 + clock.minute;
+    const unsigned start = ui.prefs.night_start;
+    if (start == NIGHT_END) return minute == start;
+    if (start < NIGHT_END) return minute >= start && minute < NIGHT_END;
+    return minute >= start || minute < NIGHT_END;
+}
+
+static void tick(lv_timer_t *timer)
+{
+    (void)timer;
+    refresh_data();
+    if (ui.system != NULL) lw_system_tick(ui.system, 1000);
+    if (!ui.paused && ui.photo != NULL && lw_v5_photos_count() > 1 &&
+        (ui.current == LW_V5_HOME || ui.current == LW_V5_FULLSCREEN) &&
+        lv_tick_elaps(ui.last_switch) >= ui.prefs.interval * 1000u) {
+        photo_step(1);
+    }
+    if (!ui.prefs.night_auto) return;
+    lw_ui_clock_t clock;
+    if (!lw_ui_clock_read(&clock) || !clock.trusted) return;
+    if (!night_due(clock)) {
+        ui.night_override = false;
+        if (ui.current == LW_V5_NIGHT && ui.auto_entered) lw_v5_show(LW_V5_HOME);
+    } else if (!ui.night_override && ui.current == LW_V5_HOME) {
+        lw_v5_show(LW_V5_NIGHT);
+        ui.auto_entered = true;
+    }
+}
+
+static void change_backlight(bool night)
+{
+    if (ui.system == NULL || ui.system->backend.brightness == NULL) return;
+    unsigned level = ui.system->prefs.brightness;
+    if (night && level > 12) level = 12;
+    (void)ui.system->backend.brightness(ui.system->backend.context, level);
+}
+
+static void paint_page(lw_v5_page_t page)
+{
+    const bool previous_night = ui.page != NULL && ui.current == LW_V5_NIGHT;
+    if (ui.page != NULL) {
+        lv_obj_delete(ui.page);
+        if (page == LW_V5_LETTER || page == LW_V5_SETTINGS ||
+            (page == LW_V5_NIGHT && !ui.prefs.night_photo)) lw_v5_photos_release();
+    }
+    ui.photo = ui.caption = ui.album_list = ui.letter_scroll = ui.viewer_bar = NULL;
+    ui.time = ui.date = ui.status = ui.anniversary = ui.next = ui.overlay = NULL;
+    memset(ui.controls, 0, sizeof(ui.controls));
+    ui.current = page;
+    ui.page = box(ui.root, 0, 0, WIDTH, HEIGHT,
+                  page == LW_V5_NIGHT || page == LW_V5_FULLSCREEN ? DARK : PAPER, 0);
+    lv_obj_move_to_index(ui.page, 0);
+    if (previous_night != (page == LW_V5_NIGHT)) change_backlight(page == LW_V5_NIGHT);
+    switch (page) {
+    case LW_V5_HOME: paint_home(); break;
+    case LW_V5_ALBUM: paint_album(); break;
+    case LW_V5_FULLSCREEN: paint_fullscreen(); break;
+    case LW_V5_LETTER: paint_letter(); break;
+    case LW_V5_SETTINGS: paint_settings(); break;
+    case LW_V5_NIGHT: paint_night(); break;
+    }
+    ui.last_switch = lv_tick_get();
+    refresh_data();
+}
+
+void lw_v5_show(lw_v5_page_t page)
+{
+    if (ui.root == NULL || page < LW_V5_HOME || page > LW_V5_NIGHT || page == ui.current) return;
+    if (page == LW_V5_FULLSCREEN) ui.viewer_return = ui.current == LW_V5_ALBUM ? LW_V5_ALBUM : LW_V5_HOME;
+    if (ui.current == LW_V5_NIGHT) ui.night_override = true;
+    ui.auto_entered = false;
+    paint_page(page);
+}
+
+static void slider_event(lv_event_t *event)
+{
+    const bool volume = (bool)(intptr_t)lv_event_get_user_data(event);
+    if (ui.system == NULL) return;
+    if (lv_event_get_code(event) == LV_EVENT_RELEASED) {
+        if (!lw_system_save(ui.system)) update_label(ui.status, "设置未能保存");
+        return;
+    }
+    const int value = lv_slider_get_value(lv_event_get_target_obj(event));
+    const bool applied = volume ? lw_system_volume(ui.system, value) : lw_system_brightness(ui.system, value);
+    if (applied) {
+        char text[16];
+        snprintf(text, sizeof(text), "%d%%", value);
+        update_label(ui.slider_values[volume], text);
+    } else {
+        update_label(ui.status, "设置未生效");
+    }
+}
+
+static void setting_row(const char *name, const char *value, int x, int y, lw_v5_control_t id,
+                        lv_event_cb_t action, intptr_t data)
+{
+    lv_obj_t *row = box(ui.page, x, y, 436, 80, PAPER, 2);
+    label(row, name, &lw_font_22, 6, 11, 262, INK);
+    label(row, value, &lw_font_18, 6, 43, 360, SOFT);
+    box(row, 0, 79, 436, 1, LINE, 0);
+    if (action != NULL) {
+        label(row, ">", &lw_font_22, 410, 25, 22, ROSE);
+        lv_obj_set_style_bg_color(row, lv_color_hex(MAT), LV_STATE_PRESSED);
+        button_press(row, action, data);
+        if (id < LW_V5_CONTROL_COUNT) ui.controls[id] = row;
+    }
+}
+
+static void setting_slider(const char *title, int y, bool volume)
+{
+    lv_obj_t *row = box(ui.page, 548, y, 436, 80, PAPER, 2);
+    label(row, title, &lw_font_22, 6, 11, 250, INK);
+    box(row, 0, 79, 436, 1, LINE, 0);
+    const bool available = ui.system != NULL && (volume ? ui.system->backend.volume != NULL :
+                                                               ui.system->backend.brightness != NULL);
+    if (!available) {
+        label(row, "当前不可用", &lw_font_18, 6, 43, 350, SOFT);
+        return;
+    }
+    const unsigned value = volume ? ui.system->prefs.volume : ui.system->prefs.brightness;
+    char number[16];
+    snprintf(number, sizeof(number), "%u%%", value);
+    ui.slider_values[volume] = label(row, number, &lw_font_18, 367, 42, 62, ROSE);
+    lv_obj_t *slider = lv_slider_create(row);
+    ui.controls[volume ? LW_V5_SET_VOLUME : LW_V5_SET_BRIGHTNESS] = slider;
+    lv_obj_set_size(slider, 319, 9);
+    lv_obj_set_pos(slider, 12, 51);
+    lv_obj_set_ext_click_area(slider, 15);
+    lv_obj_set_style_bg_color(slider, lv_color_hex(LINE), LV_PART_MAIN);
+    lv_obj_set_style_bg_color(slider, lv_color_hex(ROSE), LV_PART_INDICATOR);
+    lv_obj_set_style_bg_color(slider, lv_color_hex(ROSE), LV_PART_KNOB);
+    lv_obj_set_style_pad_all(slider, 7, LV_PART_KNOB);
+    lv_slider_set_range(slider, volume ? 0 : 10, 100);
+    lv_slider_set_value(slider, (int32_t)value, LV_ANIM_OFF);
+    lv_obj_add_event_cb(slider, slider_event, LV_EVENT_VALUE_CHANGED, (void *)(intptr_t)volume);
+    lv_obj_add_event_cb(slider, slider_event, LV_EVENT_RELEASED, (void *)(intptr_t)volume);
+}
+
+static void paint_settings(void)
+{
+    page_head("设置");
+    lw_ui_clock_t clock;
+    const bool present = lw_ui_clock_read(&clock) && clock.trusted;
+    char clock_text[72] = "请确认本地时间";
+    if (present) snprintf(clock_text, sizeof(clock_text), "%04d-%02u-%02u     %02u:%02u",
+                          clock.year, clock.month, clock.day, clock.hour, clock.minute);
+    setting_row("时间与日期", clock_text, 40, 106, LW_V5_SET_TIME,
+                lw_ui_clock_can_set_manual() ? open_editor : NULL, EDIT_TIME);
+
+    char anniversary[42] = "尚未设置";
+    const lw_date_t date = anniversary_date();
+    if (lw_date_valid(date)) snprintf(anniversary, sizeof(anniversary), "%04d-%02d-%02d", date.year, date.month, date.day);
+    setting_row("纪念日", anniversary, 40, 201, LW_V5_SET_ANNIVERSARY, open_editor, EDIT_ANNIVERSARY);
+
+    char interval[42];
+    snprintf(interval, sizeof(interval), "每 %u 秒切换", ui.prefs.interval);
+    setting_row("照片轮播", interval, 40, 296, LW_V5_SET_INTERVAL, open_editor, EDIT_INTERVAL);
+
+    char night[60] = "手动开启";
+    if (ui.prefs.night_auto) snprintf(night, sizeof(night), "每天 %02u:%02u 开启",
+                                    ui.prefs.night_start / 60, ui.prefs.night_start % 60);
+    setting_row("夜间模式", night, 40, 391, LW_V5_SET_NIGHT, open_editor, EDIT_NIGHT);
+
+    setting_slider("屏幕亮度", 106, false);
+    setting_slider("提醒音量", 201, true);
+    char content[84];
+    if (lw_content_report()->status == LW_CONTENT_OK && lw_content_get()->content_version > 0) {
+        snprintf(content, sizeof(content), "%u 张照片   %s", lw_v5_photos_count(),
+                 lw_content_get()->letter_count ? "已导入情书" : "未导入情书");
+    } else {
+        strcpy(content, "暂无可用内容");
+    }
+    setting_row("内容状态", content, 548, 296, LW_V5_CONTROL_COUNT, NULL, 0);
+    setting_row("关于设备", "Little World 5.0 · Anniversary Edition", 548, 391, LW_V5_CONTROL_COUNT, NULL, 0);
+    ui.status = label(ui.page, "", &lw_font_18, 46, 518, 540, ROSE);
+}
+
+static struct {
+    edit_kind_t kind;
+    lw_date_t date;
+    unsigned hour, minute, interval_index;
+    bool night_auto, night_photo;
+    lv_obj_t *values[5], *error, *night_auto_button, *night_photo_button;
+} edit;
+
+static void refresh_editor(void)
+{
+    const unsigned values[] = {(unsigned)edit.date.year, (unsigned)edit.date.month,
+                               (unsigned)edit.date.day, edit.hour, edit.minute};
+    for (unsigned i = 0; i < ARRAY_COUNT(values); ++i) {
+        if (edit.values[i] == NULL) continue;
+        char value[32];
+        if (edit.kind == EDIT_INTERVAL) snprintf(value, sizeof(value), "%u 秒", intervals[edit.interval_index]);
+        else snprintf(value, sizeof(value), "%02u", values[i]);
+        update_label(edit.values[i], value);
+    }
+    update_button(edit.night_auto_button, edit.night_auto ? "自动开启 · 开" : "自动开启 · 关");
+    update_button(edit.night_photo_button, edit.night_photo ? "显示照片 · 开" : "显示照片 · 关");
+}
+
+static int wrap(int value, int low, int high)
+{
+    if (value < low) return high;
+    if (value > high) return low;
+    return value;
+}
+
+static void adjust_editor(lv_event_t *event)
+{
+    const int action = (int)(intptr_t)lv_event_get_user_data(event);
+    const int delta = action < 0 ? -1 : 1;
+    switch (action * delta) {
+    case 1: edit.date.year = wrap(edit.date.year + delta, 1970, 2200); break;
+    case 2: edit.date.month = wrap(edit.date.month + delta, 1, 12); break;
+    case 3: edit.date.day = wrap(edit.date.day + delta, 1, lw_days_in_month(edit.date.year, edit.date.month)); break;
+    case 4: edit.hour = (unsigned)wrap((int)edit.hour + delta, 0, 23); break;
+    case 5: edit.minute = (unsigned)wrap((int)edit.minute + delta, 0, 59); break;
+    case 6: edit.interval_index = (unsigned)wrap((int)edit.interval_index + delta, 0, (int)ARRAY_COUNT(intervals) - 1); break;
+    case 7: edit.night_auto = !edit.night_auto; break;
+    case 8: edit.night_photo = !edit.night_photo; break;
+    }
+    const int last_day = lw_days_in_month(edit.date.year, edit.date.month);
+    if (edit.date.day > last_day) edit.date.day = last_day;
+    refresh_editor();
+}
+
+static void finish_editor(lv_event_t *event)
+{
+    if ((intptr_t)lv_event_get_user_data(event) != 0) {
+        bool saved;
+        if (edit.kind == EDIT_TIME) {
+            saved = lw_ui_clock_set_manual(edit.date, edit.hour, edit.minute);
+            if (saved) {
+                const unsigned char draft[] = {1, (unsigned char)edit.date.year, (unsigned char)(edit.date.year >> 8),
+                    (unsigned char)edit.date.month, (unsigned char)edit.date.day,
+                    (unsigned char)edit.hour, (unsigned char)edit.minute};
+                (void)store_blob("lwclockdraft", draft, sizeof(draft));
+            }
+        } else {
+            preferences_t prefs = ui.prefs;
+            if (edit.kind == EDIT_ANNIVERSARY) prefs.anniversary = edit.date;
+            if (edit.kind == EDIT_INTERVAL) prefs.interval = intervals[edit.interval_index];
+            if (edit.kind == EDIT_NIGHT) {
+                prefs.night_photo = edit.night_photo;
+                prefs.night_auto = edit.night_auto;
+                prefs.night_start = edit.hour * 60 + edit.minute;
+            }
+            saved = save_preferences(prefs);
+        }
+        if (!saved) {
+            update_label(edit.error, "设置未能保存，请重试。");
+            return;
+        }
+    }
+    paint_page(LW_V5_SETTINGS);
+}
+
+static void field(lv_obj_t *parent, const char *name, int index, int action, int x, int width)
+{
+    center_label(parent, name, &lw_font_18, x, 104, width, SOFT);
+    lv_obj_t *up = button(parent, "+", x, 141, width, 50, MAT, INK, NULL, 0);
+    lv_obj_t *down = button(parent, "-", x, 261, width, 50, MAT, INK, NULL, 0);
+    lv_obj_add_event_cb(up, adjust_editor, LV_EVENT_SHORT_CLICKED, (void *)(intptr_t)action);
+    lv_obj_add_event_cb(up, adjust_editor, LV_EVENT_LONG_PRESSED_REPEAT, (void *)(intptr_t)action);
+    lv_obj_add_event_cb(down, adjust_editor, LV_EVENT_SHORT_CLICKED, (void *)(intptr_t)-action);
+    lv_obj_add_event_cb(down, adjust_editor, LV_EVENT_LONG_PRESSED_REPEAT, (void *)(intptr_t)-action);
+    edit.values[index] = center_label(parent, "", action == 6 ? &lw_font_28 : &lw_font_44,
+                                      x, action == 6 ? 210 : 195, width, INK);
+}
+
+static void editor_date_from_clock(void)
+{
+    lw_ui_clock_t clock;
+    if (lw_ui_clock_read(&clock) && clock.source != LW_DAY_SOURCE_DEMO) {
+        edit.date = (lw_date_t){clock.year, (int)clock.month, (int)clock.day};
+        edit.hour = clock.hour;
+        edit.minute = clock.minute;
+    }
+    if (lw_date_valid(edit.date)) return;
+    unsigned char draft[7];
+    if (read_blob("lwclockdraft", draft, sizeof(draft)) && draft[0] == 1 && draft[5] < 24 && draft[6] < 60) {
+        edit.date = (lw_date_t){draft[1] | (draft[2] << 8), draft[3], draft[4]};
+        edit.hour = draft[5];
+        edit.minute = draft[6];
+    }
+    if (!lw_date_valid(edit.date)) {
+        edit.date = (lw_date_t){2026, 1, 1};
+        edit.hour = 12;
+        edit.minute = 0;
+    }
+}
+
+static void open_editor(lv_event_t *event)
+{
+    if (ui.overlay != NULL) return;
+    memset(&edit, 0, sizeof(edit));
+    edit.kind = (edit_kind_t)(intptr_t)lv_event_get_user_data(event);
+    editor_date_from_clock();
+    if (edit.kind == EDIT_ANNIVERSARY && lw_date_valid(anniversary_date())) edit.date = anniversary_date();
+    if (edit.kind == EDIT_NIGHT) {
+        edit.hour = ui.prefs.night_start / 60;
+        edit.minute = ui.prefs.night_start % 60;
+        edit.night_auto = ui.prefs.night_auto;
+        edit.night_photo = ui.prefs.night_photo;
+    }
+    for (unsigned i = 0; i < ARRAY_COUNT(intervals); ++i) {
+        if (ui.prefs.interval == intervals[i]) edit.interval_index = i;
+    }
+    ui.overlay = box(ui.page, 0, 0, WIDTH, HEIGHT, INK, 0);
+    lv_obj_set_style_bg_opa(ui.overlay, LV_OPA_40, 0);
+    lv_obj_add_flag(ui.overlay, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_t *panel = box(ui.overlay, 105, 58, 814, 484, SHEET, 8);
+    const char *const titles[] = {"设置本地时间", "设置纪念日", "照片轮播", "夜间模式"};
+    label(panel, titles[edit.kind], &lw_font_28, 34, 26, 720, INK);
+    if (edit.kind == EDIT_TIME) {
+        label(panel, "断电后请重新确认时间。", &lw_font_18, 35, 68, 710, SOFT);
+    }
+    if (edit.kind == EDIT_TIME || edit.kind == EDIT_ANNIVERSARY) {
+        int first = edit.kind == EDIT_TIME ? 35 : 186;
+        field(panel, "年", 0, 1, first, 130);
+        field(panel, "月", 1, 2, first + 150, 130);
+        field(panel, "日", 2, 3, first + 300, 130);
+    }
+    if (edit.kind == EDIT_TIME || edit.kind == EDIT_NIGHT) {
+        int first = edit.kind == EDIT_TIME ? 485 : 72;
+        field(panel, "时", 3, 4, first, 130);
+        field(panel, "分", 4, 5, first + 150, 130);
+    }
+    if (edit.kind == EDIT_INTERVAL) field(panel, "切换间隔", 0, 6, 300, 214);
+    if (edit.kind == EDIT_NIGHT) {
+        edit.night_auto_button = button(panel, "", 435, 141, 265, 50, MAT, INK, adjust_editor, 7);
+        edit.night_photo_button = button(panel, "", 435, 261, 265, 50, MAT, INK, adjust_editor, 8);
+    }
+    box(panel, 34, 360, 746, 1, LINE, 0);
+    edit.error = label(panel, "", &lw_font_18, 35, 405, 370, ROSE);
+    ui.controls[LW_V5_CANCEL] = button(panel, "取消", 482, 394, 116, 56, SHEET, SOFT, finish_editor, 0);
+    ui.controls[LW_V5_CONFIRM] = button(panel, "保存", 623, 394, 156, 56, ROSE, SHEET, finish_editor, 1);
+    refresh_editor();
+}
+
+bool lw_v5_start(lw_system_t *system, const char *resource_root)
+{
+    if (ui.root != NULL || lv_screen_active() == NULL) return false;
+    ui.system = system;
+    ui.viewer_return = LW_V5_HOME;
+    ui.root = box(lv_screen_active(), 0, 0, WIDTH, HEIGHT, PAPER, 0);
+    load_preferences();
+    lw_v5_photos_reset(resource_root);
+    load_content_font(resource_root);
+    lw_v5_reminders_start(ui.root);
+    paint_page(LW_V5_HOME);
+    ui.timer = lv_timer_create(tick, 1000, NULL);
+    if (ui.timer != NULL) return true;
+    lw_v5_stop();
+    return false;
+}
+
+void lw_v5_stop(void)
+{
+    if (ui.root == NULL) return;
+    if (ui.current == LW_V5_NIGHT) change_backlight(false);
+    if (ui.timer != NULL) lv_timer_delete(ui.timer);
+    lw_v5_reminders_stop();
+    lv_obj_delete(ui.root);
+    lw_v5_photos_release();
+#if LV_USE_FS_MEMFS
+    if (ui.content_font != NULL) lv_binfont_destroy(ui.content_font);
+#endif
+    memset(&ui, 0, sizeof(ui));
+}
+
+lv_obj_t *lw_v5_root(void) { return ui.root; }
+lw_v5_page_t lw_v5_page(void) { return ui.current; }
+lv_obj_t *lw_v5_control(lw_v5_control_t control)
+{
+    return control >= 0 && control < LW_V5_CONTROL_COUNT ? ui.controls[control] : NULL;
+}
+lv_obj_t *lw_v5_letter_scroll(void) { return ui.letter_scroll; }
+unsigned lw_v5_photo_index(void) { return lw_v5_photos_index(); }
+size_t lw_v5_photo_bytes(void)
+{
+    const lv_image_dsc_t *image = lw_v5_photos_image();
+    return image != NULL ? image->data_size : 0;
+}
+bool lw_v5_photo_paused(void) { return ui.paused; }

@@ -29,19 +29,27 @@
 #include "lw_store_nvs.h"
 #include "lw_ui.h"
 
-#if CONFIG_LW_BOOT_MODE_OS_V2
-#include "lw_content_boot.h"
+#if CONFIG_LW_BOOT_MODE_OS_V2 || CONFIG_LW_BOOT_MODE_V5
 #include "lw_time_boot.h"
 #include "lw_ui_clock.h"
-#include "lw_diag.h"
-#include "lw_diag_board.h"
 #include "lvgl.h"
-#include "lw_art.h"
 #include "lw_net_esp.h"
-#include "lw_os.h"
 #include "lw_system_wifi_bridge.h"
 #include "lw_resource_mount.h"
 #include "lw_store.h"
+#endif
+
+#if CONFIG_LW_BOOT_MODE_OS_V2
+#include "lw_content_boot.h"
+#include "lw_diag.h"
+#include "lw_diag_board.h"
+#include "lw_art.h"
+#include "lw_os.h"
+#elif CONFIG_LW_BOOT_MODE_V5
+#include "lw_content.h"
+#include "lw_resource.h"
+#include "lw_v5.h"
+#include "lw_v5_reminders_ui.h"
 #endif
 
 static const char *TAG = "littleworld";
@@ -86,12 +94,15 @@ static void recovery_tick_cb(void *arg)
 
 /* ------------------------------------------------------------ platform --- */
 
+#if CONFIG_LW_BOOT_MODE_OS_V2
 extern const uint8_t characters_lwfa_start[] asm("_binary_characters_lwfa_start");
 extern const uint8_t characters_lwfa_end[] asm("_binary_characters_lwfa_end");
 
+#endif
+
 static bool platform_get_time(struct tm *out)
 {
-#if CONFIG_LW_BOOT_MODE_OS_V2
+#if CONFIG_LW_BOOT_MODE_OS_V2 || CONFIG_LW_BOOT_MODE_V5
     /* The effective clock lives in lw_time_boot: it answers only when the time
      * is REAL or MANUAL, so the UI's demo fallback stays honest. */
     return lw_time_boot_get_tm(out);
@@ -149,21 +160,19 @@ static const lw_platform_t s_platform = {
     .log = platform_log,
 };
 
-#if CONFIG_LW_BOOT_MODE_OS_V2
+#if CONFIG_LW_BOOT_MODE_OS_V2 || CONFIG_LW_BOOT_MODE_V5
 
 /* ------------------------------------------------------------ storage --- */
 
 /* Separate namespaces: the legacy "littleworld" blob keeps the pet and the
  * anniversary records exactly as they were written by earlier builds. */
 static const lw_store_nvs_key_t s_prefs_key = {"lwo2.sys", "prefs"};
-static const lw_store_nvs_key_t s_rpg_key = {"lwo2.rpg", "save"};
+
 
 #define LW_KIND_PREFS 1u
-#define LW_KIND_RPG 2u
 #define LW_RECORD_VERSION 1u
 
 static lw_store_io_t s_prefs_io;
-static lw_store_io_t s_rpg_io;
 
 static bool prefs_load(void *context, uint8_t out[LW_SYS_PREF_BYTES])
 {
@@ -188,6 +197,11 @@ static bool prefs_store(void *context, const uint8_t bytes[LW_SYS_PREF_BYTES])
     }
     return true;
 }
+
+#if CONFIG_LW_BOOT_MODE_OS_V2
+static const lw_store_nvs_key_t s_rpg_key = {"lwo2.rpg", "save"};
+#define LW_KIND_RPG 2u
+static lw_store_io_t s_rpg_io;
 
 static bool rpg_load(void *context, uint8_t out[LW_RPG_SAVE_BYTES])
 {
@@ -217,6 +231,8 @@ static void rpg_reward(void *context, uint32_t id)
     (void)context;
     (void)id;
 }
+
+#endif
 
 /* --------------------------------------------------------- services ----- */
 
@@ -266,6 +282,7 @@ static void start_connectivity(uint32_t now_ms, bool codec)
  * board support package reports the panel/codec, the service layer reports the
  * radio. The UI must never infer a capability from a failed call, so the values
  * are pushed explicitly, and only from the LVGL task (or before the UI exists). */
+#if CONFIG_LW_BOOT_MODE_OS_V2
 static lw_hw_caps_t s_hw_caps;
 static lw_os_capabilities_t s_published_caps;
 static bool s_caps_published;
@@ -289,6 +306,8 @@ static bool caps_differ(const lw_os_capabilities_t *a, const lw_os_capabilities_
     return memcmp(a, b, sizeof(*a)) != 0;
 }
 
+#endif
+
 /* LVGL task boundary: the timer below is the only place that publishes a change
  * after the UI is running. */
 /* The radio is switched on by the first Wi-Fi interaction, not by boot: hosted
@@ -307,6 +326,7 @@ static bool wifi_wake_hook(void *context)
     return lw_net_esp_wifi_available();
 }
 
+#if CONFIG_LW_BOOT_MODE_OS_V2
 static void publish_capabilities(void)
 {
     lw_os_capabilities_t caps = build_capabilities();
@@ -319,6 +339,8 @@ static void publish_capabilities(void)
     ESP_LOGI(TAG, "capabilities: brightness=%d volume=%d wifi=%d audio=%d storage=%d", (int)caps.brightness,
              (int)caps.volume, (int)caps.wifi, (int)caps.audio, (int)caps.storage);
 }
+
+#endif
 
 /* Feed the effective clock from the service snapshot. Runs on the LVGL task,
  * like publish_capabilities, because lw_time_boot_get_tm() is read from the same
@@ -351,7 +373,9 @@ static void caps_timer_cb(lv_timer_t *timer)
         s_services.caps.wifi_backend = true;
         ESP_LOGI(TAG, "wifi: link is up; reporting the radio as ready");
     }
+#if CONFIG_LW_BOOT_MODE_OS_V2
     publish_capabilities();
+#endif
     publish_time();
     publish_wifi();
 }
@@ -378,8 +402,18 @@ static void boot_ram_report(const char *phase)
              (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
              (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
 }
-static void start_os(void)
+#if CONFIG_LW_BOOT_MODE_V5
+static void reminder_chime(void)
 {
+    if (!s_system.prefs.muted && s_system.prefs.volume != 0) {
+        lw_hw_play_reminder();
+    }
+}
+#endif
+
+static void start_desktop(void)
+{
+#if CONFIG_LW_BOOT_MODE_OS_V2
     /* V4.4 P0-D: boot phase timing. Everything below runs inside the LVGL lock
      * and before the first frame, so the sum of these stamps is the real
      * "power-on to first frame" budget the user waits through. Printed as one
@@ -390,6 +424,9 @@ static void start_os(void)
 
     s_prefs_io = *lw_store_nvs_io(&s_prefs_key);
     s_rpg_io = *lw_store_nvs_io(&s_rpg_key);
+#else
+    s_prefs_io = *lw_store_nvs_io(&s_prefs_key);
+#endif
 
 #ifdef CONFIG_LW_ENABLE_AUDIO
     const bool want_audio = true;
@@ -397,8 +434,10 @@ static void start_os(void)
     const bool want_audio = false;
 #endif
     lw_hw_caps_t caps = lw_hw_begin(want_audio);
+#if CONFIG_LW_BOOT_MODE_OS_V2
     s_hw_caps = caps;
     const int64_t t_hw = esp_timer_get_time();
+#endif
     boot_ram_report("hw");
 
     lw_system_backend_t backend = {0};
@@ -438,6 +477,23 @@ static void start_os(void)
     lw_ui_clock_attach(lw_time_boot_day());
     lw_ui_clock_attach_editor(lw_time_boot_set_manual, lw_time_boot_now_ms);
 
+#if CONFIG_LW_BOOT_MODE_V5
+    lw_resource_force_no_medium(s_recovery.safe_mode);
+    (void)lw_resource_mount_content();
+    const char *root = lw_resource_root();
+    (void)lw_content_load_root(root);
+    ESP_LOGI(TAG, "content: %s", lw_content_status_text(lw_content_report()->status));
+
+    if (caps.audio) {
+        lw_v5_reminders_set_chime(reminder_chime);
+    }
+    if (!lw_v5_start(&s_system, root)) {
+        ESP_LOGE(TAG, "Anniversary UI could not start");
+        return;
+    }
+    boot_ram_report("anniversary");
+    lv_timer_create(caps_timer_cb, 1000, NULL);
+#else
     /* The OS keeps a pointer to this descriptor for the lifetime of the
      * session, so it must not live on the stack. */
     static lw_rpg_view_host_t rpg_host = {NULL, rpg_load, rpg_store, rpg_reward};
@@ -545,9 +601,10 @@ static void start_os(void)
     lw_recovery_describe(&s_recovery_record, &s_recovery, recovery_line, sizeof(recovery_line));
     lw_diag_board_recovery(s_recovery.safe_mode, recovery_line);
     lw_diag_board_init();
+#endif
 }
 
-#endif /* CONFIG_LW_BOOT_MODE_OS_V2 */
+#endif /* clock-based desktop modes */
 
 void lw_boot_start(void)
 {
@@ -574,8 +631,8 @@ void lw_boot_start(void)
         }
     }
 
-#if CONFIG_LW_BOOT_MODE_OS_V2
-    start_os();
+#if CONFIG_LW_BOOT_MODE_OS_V2 || CONFIG_LW_BOOT_MODE_V5
+    start_desktop();
 #else
     ESP_LOGI(TAG, "boot: legacy shell");
     lw_ui_start();

@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "sdkconfig.h"
 #include "esp_log.h"
 #include "esp_timer.h"
 
@@ -23,15 +24,15 @@ uint32_t lw_time_boot_now_ms(void)
 void lw_time_boot_init(void)
 {
     lw_day_init(&s_day, NULL);
-    /* Start on the labelled rehearsal clock: the device must show a time from
-     * the first frame, and pretending it is real is the failure mode this whole
-     * module exists to prevent. */
+    /* The older desktop has a rehearsal clock. V5 starts without a trusted
+     * time and awaits manual confirmation or an SNTP sync. */
+#if !CONFIG_LW_BOOT_MODE_V5
     lw_day_use_demo(&s_day);
+#endif
     s_last_state = LW_TIME_DEMO;
     s_last_utc = 0;
     s_started = true;
-    ESP_LOGI(TAG, "clock: %s (demo %02u:%02u)", lw_day_source_name(s_day.source),
-             (unsigned)(LW_DAY_DEMO_SECONDS / 3600), (unsigned)(LW_DAY_DEMO_SECONDS % 3600 / 60));
+    ESP_LOGI(TAG, "clock: %s", lw_day_source_name(s_day.source));
 }
 
 void lw_time_boot_update(const lw_net_status_t *status, uint32_t now_ms)
@@ -72,9 +73,11 @@ void lw_time_boot_update(const lw_net_status_t *status, uint32_t now_ms)
     case LW_TIME_DEMO:
     case LW_TIME_FAILED:
     default:
+#if !CONFIG_LW_BOOT_MODE_V5
         if (s_day.source != LW_DAY_SOURCE_MANUAL && s_day.source != LW_DAY_SOURCE_REAL) {
             lw_day_use_demo(&s_day);
         }
+#endif
         break;
     }
 

@@ -25,6 +25,6 @@ if [[ ! -f "$lvgl_dir/lvgl.h" && -z "${LW_LVGL_DIR:-}" ]]; then
     fi
 fi
 
-cmake -S "$root/host" -B "$build_dir" -DLVGL_DIR="$lvgl_dir" -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
+cmake -S "$root/host" -B "$build_dir" -DLVGL_DIR="$lvgl_dir" -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DLW_BUILD_LEGACY_HOST=ON
 cmake --build "$build_dir" --parallel "${LW_HOST_JOBS:-4}"
 ctest --test-dir "$build_dir" --output-on-failure

@@ -35,7 +35,7 @@ static bool s_force_no_medium;
 
 void lw_resource_force_no_medium(bool forced) { s_force_no_medium = forced; }
 
-bool lw_resource_mount(void)
+bool lw_resource_mount_content(void)
 {
     /* Diagnostic D forces the no-card path at compile time so the fallback can
      * be exercised without pulling the card out of the slot. It must take the
@@ -99,6 +99,15 @@ bool lw_resource_mount(void)
     lw_resource_set_root(root);
 #endif
 
+    return true;
+#endif /* CONFIG_LW_DIAG_NO_MEDIUM */
+}
+
+bool lw_resource_mount(void)
+{
+    if (!lw_resource_mount_content()) {
+        return false;
+    }
     if (!lw_resource_verify()) {
         /* The card is present but its payload is missing, corrupt or from a
          * newer pack: report the exact reason, keep the app usable. */
@@ -111,7 +120,6 @@ bool lw_resource_mount(void)
     ESP_LOGI(TAG, "resources: verified, %u theme(s) available", lw_resource_report()->themes);
 #endif
     return true;
-#endif /* CONFIG_LW_DIAG_NO_MEDIUM */
 }
 
 bool lw_resource_medium_mounted(void) { return s_medium_mounted; }

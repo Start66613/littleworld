@@ -1,3 +1,16 @@
+idf_build_get_property(lw_legacy_firmware LW_LEGACY_FIRMWARE)
+if(NOT lw_legacy_firmware)
+    idf_component_register(
+        SRCS "src/lw_v5.c" "src/lw_v5_photo.c" "src/lw_v5_reminders.c"
+             "src/lw_v5_reminders_ui.c" "src/lw_ui_clock.c"
+             "fonts/lw_font_18.c" "fonts/lw_font_22.c" "fonts/lw_font_28.c"
+             "fonts/lw_font_44.c" "fonts/lw_font_88.c"
+        INCLUDE_DIRS "include" "src"
+        REQUIRES lvgl__lvgl lw_core lw_system lw_storage lw_engine lw_content log
+    )
+    return()
+endif()
+
 idf_component_register(
     SRCS
         "src/lw_assets.c"
@@ -41,7 +54,7 @@ idf_component_register(
         "fonts/lw_font_44.c"
         "fonts/lw_font_88.c"
     INCLUDE_DIRS "include"
-    REQUIRES lvgl__lvgl lw_core arcade_core lw_duo lw_system lw_rpg lw_storage lw_engine log
+    REQUIRES lvgl__lvgl lw_core arcade_core lw_duo lw_system lw_rpg lw_storage lw_engine lw_content log
     PRIV_REQUIRES esp32_p4_wifi6_touch_lcd_7b
     EMBED_FILES "panels/skinpanels.bin"
 )

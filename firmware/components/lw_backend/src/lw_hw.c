@@ -11,6 +11,13 @@
 #include "esp_log.h"
 #include "esp_heap_caps.h"
 
+#if CONFIG_LW_BOOT_MODE_V5
+#include <math.h>
+#include <stdatomic.h>
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#endif
+
 static const char *TAG = "lw_hw";
 
 static bool s_brightness;
@@ -250,6 +257,52 @@ bool lw_hw_volume_set(unsigned percent, bool muted)
     unsigned value = percent > 100 ? 100 : percent;
     return esp_codec_dev_set_out_vol(s_speaker, muted ? 0 : (int)value) == ESP_OK;
 }
+
+#if CONFIG_LW_BOOT_MODE_V5
+static atomic_flag s_chime_running = ATOMIC_FLAG_INIT;
+
+static void reminder_chime_task(void *arg)
+{
+    (void)arg;
+    enum { rate = 22050, samples_per_note = 2205, chunk = 126 };
+    esp_codec_dev_sample_info_t format = {.sample_rate = rate, .channel = 1, .bits_per_sample = 16};
+    if (esp_codec_dev_open(s_speaker, &format) == ESP_CODEC_DEV_OK) {
+        int16_t pcm[chunk];
+        const float notes[] = {660.0f, 880.0f};
+        bool working = true;
+        for (unsigned note = 0; note < sizeof(notes) / sizeof(notes[0]) && working; ++note) {
+            float step = 6.2831853f * notes[note] / rate;
+            for (unsigned start = 0; start < samples_per_note && working; start += chunk) {
+                unsigned count = samples_per_note - start;
+                if (count > chunk) {
+                    count = chunk;
+                }
+                for (unsigned i = 0; i < count; ++i) {
+                    unsigned t = start + i;
+                    float attack = t < 180 ? (float)t / 180.0f : 1.0f;
+                    float release = (float)(samples_per_note - t) / samples_per_note;
+                    pcm[i] = (int16_t)(2600.0f * attack * release * sinf(step * (float)t));
+                }
+                working = esp_codec_dev_write(s_speaker, pcm, (int)(count * sizeof(pcm[0]))) == ESP_CODEC_DEV_OK;
+            }
+        }
+        esp_codec_dev_close(s_speaker);
+    }
+    atomic_flag_clear(&s_chime_running);
+    vTaskDelete(NULL);
+}
+
+void lw_hw_play_reminder(void)
+{
+    if (!s_audio || atomic_flag_test_and_set(&s_chime_running)) {
+        return;
+    }
+    if (xTaskCreate(reminder_chime_task, "lw_chime", 4096, NULL, 4, NULL) != pdPASS) {
+        atomic_flag_clear(&s_chime_running);
+        ESP_LOGW(TAG, "reminder chime task unavailable");
+    }
+}
+#endif
 
 bool lw_hw_time_get(struct tm *out)
 {

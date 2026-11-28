@@ -9,13 +9,16 @@
 param(
     [switch]$Run,
     [switch]$Reconfigure,
-    [string]$LvglDir
+    [switch]$Legacy,
+    [string]$LvglDir,
+    [string]$ContentRoot
 )
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
 $hostDir = Join-Path $root 'host'
 $buildDir = Join-Path $root 'build/host'
+$legacyOption = if ($Legacy) {'ON'} else {'OFF'}
 
 $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
 if (-not (Test-Path -LiteralPath $vswhere)) { throw "vswhere.exe not found: $vswhere" }
@@ -39,21 +42,23 @@ if (-not $LvglDir) {
 }
 if (-not (Test-Path -LiteralPath (Join-Path $LvglDir 'lvgl.h'))) { throw 'LVGL 9.5.0 sources missing; pass -LvglDir explicitly.' }
 
-if ($Reconfigure -or -not (Test-Path (Join-Path $buildDir 'build.ninja'))) {
+$cache = Join-Path $buildDir 'CMakeCache.txt'
+if ($Reconfigure -or -not (Test-Path $cache) -or
+    -not (Select-String -Quiet -LiteralPath $cache -SimpleMatch "LW_BUILD_LEGACY_HOST:BOOL=$legacyOption")) {
     Write-Host 'configuring...'
-    & cmake -S $hostDir -B $buildDir -G Ninja -DCMAKE_BUILD_TYPE=Release "-DLVGL_DIR=$LvglDir" | Out-Null
+    & cmake -S $hostDir -B $buildDir -G Ninja -DCMAKE_BUILD_TYPE=Release "-DLVGL_DIR=$LvglDir" "-DLW_BUILD_LEGACY_HOST=$legacyOption" | Out-Null
     if ($LASTEXITCODE -ne 0) { throw "cmake configure failed ($LASTEXITCODE)" }
 }
 
 Write-Host 'building...'
-& ninja -j 2 -C $buildDir
+& ninja -j 6 -C $buildDir
 if ($LASTEXITCODE -ne 0) { throw "build failed ($LASTEXITCODE)" }
 
-$exe = Join-Path $buildDir 'LittleWorld.exe'
+$exe = Join-Path $buildDir $(if ($Legacy) {'LittleWorld.exe'} else {'LittleWorldAnniversary.exe'})
 Write-Output ''
 Write-Output "demo: $exe"
 Get-Item -LiteralPath $exe | Select-Object Name, Length, LastWriteTime | Format-List
 
 if ($Run) {
-    & $exe
+    if ($ContentRoot -and -not $Legacy) { & $exe --window $ContentRoot } else { & $exe --window }
 }

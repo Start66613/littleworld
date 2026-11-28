@@ -22,11 +22,11 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
-      - name: Compile ESP32-P4 rev3.x OS image
+      - name: Compile ESP32-P4 rev3.x Anniversary image
         shell: bash
         env:
           IDF_PY_BUILD_JOBS: "2"
         run: |
           source "$IDF_PATH/export.sh"
           bash tools/build_firmware.sh
-          idf.py -C firmware -B "$GITHUB_WORKSPACE/build/p4-os" size
+          idf.py -C firmware -B "$GITHUB_WORKSPACE/build/p4-anniversary" size

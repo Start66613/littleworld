@@ -1,0 +1,35 @@
+/* Little World Anniversary Edition. SPDX-License-Identifier: MIT */
+#pragma once
+
+#include "lvgl.h"
+#include "lw_system.h"
+
+typedef enum {
+    LW_V5_HOME, LW_V5_ALBUM, LW_V5_FULLSCREEN, LW_V5_LETTER,
+    LW_V5_SETTINGS, LW_V5_NIGHT
+} lw_v5_page_t;
+
+typedef enum {
+    LW_V5_BACK, LW_V5_PHOTO, LW_V5_PREVIOUS, LW_V5_NEXT, LW_V5_PAUSE,
+    LW_V5_OPEN_ALBUM, LW_V5_OPEN_LETTER, LW_V5_OPEN_REMINDERS,
+    LW_V5_OPEN_SETTINGS, LW_V5_OPEN_NIGHT, LW_V5_SET_TIME,
+    LW_V5_SET_ANNIVERSARY, LW_V5_SET_INTERVAL, LW_V5_SET_NIGHT,
+    LW_V5_SET_BRIGHTNESS, LW_V5_SET_VOLUME, LW_V5_CONFIRM,
+    LW_V5_CANCEL, LW_V5_CONTROL_COUNT
+} lw_v5_control_t;
+
+/* Call on the LVGL thread after installing the clock and loading lw_content.
+ * resource_root is already the littleworld directory. An empty root is valid. */
+bool lw_v5_start(lw_system_t *system, const char *resource_root);
+void lw_v5_stop(void);
+lv_obj_t *lw_v5_root(void);
+lw_v5_page_t lw_v5_page(void);
+void lw_v5_show(lw_v5_page_t page);
+lv_obj_t *lw_v5_control(lw_v5_control_t control);
+lv_obj_t *lw_v5_letter_scroll(void);
+const lv_font_t *lw_v5_body_font(void);
+
+/* Diagnostics for the real simulator. Zero bytes means no decoded photo. */
+unsigned lw_v5_photo_index(void);
+size_t lw_v5_photo_bytes(void);
+bool lw_v5_photo_paused(void);

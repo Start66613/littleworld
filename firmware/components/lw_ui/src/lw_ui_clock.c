@@ -63,6 +63,7 @@ bool lw_ui_clock_read(lw_ui_clock_t *out)
     out->day = (unsigned)day_of_month;
     out->hour = (unsigned)hour;
     out->minute = (unsigned)minute;
+    out->second = (unsigned)second;
     out->source = s_day->source;
     out->trusted = s_day->trusted;
     out->stale = s_day->stale;

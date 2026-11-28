@@ -4,6 +4,7 @@ on:
     branches:
       - main
       - 'codex/**'
+      - 'release/v5-anniversary-edition'
     paths:
       - 'firmware/components/**'
       - 'host/**'
@@ -39,6 +40,8 @@ jobs:
         with:
           name: linux-simulator-results
           path: |
+            build/host-linux/anniversary-*/*.json
+            build/host-linux/anniversary-*/*.bmp
             build/host-linux/ui-os/*.json
             build/host-linux/ui-os/v425-almanac-*.bmp
             build/host-linux/ui-os/v425-manual-clock.bmp

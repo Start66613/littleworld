@@ -42,7 +42,7 @@ if (-not (Test-Path $overlay)) { throw "overlay not found: $overlay" }
 if (Test-Path $backup) { Remove-Item $backup -Force }   # stale backup from an interrupted run
 Copy-Item $manifest $backup -Force
 $text = Get-Content $manifest -Raw
-if ($text -notmatch 'esp_wifi_remote') {
+if ($text -notmatch '(?m)^\s+espressif/esp_wifi_remote:') {
     $ov = Get-Content $overlay -Raw
     $text = $text.TrimEnd() + "`r`n" + $ov
     # Write without BOM: the component manager parses this file as UTF-8.

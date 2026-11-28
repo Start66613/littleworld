@@ -6,6 +6,7 @@
  *
  * SPDX-License-Identifier: MIT
  */
+#include "sdkconfig.h"
 #include "bsp/esp-bsp.h"
 #include "esp_err.h"
 #include "esp_heap_caps.h"
@@ -18,11 +19,14 @@
 #include "lvgl.h"
 
 void lw_boot_start(void);
+#if !CONFIG_LW_BOOT_MODE_V5
 #include "lw_capture.h"
+#endif
 #include "lw_net_esp.h"
 
 static const char *TAG = "littleworld";
 
+#if !CONFIG_LW_BOOT_MODE_V5
 /* The console REPL is brought up on its own task rather than on the main task.
  *
  * Measured on the board with the SD card present: main has 28,968 B of its
@@ -44,6 +48,8 @@ static void console_task(void *arg)
      * go back there rather than through the internal-RAM free path. */
     vTaskDeleteWithCaps(NULL);
 }
+
+#endif
 
 /* V4.4 display benchmark: the tear-avoid mode is a build-time choice so two
  * images differ in exactly one display-path parameter (see Kconfig.projbuild).
@@ -89,6 +95,7 @@ void app_main(void)
     }
 #endif
 
+#if !CONFIG_LW_BOOT_MODE_V5
     /* Serial REPL on UART0: shot / tap / status (acceptance evidence).
      *
      * It has to come up before the first screen is built, not after. Measured on
@@ -116,6 +123,8 @@ void app_main(void)
      * radio goes first the mount dies with "allocate_dma_buf: not enough mem"
      * and the device loses every art pack. See the comment there. */
 
+#endif
+
     if (!bsp_display_lock(-1)) {
         ESP_LOGE(TAG, "cannot take the LVGL lock");
         return;
@@ -125,6 +134,7 @@ void app_main(void)
 
     bsp_display_unlock();
 
+#if !CONFIG_LW_BOOT_MODE_V5
     /* The tap injector creates an indev, which writes into the LVGL object tree,
      * so it has to hold the adapter lock. This used to try with a zero timeout
      * and ignore the result: whenever the LVGL task happened to hold the mutex -
@@ -141,6 +151,8 @@ void app_main(void)
     } else {
         ESP_LOGW(TAG, "cannot take the LVGL lock; tap injection stays disabled");
     }
+
+#endif
 
     ESP_LOGI(TAG, "boot: Little World ready, free heap %u B", (unsigned)esp_get_free_heap_size());
 }

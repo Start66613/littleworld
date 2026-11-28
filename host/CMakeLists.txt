@@ -4,6 +4,7 @@ project(little_world_host C)
 set(CMAKE_C_STANDARD 11)
 include(CTest)
 find_package(Threads REQUIRED)
+option(LW_BUILD_LEGACY_HOST "Build the historical V4 simulator regressions" OFF)
 
 set(LVGL_DIR "${CMAKE_CURRENT_LIST_DIR}/../firmware/managed_components/lvgl__lvgl" CACHE PATH "Pinned LVGL 9.5.0 source")
 if(NOT EXISTS "${LVGL_DIR}/lvgl.h")
@@ -24,6 +25,7 @@ set(LV_BUILD_LVGL_H_SIMPLE_INCLUDE ON CACHE BOOL "" FORCE)
 add_subdirectory("${LVGL_DIR}" lvgl_build EXCLUDE_FROM_ALL)
 
 file(GLOB LW_UI_SOURCES CONFIGURE_DEPENDS "${CMAKE_CURRENT_LIST_DIR}/../firmware/components/lw_ui/src/*.c")
+list(FILTER LW_UI_SOURCES EXCLUDE REGEX "/lw_v5[^/]*[.]c$")
 file(GLOB LW_UI_ARCADE_SOURCES "${CMAKE_CURRENT_LIST_DIR}/../firmware/components/lw_ui/src/arcade/*.c")
 file(GLOB LW_UI_FONTS "${CMAKE_CURRENT_LIST_DIR}/../firmware/components/lw_ui/fonts/*.c")
 file(GLOB LW_CORE_SOURCES "${CMAKE_CURRENT_LIST_DIR}/../firmware/components/lw_core/src/*.c")
@@ -37,6 +39,44 @@ if(WIN32)
     target_link_libraries(HostRuntime PUBLIC psapi)
 endif()
 
+set(LW_COMPONENTS "../firmware/components")
+add_executable(LittleWorldAnniversary
+    main_v5_host.c v5_host_test.c host_display.c host_platform.c
+    ${LW_COMPONENTS}/lw_ui/src/lw_v5.c
+    ${LW_COMPONENTS}/lw_ui/src/lw_v5_photo.c
+    ${LW_COMPONENTS}/lw_ui/src/lw_v5_reminders.c
+    ${LW_COMPONENTS}/lw_ui/src/lw_v5_reminders_ui.c
+    ${LW_COMPONENTS}/lw_ui/src/lw_ui_clock.c
+    ${LW_COMPONENTS}/lw_core/src/lw_time.c
+    ${LW_COMPONENTS}/lw_core/src/lw_state.c
+    ${LW_COMPONENTS}/lw_core/src/lw_pet.c
+    ${LW_COMPONENTS}/lw_core/src/lw_platform.c
+    ${LW_COMPONENTS}/lw_core/src/lw_path.c
+    ${LW_COMPONENTS}/lw_core/src/lw_fault.c
+    ${LW_COMPONENTS}/lw_content/src/lw_content.c
+    ${LW_COMPONENTS}/lw_storage/src/lw_storage.c
+    ${LW_COMPONENTS}/lw_system/src/lw_system.c
+    ${LW_COMPONENTS}/lw_engine/src/lw_day.c
+    ${LW_UI_FONTS})
+target_include_directories(LittleWorldAnniversary PRIVATE
+    .
+    ${LW_COMPONENTS}/lw_ui/include ${LW_COMPONENTS}/lw_ui/src
+    ${LW_COMPONENTS}/lw_core/include ${LW_COMPONENTS}/lw_content/include
+    ${LW_COMPONENTS}/lw_storage/include ${LW_COMPONENTS}/lw_system/include
+    ${LW_COMPONENTS}/lw_engine/include)
+target_compile_definitions(LittleWorldAnniversary PRIVATE LV_CONF_INCLUDE_SIMPLE LV_LVGL_H_INCLUDE_SIMPLE)
+target_link_libraries(LittleWorldAnniversary PRIVATE lvgl HostRuntime Threads::Threads)
+if(WIN32)
+    target_sources(LittleWorldAnniversary PRIVATE win_display.c)
+    target_link_libraries(LittleWorldAnniversary PRIVATE user32 gdi32)
+else()
+    target_link_libraries(LittleWorldAnniversary PRIVATE m)
+endif()
+if(MSVC)
+    target_compile_options(LittleWorldAnniversary PRIVATE /utf-8)
+endif()
+
+if(LW_BUILD_LEGACY_HOST)
 add_executable(LittleWorld
     main_host.c
     auto_host.c
@@ -103,6 +143,8 @@ target_include_directories(PrescaleVerify PRIVATE "${LVGL_DIR}")
 target_compile_definitions(PrescaleVerify PRIVATE LV_CONF_INCLUDE_SIMPLE LV_LVGL_H_INCLUDE_SIMPLE)
 target_link_libraries(PrescaleVerify PRIVATE lvgl HostRuntime)
 
+endif()
+
 add_executable(StorageTests ../tests/host/test_storage.c ../firmware/components/lw_storage/src/lw_storage.c ../firmware/components/lw_core/src/lw_fault.c ../firmware/components/lw_core/src/lw_path.c)
 target_include_directories(StorageTests PRIVATE ../firmware/components/lw_storage/include ../firmware/components/lw_core/include)
 target_link_libraries(StorageTests PRIVATE Threads::Threads)
@@ -129,16 +171,46 @@ if(MSVC)
     target_compile_options(SystemModelTests PRIVATE /W4 /WX /utf-8 /D_CRT_SECURE_NO_WARNINGS)
 endif()
 
+add_executable(AnniversaryReminderTests ../tests/host/test_lw_v5_reminders.c
+    ${LW_COMPONENTS}/lw_ui/src/lw_v5_reminders.c
+    ${LW_COMPONENTS}/lw_content/src/lw_content.c
+    ${LW_COMPONENTS}/lw_core/src/lw_platform.c
+    ${LW_COMPONENTS}/lw_core/src/lw_time.c
+    ${LW_COMPONENTS}/lw_core/src/lw_path.c)
+target_include_directories(AnniversaryReminderTests PRIVATE ${LW_COMPONENTS}/lw_core/include
+    ${LW_COMPONENTS}/lw_ui/src ${LW_COMPONENTS}/lw_content/include)
+if(MSVC)
+    target_compile_options(AnniversaryReminderTests PRIVATE /W4 /utf-8 /D_CRT_SECURE_NO_WARNINGS)
+endif()
+
+set(LW_V5_SAMPLE_ROOT "${CMAKE_CURRENT_LIST_DIR}/../dist/littleworld-v5-sd/littleworld" CACHE PATH "Public sample card directory")
 if(BUILD_TESTING)
+    add_test(NAME anniversary-reminders COMMAND AnniversaryReminderTests)
     add_test(NAME storage COMMAND StorageTests "${CMAKE_CURRENT_BINARY_DIR}/storage-fixtures")
     add_test(NAME rpg COMMAND RPGModelTests)
     add_test(NAME duo COMMAND PixelDuoModelTests)
     add_test(NAME system COMMAND SystemModelTests)
-    add_test(NAME simulator-ui COMMAND LittleWorld --ui-v2-test "${CMAKE_CURRENT_BINARY_DIR}/ui-technical")
-    add_test(NAME simulator-legacy COMMAND LittleWorld --auto "${CMAKE_CURRENT_BINARY_DIR}/ui-legacy")
-    add_test(NAME simulator-os COMMAND LittleWorld --os-v2-test - "${CMAKE_CURRENT_BINARY_DIR}/ui-os")
-    set_tests_properties(simulator-ui simulator-legacy simulator-os PROPERTIES
-        WORKING_DIRECTORY "${CMAKE_CURRENT_LIST_DIR}/.."
-        ENVIRONMENT "LW_FAKE_TIME=15:04"
-        TIMEOUT 240)
+    add_test(NAME anniversary-live-clock COMMAND LittleWorldAnniversary --capture -
+        "${CMAKE_CURRENT_BINARY_DIR}/anniversary-live")
+    add_test(NAME anniversary-empty COMMAND LittleWorldAnniversary --test -
+        "${CMAKE_CURRENT_BINARY_DIR}/anniversary-empty")
+    if(EXISTS "${LW_V5_SAMPLE_ROOT}/content.lwcx")
+        add_test(NAME anniversary-content COMMAND LittleWorldAnniversary --test "${LW_V5_SAMPLE_ROOT}"
+            "${CMAKE_CURRENT_BINARY_DIR}/anniversary-content")
+        set(corrupt_card "${CMAKE_CURRENT_BINARY_DIR}/anniversary-corrupt-card")
+        file(COPY "${LW_V5_SAMPLE_ROOT}/" DESTINATION "${corrupt_card}")
+        file(WRITE "${corrupt_card}/photos/80000000-0000-4000-8000-000000000004.lwph" "LWPH0001")
+        add_test(NAME anniversary-corrupt-photo COMMAND LittleWorldAnniversary --test "${corrupt_card}"
+            "${CMAKE_CURRENT_BINARY_DIR}/anniversary-corrupt")
+        set_tests_properties(anniversary-corrupt-photo PROPERTIES ENVIRONMENT "LW_TEST_CORRUPT_PHOTO=1")
+    endif()
+    if(LW_BUILD_LEGACY_HOST)
+        add_test(NAME simulator-ui COMMAND LittleWorld --ui-v2-test "${CMAKE_CURRENT_BINARY_DIR}/ui-technical")
+        add_test(NAME simulator-legacy COMMAND LittleWorld --auto "${CMAKE_CURRENT_BINARY_DIR}/ui-legacy")
+        add_test(NAME simulator-os COMMAND LittleWorld --os-v2-test - "${CMAKE_CURRENT_BINARY_DIR}/ui-os")
+        set_tests_properties(simulator-ui simulator-legacy simulator-os PROPERTIES
+            WORKING_DIRECTORY "${CMAKE_CURRENT_LIST_DIR}/.."
+            ENVIRONMENT "LW_FAKE_TIME=15:04"
+            TIMEOUT 240)
+    endif()
 endif()

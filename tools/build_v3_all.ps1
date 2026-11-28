@@ -24,7 +24,7 @@ foreach ($cfg in $Configs) {
     if ($null -eq $extra) { throw "unknown configuration '$cfg'" }
     $dir = "build/$cfg"
     Write-Output "=== build $cfg (defaults: $base$extra) ==="
-    & idf.py -B $dir -DSDKCONFIG="$dir/sdkconfig" -DSDKCONFIG_DEFAULTS="$base$extra" build
+    & idf.py -DLW_LEGACY_FIRMWARE=ON -B $dir -DSDKCONFIG="$dir/sdkconfig" -DSDKCONFIG_DEFAULTS="$base$extra" build
     if ($LASTEXITCODE -ne 0) { throw "build $cfg failed" }
     Write-Output "=== $cfg ok ==="
 }
