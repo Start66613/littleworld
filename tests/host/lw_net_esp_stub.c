@@ -13,7 +13,11 @@
 #include <stdio.h>
 #include <string.h>
 
-bool lw_net_esp_wifi_available(void) { return false; }
+/* The bridge fixture may supply a fake ready radio. Every other suite sees
+ * the normal offline capability unless it explicitly opts in. */
+bool lw_net_esp_stub_wifi_present;
+
+bool lw_net_esp_wifi_available(void) { return lw_net_esp_stub_wifi_present; }
 void lw_net_esp_wifi_probe_connected(void) { }
 bool lw_net_esp_time_available(void) { return false; }
 bool lw_net_esp_audio_available(void) { return false; }
@@ -63,10 +67,9 @@ bool lw_net_esp_wifi_coprocessor_version(char *buf, size_t len)
     return false;
 }
 
-/* The radio image starts the link lazily, from a control the user touches. On
- * the build machine there is nothing to start, so these answer "no link" - the
- * same shape as an image compiled without CONFIG_LW_NET_WIFI_ENABLE. */
-bool lw_net_esp_wifi_built(void) { return false; }
+/* The live capability probe agrees with the configured fixture. The stub has
+ * no background startup and the simulated radio is already ready when built. */
+bool lw_net_esp_wifi_built(void) { return lw_net_esp_stub_wifi_present; }
 
 bool lw_net_esp_wifi_start_async(uint32_t settle_ms)
 {

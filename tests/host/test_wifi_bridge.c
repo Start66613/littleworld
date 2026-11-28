@@ -5,9 +5,8 @@
  * reported through the adapter report API, and the bridge synced on
  * the "UI thread" afterwards.
  *
- * The host stub has no radio, so - like test_lw_net.c - the test swaps
- * a supported model into the services after init and lets the
- * instrumented stub record the adapter calls the services issue.
+ * The host stub lets this suite simulate a radio appearing after init and
+ * records the adapter calls the services subsequently issue.
  *
  * Pure C, no ESP-IDF or LVGL dependency. SPDX-License-Identifier: MIT */
 #include <stdio.h>
@@ -19,6 +18,7 @@
 #include "lw_wifi.h"
 
 /* Recorded by tests/host/lw_net_esp_stub.c. */
+extern bool lw_net_esp_stub_wifi_present;
 extern int lw_net_esp_stub_scan_calls;
 extern int lw_net_esp_stub_connect_calls;
 extern int lw_net_esp_stub_stop_calls;
@@ -55,6 +55,16 @@ typedef struct {
     lw_system_wifi_bridge_t bridge;
 } fixture_t;
 
+static void report_radio_ready(fixture_t *f, uint32_t now_ms)
+{
+    lw_net_esp_stub_wifi_present = false;
+    lw_services_init(&f->svc);
+    lw_services_start(&f->svc, now_ms);
+    lw_net_esp_stub_wifi_present = true;
+    lw_wifi_set_supported(&f->svc.wifi, true);
+    f->svc.caps.wifi_backend = true;
+}
+
 /* Same wiring as start_os() in lw_boot.c, with a supported model
  * standing in for the C6 backend the host does not have: the facade
  * is born with network_available=false (the hardware caps never
@@ -65,10 +75,7 @@ typedef struct {
 static void fixture_init(fixture_t *f, uint32_t now_ms)
 {
     memset(f, 0, sizeof(*f));
-    lw_services_init(&f->svc);
-    lw_services_start(&f->svc, now_ms);
-    lw_wifi_init(&f->svc.wifi, true);
-    f->svc.caps.wifi_backend = true; /* the swap above is the backend */
+    report_radio_ready(f, now_ms);
 
     lw_system_backend_t backend = {0};
     backend.simulated = false;
@@ -129,10 +136,7 @@ static void test_availability(void)
     begin("bridge/availability");
     fixture_t f;
     memset(&f, 0, sizeof(f));
-    lw_services_init(&f.svc);
-    lw_services_start(&f.svc, 1000);
-    lw_wifi_init(&f.svc.wifi, true);
-    f.svc.caps.wifi_backend = true;
+    report_radio_ready(&f, 1000);
 
     lw_system_backend_t backend = {0};
     backend.simulated = false;
@@ -151,6 +155,7 @@ static void test_availability(void)
      * must stay unsupported rather than pretend. */
     fixture_t g;
     memset(&g, 0, sizeof(g));
+    lw_net_esp_stub_wifi_present = false;
     lw_services_init(&g.svc);
     lw_services_start(&g.svc, 1000);
     lw_system_backend_t gbackend = {0};
