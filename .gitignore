@@ -147,3 +147,5 @@ COMMIT_MSG_RECOVER.txt
 # V5 Studio projects, content exports, and captures go under private/ or build/.
 *.lwpack
 /reports/v5/local/
+*.lwstudio
+LittleWorld-SD.zip
