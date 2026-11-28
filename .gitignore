@@ -143,3 +143,7 @@ COMMIT_MSG_WIFI4.txt
 COMMIT_MSG_ALMANAC_PACK.txt
 COMMIT_MSG_CONSOLE2.txt
 COMMIT_MSG_RECOVER.txt
+
+# V5 Studio projects, content exports, and captures go under private/ or build/.
+*.lwpack
+/reports/v5/local/
