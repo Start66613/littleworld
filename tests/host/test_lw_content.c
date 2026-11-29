@@ -319,6 +319,70 @@ static void test_v5_content(void)
           lw_content_report()->status == LW_CONTENT_MISSING);
 }
 
+
+static void test_our_home_content(void)
+{
+    static const char content[] =
+        "LWCX0001\nschema=1\ncontent_version=3\n"
+        "gift_enabled=1\nwelcome=欢迎来到这里。\\n测试文字\n"
+        "gift_photo=1\ngift_photo=0\n"
+        "[home]\ntheme=warm\nbrightness=82\nslideshow=30\nnight_start=23:15\n"
+        "night_auto=1\nnight_photo=0\ngift_music=1\nletter_music=0\nambient_music=0\n"
+        "touch_sound=1\n[/home]\n"
+        "[album]\ntitle=湖畔\nphoto=photos/001.lwph\n[/album]\n"
+        "[album]\ntitle=花瓶\ndate=2026-11-28\ndescription=窗光。\\n验收样例\n"
+        "photo=photos/002.lwph\n[/album]\n"
+        "[memory]\ndate=2026-11-28\ntitle=回忆录样例\nbody=样例正文\n"
+        "photo=photos/002.lwph\n[/memory]\n"
+        "[reminder]\ntitle=整理书桌\nrepeat=todo\n[/reminder]\n"
+        "[reminder]\ntitle=浇水\ndate=2026-11-28\ntime=20:30\nrepeat=daily\n[/reminder]\n";
+    CHECK("V3 home model parses", parse(content));
+    const lw_content_t *c = lw_content_get();
+    CHECK("V3 version and gifting opt-in", c->content_version == 3u && c->gift_enabled);
+    CHECK("gift selection follows configured order", c->gift_photo_count == 2u &&
+          c->gift_photo_indices[0] == 1u && c->gift_photo_indices[1] == 0u);
+    CHECK("welcome retains UTF-8 and line breaks", c->welcome &&
+          strcmp(c->welcome, "欢迎来到这里。\n测试文字") == 0);
+    CHECK("photo descriptions and dates are optional", c->photo_count == 2u &&
+          c->photos[0].description == NULL && c->photos[0].date.year == 0 &&
+          c->photos[1].date.year == 2026 && c->photos[1].date.day == 28 &&
+          c->photos[1].description && strcmp(c->photos[1].description, "窗光。\n验收样例") == 0);
+    CHECK("memoir uses existing picture path model", c->memory_count == 1u &&
+          strcmp(c->memories[0].photo, c->photos[1].path) == 0);
+    CHECK("todo remains explicitly undated", c->reminder_count == 2u &&
+          c->reminders[0].undated && c->reminders[0].date.year == 0 &&
+          c->reminders[0].hour == 0 && !c->reminders[0].daily);
+    CHECK("timed daily default is unchanged", c->reminder_count == 2u &&
+          !c->reminders[1].undated && c->reminders[1].daily && c->reminders[1].hour == 20u );
+    CHECK("room theme and brightness", c->home.configured && c->home.theme == LW_CONTENT_ROOM_WARM &&
+          c->home.brightness == 82u && c->home.slideshow_interval == 30u);
+    CHECK("room night and audio settings", c->home.night_auto && !c->home.night_photo &&
+          c->home.night_start == 23u * 60u + 15u && c->home.gift_music && c->home.touch_sound &&
+          !c->home.letter_music && !c->home.ambient_music);
+
+    expect_failure("V2 cannot opt into gift flow",
+                   "LWCX0001\ncontent_version=2\ngift_enabled=1\n", LW_CONTENT_BAD_VERSION);
+    expect_failure("V2 does not accept untimed todo",
+                   "LWCX0001\ncontent_version=2\n[reminder]\ntitle=task\nrepeat=todo\n[/reminder]\n",
+                   LW_CONTENT_MALFORMED);
+    expect_failure("gift selection index must resolve",
+                   "LWCX0001\ncontent_version=3\ngift_photo=0\n", LW_CONTENT_MALFORMED);
+    expect_failure("reject repeated gift positions",
+                   "LWCX0001\ncontent_version=3\ngift_photo=0\ngift_photo=0\n", LW_CONTENT_MALFORMED);
+    expect_failure("reject todo with scheduled time",
+                   "LWCX0001\ncontent_version=3\n[reminder]\ntitle=task\ntime=20:30\n"
+                   "repeat=todo\n[/reminder]\n", LW_CONTENT_MALFORMED);
+    expect_failure("unsupported room brightness",
+                   "LWCX0001\ncontent_version=3\n[home]\nbrightness=9\n[/home]\n", LW_CONTENT_MALFORMED);
+    expect_failure("unsupported slideshow interval",
+                   "LWCX0001\ncontent_version=3\n[home]\nslideshow=22\n[/home]\n", LW_CONTENT_MALFORMED);
+    expect_failure("invalid photo date",
+                   "LWCX0001\ncontent_version=3\n[album]\ndate=2025-02-29\n[/album]\n", LW_CONTENT_BAD_DATE);
+    CHECK("legacy model remains loaded without a new welcome flow", parse(k_good) &&
+          !lw_content_get()->gift_enabled && !lw_content_get()->home.configured &&
+          lw_content_get()->gift_photo_count == 0u);
+}
+
 static void test_comments_and_blanks(void)
 {
     const char *text = "# prepared on the computer\n"
@@ -390,6 +454,7 @@ int main(int argc, char **argv)
     test_dates();
     test_limits();
     test_v5_content();
+    test_our_home_content();
     test_comments_and_blanks();
     test_clear_and_reload();
     test_missing_file();

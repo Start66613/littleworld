@@ -7,8 +7,14 @@ import {
   Upload,
   RotateCcw,
 } from "lucide-react";
-import type { Project, Snapshot } from "../shared/model.ts";
-import { LIMITS, moveItem, removePhoto } from "../shared/model.ts";
+import type { Home, Project, Snapshot } from "../shared/model.ts";
+import {
+  defaultHome,
+  LIMITS,
+  moveItem,
+  photoIntervals,
+  removePhoto,
+} from "../shared/model.ts";
 import { localToday } from "../shared/date.ts";
 import { Button, Field, Empty, Add, ItemActions } from "./components.tsx";
 import { imageUrl, preparePhoto, sizeLabel } from "./media.ts";
@@ -208,6 +214,309 @@ export function LettersEditor({
   );
 }
 
+export function HomeEditor({ snapshot, change }: Props) {
+  const photos = snapshot.project.album.photos;
+  const home = snapshot.project.home ?? defaultHome();
+  const remaining = photos.filter(({ id }) => !home.giftPhotoIds.includes(id));
+  function set<Key extends keyof Home>(key: Key, value: Home[Key]) {
+    change((p) => {
+      (p.home ??= defaultHome())[key] = value;
+    });
+  }
+
+  return (
+    <>
+      <ModuleTitle
+        title="首次礼物与房间"
+        description="安排第一次开机的欢迎语与精选照片，设置小家的初始状态。"
+      />
+      <section className="edit-card">
+        <header>
+          <h3>第一次打开</h3>
+        </header>
+        <Field label="开启首次礼物流程">
+          <input
+            type="checkbox"
+            checked={home.giftEnabled}
+            onChange={(e) => set("giftEnabled", e.target.checked)}
+          />
+        </Field>
+        <Field label="欢迎语" hint="最多 512 UTF-8 字节，约 170 个中文字符。">
+          <textarea
+            rows={3}
+            maxLength={512}
+            value={home.welcome}
+            onChange={(e) => set("welcome", e.target.value)}
+          />
+        </Field>
+        <Field label="添加精选照片">
+          <select
+            value=""
+            disabled={home.giftPhotoIds.length >= 32 || remaining.length === 0}
+            onChange={(e) => {
+              if (e.target.value)
+                set("giftPhotoIds", [...home.giftPhotoIds, e.target.value]);
+            }}
+          >
+            <option value="">从相册选择</option>
+            {remaining.map((photo, index) => (
+              <option key={photo.id} value={photo.id}>
+                {photo.title || "照片 " + (index + 1)}
+              </option>
+            ))}
+          </select>
+        </Field>
+        {home.giftPhotoIds.length > 0 && (
+          <ol className="gift-order">
+            {home.giftPhotoIds.map((id, index) => {
+              const photo = photos.find((item) => item.id === id)!;
+              return (
+                <li key={id}>
+                  <span>{photo.title || "未命名照片"}</span>
+                  <ItemActions
+                    label="精选照片"
+                    index={index}
+                    count={home.giftPhotoIds.length}
+                    onMove={(from, to) =>
+                      set("giftPhotoIds", moveItem(home.giftPhotoIds, from, to))
+                    }
+                    onDelete={() =>
+                      set(
+                        "giftPhotoIds",
+                        home.giftPhotoIds.filter((item) => item !== id),
+                      )
+                    }
+                  />
+                </li>
+              );
+            })}
+          </ol>
+        )}
+        <p className="muted">照片日期与回忆文字可在「相册」编辑。</p>
+      </section>
+
+      <section className="edit-card">
+        <header>
+          <h3>房间默认设置</h3>
+        </header>
+        <div className="form-grid">
+          <Field label="房间主题">
+            <select
+              value={home.theme}
+              onChange={(e) => set("theme", e.target.value as Home["theme"])}
+            >
+              <option value="auto">随昼夜变化</option>
+              <option value="warm">偏暖</option>
+              <option value="quiet">柔和</option>
+            </select>
+          </Field>
+          <Field label="照片轮播">
+            <select
+              value={home.slideshowInterval}
+              onChange={(e) => {
+                const interval = photoIntervals.find(
+                  (choice) => choice === Number(e.target.value),
+                );
+                if (interval) set("slideshowInterval", interval);
+              }}
+            >
+              {photoIntervals.map((seconds) => (
+                <option key={seconds} value={seconds}>
+                  {seconds} 秒
+                </option>
+              ))}
+            </select>
+          </Field>
+          <Field label="默认亮度">
+            <input
+              type="range"
+              min={10}
+              max={100}
+              step={1}
+              value={home.brightness}
+              onChange={(e) => set("brightness", Number(e.target.value))}
+            />
+            <output>{home.brightness}%</output>
+          </Field>
+          <Field label="夜间开始时间">
+            <input
+              type="time"
+              value={home.nightStart}
+              onChange={(e) => {
+                if (e.target.value) set("nightStart", e.target.value);
+              }}
+            />
+          </Field>
+        </div>
+        <div className="home-toggles">
+          <Field label="自动进入夜间">
+            <input
+              type="checkbox"
+              checked={home.nightAuto}
+              onChange={(e) => set("nightAuto", e.target.checked)}
+            />
+          </Field>
+          <Field label="夜间显示照片">
+            <input
+              type="checkbox"
+              checked={home.nightPhoto}
+              onChange={(e) => set("nightPhoto", e.target.checked)}
+            />
+          </Field>
+        </div>
+      </section>
+
+      <section className="edit-card">
+        <header>
+          <h3>音乐与触摸音</h3>
+        </header>
+        <div className="home-toggles">
+          {(
+            [
+              ["giftMusic", "首次礼物音乐"],
+              ["letterMusic", "读信音乐"],
+              ["ambientMusic", "日常背景音乐"],
+              ["touchSound", "触摸提示音"],
+            ] as const
+          ).map(([key, label]) => (
+            <Field key={key} label={label}>
+              <input
+                type="checkbox"
+                checked={home[key]}
+                onChange={(e) => set(key, e.target.checked)}
+              />
+            </Field>
+          ))}
+        </div>
+      </section>
+    </>
+  );
+}
+
+type Memory = Project["memories"][number];
+
+export function MemoriesEditor({
+  snapshot,
+  selected,
+  select,
+  change,
+  confirmDelete,
+}: Props) {
+  const { memories, album } = snapshot.project;
+  const entry = memories.find(({ id }) => id === selected) ?? memories[0];
+  function set<Key extends keyof Memory>(key: Key, value: Memory[Key]) {
+    change((p) => {
+      const memory = p.memories.find(({ id }) => id === entry?.id);
+      if (memory) memory[key] = value;
+    });
+  }
+  return (
+    <>
+      <ModuleTitle
+        title="回忆录"
+        description="把重要的日期、照片与当时想说的话留在小家的书里。"
+      />
+      <Add
+        disabled={memories.length >= 300}
+        onClick={() => {
+          const key = id();
+          change((p) => {
+            p.memories.push({
+              id: key,
+              date: localToday(),
+              title: "",
+              body: "",
+              photoId: null,
+              tags: [],
+              visible: true,
+            });
+          });
+          select(key);
+        }}
+      >
+        新建回忆
+      </Add>
+      {entry && (
+        <section className="edit-card">
+          <Field label="选择回忆">
+            <select value={entry.id} onChange={(e) => select(e.target.value)}>
+              {memories.map((item, index) => (
+                <option key={item.id} value={item.id}>
+                  {item.title || "回忆 " + (index + 1)}
+                </option>
+              ))}
+            </select>
+          </Field>
+          <div className="form-grid">
+            <Field label="回忆标题">
+              <input
+                value={entry.title}
+                maxLength={80}
+                onChange={(e) => set("title", e.target.value)}
+              />
+            </Field>
+            <Field label="回忆日期">
+              <input
+                type="date"
+                {...dateInputProps}
+                value={entry.date}
+                onChange={(e) => {
+                  if (e.target.value) set("date", e.target.value);
+                }}
+              />
+            </Field>
+          </div>
+          <Field label="关联相册照片">
+            <select
+              value={entry.photoId ?? ""}
+              onChange={(e) => set("photoId", e.target.value || null)}
+            >
+              <option value="">纯文字</option>
+              {album.photos.map((photo, index) => (
+                <option key={photo.id} value={photo.id}>
+                  {photo.title || "照片 " + (index + 1)}
+                </option>
+              ))}
+            </select>
+          </Field>
+          <Field
+            label="回忆正文"
+            hint="设备每篇支持 512 UTF-8 字节，约 170 个中文字符。"
+          >
+            <textarea
+              rows={5}
+              value={entry.body}
+              maxLength={10000}
+              onChange={(e) => set("body", e.target.value)}
+            />
+          </Field>
+          <div className="home-toggles">
+            <Field label="随设备导出">
+              <input
+                type="checkbox"
+                checked={entry.visible}
+                onChange={(e) => set("visible", e.target.checked)}
+              />
+            </Field>
+          </div>
+          <Button
+            kind="danger"
+            onClick={() =>
+              confirmDelete(entry.title || "回忆", () =>
+                change((p) => {
+                  p.memories = p.memories.filter(({ id }) => id !== entry.id);
+                }),
+              )
+            }
+          >
+            删除回忆
+          </Button>
+        </section>
+      )}
+    </>
+  );
+}
+
 type Reminder = NonNullable<Project["reminders"]>[number];
 
 export function RemindersEditor({ snapshot, change, confirmDelete }: Props) {
@@ -226,7 +535,7 @@ export function RemindersEditor({ snapshot, change, confirmDelete }: Props) {
     <>
       <ModuleTitle
         title="默认提醒"
-        description="相框在还没有提醒记录时读取这些提醒。以后可直接在设备上修改。"
+        description="设备还没有任务记录时读取这里的待办与提醒，以后可直接在设备上修改。"
       />
       <Add
         disabled={items.length >= 16}
@@ -253,42 +562,49 @@ export function RemindersEditor({ snapshot, change, confirmDelete }: Props) {
               onChange={(e) => set(entry, "title", e.target.value)}
             />
           </Field>
-          <div className="form-grid">
-            <Field label="提醒日期">
-              <input
-                type="date"
-                {...dateInputProps}
-                value={entry.date}
-                onChange={(e) => {
-                  if (e.target.value) set(entry, "date", e.target.value);
-                }}
-              />
-            </Field>
-            <Field label="提醒时间">
-              <input
-                type="time"
-                value={entry.time}
-                onChange={(e) => {
-                  if (e.target.value) set(entry, "time", e.target.value);
-                }}
-              />
-            </Field>
-          </div>
           <Field label="重复方式">
             <select
               value={entry.repeat}
-              onChange={(e) =>
-                set(
-                  entry,
-                  "repeat",
-                  e.target.value === "daily" ? "daily" : "once",
-                )
-              }
+              onChange={(e) => {
+                const mode = e.target.value as Reminder["repeat"];
+                change((p) => {
+                  const item = p.reminders?.find(({ id }) => id === entry.id);
+                  if (!item) return;
+                  item.repeat = mode;
+                  item.date =
+                    mode === "todo" ? null : (item.date ?? localToday());
+                  item.time = mode === "todo" ? null : (item.time ?? "09:00");
+                });
+              }}
             >
               <option value="once">单次</option>
               <option value="daily">每天</option>
+              <option value="todo">待办（无需时间）</option>
             </select>
           </Field>
+          {entry.repeat !== "todo" && (
+            <div className="form-grid">
+              <Field label="提醒日期">
+                <input
+                  type="date"
+                  {...dateInputProps}
+                  value={entry.date ?? ""}
+                  onChange={(e) => {
+                    if (e.target.value) set(entry, "date", e.target.value);
+                  }}
+                />
+              </Field>
+              <Field label="提醒时间">
+                <input
+                  type="time"
+                  value={entry.time ?? ""}
+                  onChange={(e) => {
+                    if (e.target.value) set(entry, "time", e.target.value);
+                  }}
+                />
+              </Field>
+            </div>
+          )}
           <Button
             kind="danger"
             onClick={() =>
@@ -460,6 +776,36 @@ export function AlbumEditor({
                 change((p) => {
                   p.album.photos.find((x) => x.id === entry.id)!.title =
                     e.target.value;
+                })
+              }
+            />
+          </Field>
+          <Field label="照片日期">
+            <input
+              type="date"
+              {...dateInputProps}
+              value={entry.date ?? ""}
+              onChange={(e) =>
+                change((p) => {
+                  p.album.photos.find(({ id }) => id === entry.id)!.date =
+                    e.target.value || null;
+                })
+              }
+            />
+          </Field>
+          <Field
+            label="照片回忆文字"
+            hint="最多 512 UTF-8 字节，约 170 个中文字符。"
+          >
+            <textarea
+              rows={3}
+              maxLength={512}
+              value={entry.description ?? ""}
+              onChange={(e) =>
+                change((p) => {
+                  p.album.photos.find(
+                    ({ id }) => id === entry.id,
+                  )!.description = e.target.value;
                 })
               }
             />

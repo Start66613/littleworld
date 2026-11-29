@@ -3,6 +3,8 @@ import {
   BookOpen,
   CalendarDays,
   Bell,
+  Gift,
+  History,
   Mail,
   Images,
   FolderArchive,
@@ -34,14 +36,18 @@ import {
   LettersEditor,
   RemindersEditor,
   AlbumEditor,
+  HomeEditor,
+  MemoriesEditor,
   PackageEditor,
 } from "./editors.tsx";
 import type { Change } from "./editors.tsx";
 import { sizeLabel } from "./media.ts";
 const nav = [
+  { id: "home", label: "首次礼物与房间", icon: Gift },
   { id: "anniversary", label: "纪念日", icon: CalendarDays },
   { id: "letters", label: "私人情书", icon: Mail },
   { id: "album", label: "相册", icon: Images },
+  { id: "memories", label: "回忆录", icon: History },
   { id: "reminders", label: "默认提醒", icon: Bell },
   { id: "package", label: "设备导出", icon: FolderArchive },
 ] as const;
@@ -357,7 +363,7 @@ export default function App() {
             </div>
           </div>
           <span className="version">
-            LITTLE WORLD STUDIO <b>v5.0</b>
+            LITTLE WORLD STUDIO <b>v5.1</b>
           </span>
         </div>
       </aside>
@@ -499,7 +505,9 @@ export default function App() {
             {module === "anniversary" && <AnniversaryEditor {...props} />}{" "}
             {module === "letters" && <LettersEditor {...props} />}{" "}
             {module === "reminders" && <RemindersEditor {...props} />}{" "}
-            {module === "album" && <AlbumEditor {...props} />}{" "}
+            {module === "album" && <AlbumEditor {...props} />}
+            {module === "home" && <HomeEditor {...props} />}
+            {module === "memories" && <MemoriesEditor {...props} />}
             {module === "package" && (
               <PackageEditor
                 snapshot={data}

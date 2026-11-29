@@ -8,8 +8,6 @@ from pathlib import Path
 import re
 import zipfile
 
-from PIL import Image, ImageOps
-
 ROOT = Path(__file__).resolve().parents[1]
 SAMPLES = ROOT / "content/v5-sample"
 SENTENCES = (
@@ -26,7 +24,9 @@ assert len(re.findall(r"[\u4e00-\u9fff]", BODY)) >= 3000
 assert len(BODY.encode("utf-8")) <= 12288
 
 
-def make_sample(path: Path, photos: list[Path]) -> None:
+def make_sample(path: Path, photos: list[Path], *, our_home: bool = False) -> None:
+    from PIL import Image, ImageOps
+
     date = "2024-10-25"
     manifest = {
         "schema": "littleworld-content/1",
@@ -88,6 +88,33 @@ def make_sample(path: Path, photos: list[Path]) -> None:
                 "previewHeight": picture.height, "deviceStatus": "pending",
                 "estimatedRGB565Bytes": 2 * picture.width * picture.height,
             })
+        if our_home:
+            album = entries["album.json"]["photos"]
+            descriptions = (
+                "湖水倒映山影，远处的天光落在水边。", "窗光下放着一束野花，几朵小花挨在一起。"
+            )
+            for index, photo in enumerate(album):
+                photo["date"] = "2026-11-28"
+                photo["description"] = descriptions[min(index, len(descriptions) - 1)]
+            gift_ids = [photo["id"] for photo in reversed(album)]
+            entries["home.json"] = {
+                "giftEnabled": True, "welcome": "欢迎来到我们的小家。\n这是送礼流程的测试样例。",
+                "giftPhotoIds": gift_ids, "theme": "auto", "brightness": 70,
+                "slideshowInterval": 15, "nightStart": "22:00", "nightAuto": False,
+                "nightPhoto": False, "giftMusic": True, "letterMusic": True,
+                "ambientMusic": False, "touchSound": True,
+            }
+            entries["reminders.json"].append({
+                "id": "80000000-0000-4000-8000-000000000101",
+                "title": "整理书桌（示例）", "date": None, "time": None, "repeat": "todo",
+            })
+            entries["memories.json"].append({
+                "id": "80000000-0000-4000-8000-000000000102", "date": "2026-11-28",
+                "title": "把天光留在相册里（示例）",
+                "body": "这是一页用于验收的回忆。翻开这一页，可以看见照片和当时写下的话。",
+                "photoId": album[0]["id"] if album else None, "tags": [], "visible": True,
+            })
+            manifest["name"] = "我们的小家 · 公开测试样例"
         for name, item in entries.items():
             archive.writestr(name, json.dumps(item, ensure_ascii=False).encode("utf-8"))
 
@@ -97,5 +124,9 @@ if __name__ == "__main__":
     parser.add_argument("file", type=Path)
     parser.add_argument("--photos", nargs="+", type=Path,
                         default=[SAMPLES / "lake.jpg", SAMPLES / "flowers.jpg"])
+    parser.add_argument("--our-home", action="store_true", help="include V5.1 gift and room defaults")
     args = parser.parse_args()
-    make_sample(args.file, args.photos)
+    try:
+        make_sample(args.file, args.photos, our_home=args.our_home)
+    except ImportError as exc:
+        parser.exit(1, f"Sample generation requires Pillow. Install tools/requirements-v5-content.txt ({exc}).\n")

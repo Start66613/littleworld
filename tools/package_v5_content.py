@@ -32,6 +32,10 @@ MAX_BYTES = 32768
 LETTER_BYTES = 12288
 TITLE_BYTES = 128
 REMINDER_BYTES = 95
+BODY_BYTES = 512
+MAX_MEMORIES = 32
+MAX_GIFT_PHOTOS = 32
+CLOCK = re.compile(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]")
 MAX_MEDIA = 40 * 1024 * 1024
 MAX_FILE = 10 * 1024 * 1024
 
@@ -135,6 +139,33 @@ def add_font(out: Path, texts: str, font: Path) -> dict:
     return {"glyphs_checked": len(required), "supplement_glyphs": len(additions), "font_bytes": size}
 
 
+def room_section(home: dict) -> list[str]:
+    theme = home.get("theme")
+    brightness = home.get("brightness")
+    interval = home.get("slideshowInterval")
+    night = home.get("nightStart")
+    if theme not in ("auto", "warm", "quiet"):
+        raise ConversionError("unsupported room theme")
+    if type(brightness) is not int or not 10 <= brightness <= 100:
+        raise ConversionError("brightness must be 10–100")
+    if type(interval) is not int or interval not in (5, 10, 15, 30, 60, 120, 300):
+        raise ConversionError("unsupported slideshow interval")
+    if not isinstance(night, str) or not CLOCK.fullmatch(night):
+        raise ConversionError("night start must be HH:MM")
+    fields = ["", "[home]", f"theme={theme}", f"brightness={brightness}",
+              f"slideshow={interval}", f"night_start={night}"]
+    for raw, wire in (
+        ("nightAuto", "night_auto"), ("nightPhoto", "night_photo"),
+        ("giftMusic", "gift_music"), ("letterMusic", "letter_music"),
+        ("ambientMusic", "ambient_music"), ("touchSound", "touch_sound"),
+    ):
+        val = home.get(raw)
+        if type(val) is not bool:
+            raise ConversionError(f"{raw} must be a boolean")
+        fields.append(f"{wire}={int(val)}")
+    return fields + ["[/home]"]
+
+
 def convert(pack: Path, out: Path, font: Path) -> dict:
     lines = ["LWCX0001", "schema=1", "content_version=2"]
     texts = []
@@ -146,7 +177,7 @@ def convert(pack: Path, out: Path, font: Path) -> dict:
 
     with open_archive(pack) as archive:
         documents = {info.filename for info in archive.infolist() if info.filename.endswith(".json")}
-        if documents - set(FIXED_JSON) - {"reminders.json"}:
+        if documents - set(FIXED_JSON) - {"reminders.json", "home.json"}:
             raise ConversionError("archive contains unexpected JSON entries")
         media = [info for info in archive.infolist() if info.filename not in documents]
         if any(info.file_size > MAX_FILE for info in media) or sum(
@@ -164,6 +195,21 @@ def convert(pack: Path, out: Path, font: Path) -> dict:
         resources = require_list(read_json(archive, "resources.json"), "resources")
         album = require_object(read_json(archive, "album.json"), "album")
         photos = require_list(album.get("photos"), "album.photos")
+        memories = [
+            item for item in (require_object(item, "memory") for item in
+                              require_list(read_json(archive, "memories.json"), "memories"))
+            if item.get("visible") is True
+        ]
+        if len(memories) > MAX_MEMORIES:
+            raise ConversionError("设备最多可导入 32 篇回忆录。请取消导出部分条目。")
+        home = require_object(read_json(archive, "home.json"), "home") if "home.json" in documents else None
+        advanced = home is not None or bool(memories)
+        advanced |= any(require_object(photo, "photo").get("date") or photo.get("description")
+                        for photo in photos)
+        advanced |= any(require_object(item, "reminder").get("repeat") == "todo" for item in reminders)
+        if advanced:
+            lines[2] = "content_version=3"
+
         if len(anniversary) > 1 or len(letters) > 1 or len(reminders) > 16 or len(photos) > 40:
             raise ConversionError("设备支持一个纪念日、一封信、16 条提醒和 40 张照片。"
                                   "从旧版导入后，请在 Studio 选择要保留的内容。")
@@ -180,6 +226,16 @@ def convert(pack: Path, out: Path, font: Path) -> dict:
             entry = require_object(anniversary[0], "anniversary")
             date = check_date(require_text(entry, "date", "anniversary"), "anniversary date")
             lines.append(f"anniversary={date}")
+
+        if home is not None:
+            gift_enabled = home.get("giftEnabled")
+            if type(gift_enabled) is not bool:
+                raise ConversionError("giftEnabled must be a boolean")
+            lines.append(f"gift_enabled={int(gift_enabled)}")
+            welcome = require_text(home, "welcome", "home")
+            if welcome:
+                lines.append(f"welcome={text(welcome, BODY_BYTES, 'welcome')}")
+            lines.extend(room_section(home))
 
         if letters:
             entry = require_object(letters[0], "letter")
@@ -207,7 +263,8 @@ def convert(pack: Path, out: Path, font: Path) -> dict:
                 raise ConversionError("album cover does not point to a photo")
             photos = photos[order[0]:] + photos[:order[0]]
 
-        identifiers = set()
+        photo_indices = {}
+        photo_paths = {}
         used_media = set()
         dimensions = []
         if photos:
@@ -218,9 +275,9 @@ def convert(pack: Path, out: Path, font: Path) -> dict:
             preview = require_text(item, "preview", "photo")
             path = photo_path(original, "photo.original")
             ident = require_text(item, "id", "photo")
-            if Path(path).stem != ident or ident in identifiers:
+            if Path(path).stem != ident or ident in photo_indices:
                 raise ConversionError("invalid or repeated photo ID")
-            identifiers.add(ident)
+            photo_indices[ident] = index - 1
             if (by_path.get(original, {}).get("role") != "original" or
                     by_path.get(preview, {}).get("role") != "preview" or
                     preview != f"assets/{ident}/preview.png"):
@@ -232,23 +289,68 @@ def convert(pack: Path, out: Path, font: Path) -> dict:
             relative = f"photos/{path}"
             (out / relative).write_bytes(encoded)
             dimensions.append(list(size))
-            lines.extend(("", "[album]", f"title={title}", f"photo={relative}", "[/album]"))
+            photo_paths[ident] = relative
+            lines.extend(("", "[album]", f"title={title}", f"photo={relative}"))
+            date = item.get("date")
+            if date is not None:
+                if not isinstance(date, str):
+                    raise ConversionError("photo date must be a date or null")
+                lines.append(f"date={check_date(date, 'photo date')}")
+            description = item.get("description", "")
+            if not isinstance(description, str):
+                raise ConversionError("photo description must be text")
+            if description:
+                lines.append(f"description={text(description, BODY_BYTES, 'photo description')}")
+            lines.append("[/album]")
         if used_media != set(by_path):
             raise ConversionError("unreferenced Studio photo assets")
+
+        gift_ids = []
+        if home is not None:
+            gift_ids = require_list(home.get("giftPhotoIds"), "home.giftPhotoIds")
+            if (len(gift_ids) > MAX_GIFT_PHOTOS or
+                    any(not isinstance(ident, str) or ident not in photo_indices for ident in gift_ids) or
+                    len(set(gift_ids)) != len(gift_ids)):
+                raise ConversionError("首次精选照片必须来自相册、顺序可调且不能重复，最多 32 张。")
+            if gift_ids:
+                lines.append("")
+                lines.extend(f"gift_photo={photo_indices[ident]}" for ident in gift_ids)
+
+        for memory in memories:
+            date = check_date(require_text(memory, "date", "memory"), "memory date")
+            title = text(require_text(memory, "title", "memory"), TITLE_BYTES, "memory title",
+                         single_line=True)
+            body = text(require_text(memory, "body", "memory"), BODY_BYTES, "memory body")
+            if not title or not body:
+                raise ConversionError("请先填写要导出的回忆标题和正文。")
+            lines.extend(("", "[memory]", f"date={date}", f"title={title}", f"body={body}"))
+            photo_id = memory.get("photoId")
+            if photo_id is not None:
+                if not isinstance(photo_id, str) or photo_id not in photo_paths:
+                    raise ConversionError("回忆录引用的照片不在相册中。")
+                lines.append(f"photo={photo_paths[photo_id]}")
+            lines.append("[/memory]")
 
         for item in reminders:
             item = require_object(item, "reminder")
             title_value = require_text(item, "title", "reminder")
             title = text(title_value, REMINDER_BYTES, "reminder title", single_line=True)
-            date = check_date(require_text(item, "date", "reminder"), "reminder date")
-            when = require_text(item, "time", "reminder")
             repeat = require_text(item, "repeat", "reminder")
-            if not title_value.strip() or not re.fullmatch(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]", when):
-                raise ConversionError("reminder needs a title and a valid HH:MM time")
-            if repeat not in {"once", "daily"}:
-                raise ConversionError("reminder repeat must be once or daily")
-            lines.extend(("", "[reminder]", f"title={title}", f"date={date}",
-                          f"time={when}", f"repeat={repeat}", "[/reminder]"))
+            if not title_value.strip():
+                raise ConversionError("提醒或待办需要标题。")
+            lines.extend(("", "[reminder]", f"title={title}"))
+            if repeat == "todo":
+                if item.get("date") is not None or item.get("time") is not None:
+                    raise ConversionError("普通待办无需日期和时间。")
+            else:
+                if repeat not in {"once", "daily"}:
+                    raise ConversionError("reminder repeat must be once, daily or todo")
+                date = check_date(require_text(item, "date", "reminder"), "reminder date")
+                when = require_text(item, "time", "reminder")
+                if not CLOCK.fullmatch(when):
+                    raise ConversionError("reminder needs a valid HH:MM time")
+                lines.extend((f"date={date}", f"time={when}"))
+            lines.extend((f"repeat={repeat}", "[/reminder]"))
 
     data = ("\n".join(lines) + "\n").encode("utf-8")
     if len(data) > MAX_BYTES:
@@ -256,7 +358,8 @@ def convert(pack: Path, out: Path, font: Path) -> dict:
     (out / "content.lwcx").write_bytes(data)
     coverage = add_font(out, "".join(texts), font)
     return {"content_bytes": len(data), "photos": dimensions, "letters": len(letters),
-            "reminders": len(reminders), **coverage}
+            "reminders": len(reminders), "memories": len(memories),
+            "gift_photos": len(gift_ids), "content_version": 3 if advanced else 2, **coverage}
 
 
 def main() -> int:
@@ -289,7 +392,11 @@ def main() -> int:
                             card.write(file, file.relative_to(out.parent).as_posix())
                 staged.rename(target)
         print(json.dumps(report, ensure_ascii=False))
-    except (ConversionError, OSError, UnicodeError, zipfile.BadZipFile, ImportError) as exc:
+    except ImportError as exc:
+        print(f"设备导出缺少 Python 依赖。请安装 tools/requirements-v5-content.txt（{exc}）。",
+              file=sys.stderr)
+        return 1
+    except (ConversionError, OSError, UnicodeError, zipfile.BadZipFile) as exc:
         print(f"设备导出失败：{exc}", file=sys.stderr)
         return 1
     return 0

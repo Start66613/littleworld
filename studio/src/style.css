@@ -2494,3 +2494,10 @@ nav button.active small {
 .v5-preview-letter { width: 72%; margin: 36px auto; padding: 38px 64px; background: #fffaf0; overflow: auto; font-size: 23px; line-height: 1.7; }
 .v5-preview-letter h2 { margin-top: 0; }
 .v5-preview-letter footer { text-align: right; }
+.gift-order { padding-left: 1.75rem; margin: 0; }
+.gift-order li { padding: 0.35rem 0; }
+.gift-order li > span { display: inline-block; margin-right: 1rem; min-width: 5rem; }
+.gift-order .item-actions { display: inline-flex; vertical-align: middle; }
+.home-toggles { display: flex; flex-wrap: wrap; align-items: center; gap: 1rem 2rem; }
+.home-toggles .field { display: flex; flex-direction: row; align-items: center; margin: 0.4rem 0; }
+.home-toggles .field input { min-width: auto; width: auto; }

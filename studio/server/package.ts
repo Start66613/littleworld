@@ -14,6 +14,7 @@ const sections = [
   "resources.json",
 ];
 const remindersFile = "reminders.json";
+const homeFile = "home.json";
 export const sha256 = (bytes: Uint8Array) =>
   createHash("sha256").update(bytes).digest("hex");
 export function imageMime(bytes: Uint8Array): string {
@@ -83,6 +84,7 @@ export function pack(input: Snapshot): Buffer {
     anniversary,
     letters,
     reminders,
+    home,
     memories,
     album,
     story,
@@ -97,6 +99,7 @@ export function pack(input: Snapshot): Buffer {
     "anniversary.json": anniversary,
     "letters.json": letters,
     ...(reminders ? { [remindersFile]: reminders } : {}),
+    ...(home ? { [homeFile]: home } : {}),
     "memories.json": memories,
     "album.json": album,
     "story.json": story,
@@ -147,7 +150,7 @@ function inspectZip(
     buffer.readUInt16LE(end + 4) ||
     buffer.readUInt16LE(end + 6) ||
     buffer.readUInt16LE(end + 8) !== count ||
-    count > 88 ||
+    count > 89 ||
     count < 7 ||
     offset + length !== end
   )
@@ -171,7 +174,12 @@ function inspectZip(
     if (
       pos + 46 + nl + el + cl > end ||
       files.has(name) ||
-      !(sections.includes(name) || name === remindersFile || safePath(name))
+      !(
+        sections.includes(name) ||
+        name === remindersFile ||
+        name === homeFile ||
+        safePath(name)
+      )
     )
       throw new Error("重复文件名或不安全路径（拒绝路径穿越）");
     if (
@@ -240,6 +248,7 @@ export function unpack(input: Uint8Array): Snapshot {
     anniversary: json("anniversary.json"),
     letters: json("letters.json"),
     ...(inventory.has(remindersFile) ? { reminders: json(remindersFile) } : {}),
+    ...(inventory.has(homeFile) ? { home: json(homeFile) } : {}),
     memories: json("memories.json"),
     album: json("album.json"),
     story: json("story.json"),
@@ -250,6 +259,7 @@ export function unpack(input: Uint8Array): Snapshot {
     inventory.size !==
     sections.length +
       Number(inventory.has(remindersFile)) +
+      Number(inventory.has(homeFile)) +
       project.resources.length
   )
     throw new Error("内容包包含清单外文件");

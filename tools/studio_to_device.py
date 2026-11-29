@@ -79,7 +79,7 @@ FIXED_JSON = (
     "story.json",
     "resources.json",
 )
-MAX_ENTRIES = 88
+MAX_ENTRIES = 89
 MAX_ARCHIVE = 64 * 1024 * 1024
 MAX_JSON = 4 * 1024 * 1024
 

@@ -5,7 +5,13 @@ import { daysBetween, validDate } from "../shared/date.ts";
 import { imageUrl } from "./media.ts";
 
 export type Module =
-  "anniversary" | "letters" | "reminders" | "album" | "package";
+  | "anniversary"
+  | "letters"
+  | "reminders"
+  | "album"
+  | "package"
+  | "home"
+  | "memories";
 
 export function Preview({
   snapshot,

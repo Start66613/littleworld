@@ -35,7 +35,11 @@
  * [letter], a 12 KiB decoded body, and [reminder] sections containing title=,
  * date= (first occurrence), time=HH:MM and repeat=once|daily. V2 additionally
  * accepts escaped space and tab to retain indentation and edge whitespace.
- * The container magic and schema are unchanged.
+ * Version 3 extends albums with optional date= and description= fields,
+ * adds repeat=todo (no date or time), gift_enabled=0|1 and zero-based
+ * gift_photo= entries in presentation order. Its optional [home] section
+ * carries room, night, photo and sound defaults. Legacy memories retain their
+ * existing format. The container magic and schema are unchanged.
  *
  *   [dialogue]
  *   id=10
@@ -65,6 +69,7 @@ extern "C" {
 #define LW_CONTENT_MAX_BYTES 32768u
 #define LW_CONTENT_MAX_MEMORIES 32u
 #define LW_CONTENT_MAX_PHOTOS 64u
+#define LW_CONTENT_MAX_GIFT_PHOTOS 32u
 #define LW_CONTENT_MAX_LETTERS 8u
 #define LW_CONTENT_MAX_DIALOGUES 16u
 #define LW_CONTENT_MAX_LINES 64u
@@ -97,13 +102,15 @@ typedef enum {
 } lw_content_status_t;
 
 /** Bump when the on-card shape changes in a way the firmware must know about. */
-#define LW_CONTENT_VERSION 2u
+#define LW_CONTENT_VERSION 3u
 #define LW_CONTENT_SCHEMA 1u
 
 /** Album index entry. The picture itself is not decoded here. */
 typedef struct {
     const char *title;
     const char *path;
+    lw_date_t date;          /* zero if omitted */
+    const char *description; /* NULL if omitted */
 } lw_content_photo_t;
 
 typedef struct {
@@ -120,7 +127,28 @@ typedef struct {
     unsigned hour;
     unsigned minute;
     bool daily;
+    bool undated;
 } lw_content_reminder_t;
+
+typedef enum {
+    LW_CONTENT_ROOM_AUTO = 0,
+    LW_CONTENT_ROOM_WARM,
+    LW_CONTENT_ROOM_QUIET
+} lw_content_room_theme_t;
+
+typedef struct {
+    bool configured;
+    lw_content_room_theme_t theme;
+    unsigned brightness;         /* 10..100 percent */
+    unsigned slideshow_interval; /* seconds */
+    unsigned night_start;        /* local minutes since midnight */
+    bool night_auto;
+    bool night_photo;
+    bool gift_music;
+    bool letter_music;
+    bool ambient_music;
+    bool touch_sound;
+} lw_content_home_t;
 
 typedef struct {
     const char *speaker;
@@ -141,6 +169,10 @@ typedef struct {
     unsigned memory_count;
     const lw_content_photo_t *photos;
     unsigned photo_count;
+    bool gift_enabled;
+    const unsigned *gift_photo_indices; /* zero-based indexes into photos */
+    unsigned gift_photo_count;
+    lw_content_home_t home;
     const lw_content_letter_t *letters;
     unsigned letter_count;
     const lw_content_reminder_t *reminders;

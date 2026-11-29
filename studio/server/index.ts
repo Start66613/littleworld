@@ -61,7 +61,7 @@ export function createStudioServer(
       const url = new URL(req.url ?? "/", "http://127.0.0.1:4317"),
         route = url.pathname;
       if (route === "/api/session" && req.method === "GET")
-        return json(res, 200, { token, local: true, version: "5.0.0" });
+        return json(res, 200, { token, local: true, version: "5.1.0" });
       if (route.startsWith("/api/")) {
         const header = String(req.headers["x-studio-token"] ?? "");
         if (

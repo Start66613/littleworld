@@ -24,6 +24,7 @@
 typedef struct {
     lw_memory_t memories[LW_CONTENT_MAX_MEMORIES];
     lw_content_photo_t photos[LW_CONTENT_MAX_PHOTOS];
+    unsigned gift_photo_indices[LW_CONTENT_MAX_GIFT_PHOTOS];
     lw_content_letter_t letters[LW_CONTENT_MAX_LETTERS];
     lw_content_reminder_t reminders[LW_CONTENT_MAX_REMINDERS];
     lw_content_dialogue_t dialogues[LW_CONTENT_MAX_DIALOGUES];
@@ -42,6 +43,7 @@ typedef enum {
     SEC_ALBUM,
     SEC_LETTER,
     SEC_REMINDER,
+    SEC_HOME,
     SEC_DIALOGUE
 } section_t;
 
@@ -218,6 +220,19 @@ static bool parse_unsigned(const char *at, size_t len, unsigned *out)
     return true;
 }
 
+static bool parse_clock(const char *at, size_t len, unsigned *hour, unsigned *minute)
+{
+    return len == 5u && at[2] == ':' && parse_unsigned(at, 2u, hour) &&
+           *hour < 24u && parse_unsigned(at + 3, 2u, minute) && *minute < 60u;
+}
+
+static bool parse_flag(const char *at, size_t len, bool *out)
+{
+    if (len != 1u || (at[0] != '0' && at[0] != '1')) return false;
+    *out = at[0] == '1';
+    return true;
+}
+
 /* ---------------------------------------------------------------- parser */
 
 typedef struct {
@@ -230,6 +245,7 @@ typedef struct {
     bool have_path;
     bool have_time;
     bool have_repeat;
+    bool have_gift_enabled;
 } parse_ctx_t;
 
 static bool fail(lw_content_status_t status, unsigned line)
@@ -265,10 +281,16 @@ static bool close_section(parse_ctx_t *ctx, unsigned line)
         if (!ctx->have_title || !ctx->have_body) return fail(LW_CONTENT_MALFORMED, line);
         s_content.letter_count++;
         break;
-    case SEC_REMINDER:
-        if (!ctx->have_title || !ctx->have_date || !ctx->have_time || !ctx->have_repeat)
+    case SEC_REMINDER: {
+        const lw_content_reminder_t *r = &s_arena.reminders[ctx->index];
+        if (!ctx->have_title || !ctx->have_repeat ||
+            (r->undated ? (ctx->have_date || ctx->have_time) :
+                          (!ctx->have_date || !ctx->have_time)))
             return fail(LW_CONTENT_MALFORMED, line);
         s_content.reminder_count++;
+        break;
+    }
+    case SEC_HOME:
         break;
     case SEC_DIALOGUE:
         if (!ctx->have_id || s_arena.dialogues[ctx->index].line_count == 0) {
@@ -305,6 +327,13 @@ static bool open_section(parse_ctx_t *ctx, const char *name, size_t len, unsigne
         if (s_content.reminder_count >= LW_CONTENT_MAX_REMINDERS) return fail(LW_CONTENT_TOO_MANY, line);
         ctx->section = SEC_REMINDER;
         ctx->index = s_content.reminder_count;
+    } else if (span_equals(name, len, "home")) {
+        if (s_content.content_version < 3u) return fail(LW_CONTENT_BAD_VERSION, line);
+        if (s_content.home.configured) return fail(LW_CONTENT_MALFORMED, line);
+        ctx->section = SEC_HOME;
+        s_content.home = (lw_content_home_t){
+            .configured = true, .brightness = 70, .slideshow_interval = 15, .night_start = 22 * 60
+        };
     } else if (span_equals(name, len, "dialogue")) {
         if (s_content.dialogue_count >= LW_CONTENT_MAX_DIALOGUES) return fail(LW_CONTENT_TOO_MANY, line);
         ctx->section = SEC_DIALOGUE;
@@ -314,6 +343,49 @@ static bool open_section(parse_ctx_t *ctx, const char *name, size_t len, unsigne
         return fail(LW_CONTENT_MALFORMED, line);
     }
     return true;
+}
+
+static bool assign_home(const char *key, size_t key_len, const char *value, size_t len)
+{
+    lw_content_home_t *home = &s_content.home;
+    if (span_equals(key, key_len, "theme")) {
+        if (span_equals(value, len, "auto")) home->theme = LW_CONTENT_ROOM_AUTO;
+        else if (span_equals(value, len, "warm")) home->theme = LW_CONTENT_ROOM_WARM;
+        else if (span_equals(value, len, "quiet")) home->theme = LW_CONTENT_ROOM_QUIET;
+        else return false;
+        return true;
+    }
+    if (span_equals(key, key_len, "brightness")) {
+        unsigned brightness;
+        if (!parse_unsigned(value, len, &brightness) || brightness < 10u || brightness > 100u)
+            return false;
+        home->brightness = brightness;
+        return true;
+    }
+    if (span_equals(key, key_len, "slideshow")) {
+        unsigned interval;
+        if (!parse_unsigned(value, len, &interval)) return false;
+        switch (interval) {
+        case 5: case 10: case 15: case 30: case 60: case 120: case 300:
+            home->slideshow_interval = interval;
+            return true;
+        default:
+            return false;
+        }
+    }
+    if (span_equals(key, key_len, "night_start")) {
+        unsigned hour, minute;
+        if (!parse_clock(value, len, &hour, &minute)) return false;
+        home->night_start = hour * 60u + minute;
+        return true;
+    }
+    if (span_equals(key, key_len, "night_auto")) return parse_flag(value, len, &home->night_auto);
+    if (span_equals(key, key_len, "night_photo")) return parse_flag(value, len, &home->night_photo);
+    if (span_equals(key, key_len, "gift_music")) return parse_flag(value, len, &home->gift_music);
+    if (span_equals(key, key_len, "letter_music")) return parse_flag(value, len, &home->letter_music);
+    if (span_equals(key, key_len, "ambient_music")) return parse_flag(value, len, &home->ambient_music);
+    if (span_equals(key, key_len, "touch_sound")) return parse_flag(value, len, &home->touch_sound);
+    return false;
 }
 
 static bool assign_key(parse_ctx_t *ctx, const char *key, size_t key_len,
@@ -336,6 +408,26 @@ static bool assign_key(parse_ctx_t *ctx, const char *key, size_t key_len,
         }
         if (span_equals(key, key_len, "anniversary")) {
             if (!parse_date(value, value_len, &s_content.anniversary)) return fail(LW_CONTENT_BAD_DATE, line);
+            return true;
+        }
+        if (span_equals(key, key_len, "gift_enabled")) {
+            if (s_content.content_version < 3u) return fail(LW_CONTENT_BAD_VERSION, line);
+            if (ctx->have_gift_enabled || !parse_flag(value, value_len, &s_content.gift_enabled))
+                return fail(LW_CONTENT_MALFORMED, line);
+            ctx->have_gift_enabled = true;
+            return true;
+        }
+        if (span_equals(key, key_len, "gift_photo")) {
+            if (s_content.content_version < 3u) return fail(LW_CONTENT_BAD_VERSION, line);
+            unsigned count = s_content.gift_photo_count;
+            if (count >= LW_CONTENT_MAX_GIFT_PHOTOS) return fail(LW_CONTENT_TOO_MANY, line);
+            unsigned photo;
+            if (!parse_unsigned(value, value_len, &photo) || photo >= LW_CONTENT_MAX_PHOTOS)
+                return fail(LW_CONTENT_MALFORMED, line);
+            for (unsigned i = 0; i < count; ++i)
+                if (s_arena.gift_photo_indices[i] == photo) return fail(LW_CONTENT_MALFORMED, line);
+            s_arena.gift_photo_indices[count] = photo;
+            s_content.gift_photo_count++;
             return true;
         }
         if (span_equals(key, key_len, "welcome")) {
@@ -379,6 +471,14 @@ static bool assign_key(parse_ctx_t *ctx, const char *key, size_t key_len,
             if (st != STORE_OK) return store_failed(st, line);
             if (!p->path[0]) return fail(LW_CONTENT_MALFORMED, line);
             ctx->have_path = true;
+        } else if (s_content.content_version >= 3u && span_equals(key, key_len, "date")) {
+            if (ctx->have_date) return fail(LW_CONTENT_MALFORMED, line);
+            if (!parse_date(value, value_len, &p->date)) return fail(LW_CONTENT_BAD_DATE, line);
+            ctx->have_date = true;
+        } else if (s_content.content_version >= 3u && span_equals(key, key_len, "description")) {
+            if (p->description) return fail(LW_CONTENT_MALFORMED, line);
+            store_result_t st = store_value(value, value_len, LW_CONTENT_BODY_MAX, &p->description);
+            if (st != STORE_OK) return store_failed(st, line);
         } else {
             return fail(LW_CONTENT_MALFORMED, line);
         }
@@ -424,15 +524,13 @@ static bool assign_key(parse_ctx_t *ctx, const char *key, size_t key_len,
             if (!parse_date(value, value_len, &r->date)) return fail(LW_CONTENT_BAD_DATE, line);
             ctx->have_date = true;
         } else if (span_equals(key, key_len, "time") && !ctx->have_time) {
-            if (value_len != 5u || value[2] != ':' ||
-                !parse_unsigned(value, 2u, &r->hour) || r->hour >= 24u ||
-                !parse_unsigned(value + 3, 2u, &r->minute) || r->minute >= 60u) {
+            if (!parse_clock(value, value_len, &r->hour, &r->minute))
                 return fail(LW_CONTENT_MALFORMED, line);
-            }
             ctx->have_time = true;
         } else if (span_equals(key, key_len, "repeat") && !ctx->have_repeat) {
             r->daily = span_equals(value, value_len, "daily");
-            if (!r->daily && !span_equals(value, value_len, "once"))
+            r->undated = s_content.content_version >= 3u && span_equals(value, value_len, "todo");
+            if (!r->daily && !r->undated && !span_equals(value, value_len, "once"))
                 return fail(LW_CONTENT_MALFORMED, line);
             ctx->have_repeat = true;
         } else {
@@ -440,6 +538,8 @@ static bool assign_key(parse_ctx_t *ctx, const char *key, size_t key_len,
         }
         return true;
     }
+    case SEC_HOME:
+        return assign_home(key, key_len, value, value_len) || fail(LW_CONTENT_MALFORMED, line);
     case SEC_DIALOGUE: {
         lw_content_dialogue_t *d = &s_arena.dialogues[ctx->index];
         if (span_equals(key, key_len, "id")) {
@@ -531,7 +631,8 @@ bool lw_content_parse(const char *text, size_t length)
                 const char *expect = ctx.section == SEC_MEMORY ? "memory"
                                    : ctx.section == SEC_ALBUM ? "album"
                                    : ctx.section == SEC_LETTER ? "letter"
-                                   : ctx.section == SEC_REMINDER ? "reminder" : "dialogue";
+                                   : ctx.section == SEC_REMINDER ? "reminder"
+                                   : ctx.section == SEC_HOME ? "home" : "dialogue";
                 if (!span_equals(name, name_len, expect)) return fail(LW_CONTENT_MALFORMED, line_no);
                 if (!close_section(&ctx, line_no)) return false;
             } else if (!open_section(&ctx, name, name_len, line_no)) {
@@ -558,6 +659,10 @@ bool lw_content_parse(const char *text, size_t length)
 
     s_content.memories = s_arena.memories;
     s_content.photos = s_arena.photos;
+    for (unsigned i = 0; i < s_content.gift_photo_count; ++i)
+        if (s_arena.gift_photo_indices[i] >= s_content.photo_count)
+            return fail(LW_CONTENT_MALFORMED, 0);
+    s_content.gift_photo_indices = s_arena.gift_photo_indices;
     s_content.letters = s_arena.letters;
     s_content.reminders = s_arena.reminders;
     s_content.dialogues = s_arena.dialogues;

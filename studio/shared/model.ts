@@ -42,15 +42,59 @@ const letterSchema = z
     body: text(20000),
   })
   .strict();
+const clock = z.string().regex(/^(?:[01][0-9]|2[0-3]):[0-5][0-9]$/);
 const reminderSchema = z
   .object({
     id: uid,
     title: text(95),
-    date,
-    time: z.string().regex(/^(?:[01][0-9]|2[0-3]):[0-5][0-9]$/),
-    repeat: z.enum(["once", "daily"]),
+    date: date.nullable(),
+    time: clock.nullable(),
+    repeat: z.enum(["once", "daily", "todo"]),
+  })
+  .strict()
+  .refine(
+    (item) =>
+      item.repeat === "todo"
+        ? item.date === null && item.time === null
+        : item.date !== null && item.time !== null,
+    "定时提醒需要日期和时间，普通待办不设时间",
+  );
+export const photoIntervals = [5, 10, 15, 30, 60, 120, 300] as const;
+const homeSchema = z
+  .object({
+    giftEnabled: z.boolean(),
+    welcome: text(512),
+    giftPhotoIds: z.array(uid).max(32),
+    theme: z.enum(["auto", "warm", "quiet"]),
+    brightness: z.number().int().min(10).max(100),
+    slideshowInterval: z.literal(photoIntervals),
+    nightStart: clock,
+    nightAuto: z.boolean(),
+    nightPhoto: z.boolean(),
+    giftMusic: z.boolean(),
+    letterMusic: z.boolean(),
+    ambientMusic: z.boolean(),
+    touchSound: z.boolean(),
   })
   .strict();
+export type Home = z.infer<typeof homeSchema>;
+export function defaultHome(): Home {
+  return {
+    giftEnabled: false,
+    welcome: "",
+    giftPhotoIds: [],
+    theme: "auto",
+    brightness: 70,
+    slideshowInterval: 15,
+    nightStart: "22:00",
+    nightAuto: false,
+    nightPhoto: false,
+    giftMusic: false,
+    letterMusic: false,
+    ambientMusic: false,
+    touchSound: false,
+  };
+}
 const memorySchema = z
   .object({
     id: uid,
@@ -66,6 +110,8 @@ const photoSchema = z
   .object({
     id: uid,
     title: text(80),
+    date: date.nullable().optional(),
+    description: text(512).optional(),
     original: path,
     preview: path,
     width: z.number().int().min(1).max(20000),
@@ -116,6 +162,7 @@ export const projectSchema = z
     anniversary: z.array(anniversarySchema).max(32),
     letters: z.array(letterSchema).max(100),
     reminders: z.array(reminderSchema).max(16).optional(),
+    home: homeSchema.optional(),
     memories: z.array(memorySchema).max(300),
     album: z
       .object({
@@ -163,6 +210,12 @@ export function parseProject(input: unknown): Project {
     chapters = new Set(p.story.chapters.map((x) => x.id));
   const resources = new Map(p.resources.map((x) => [x.path, x]));
   if (resources.size !== p.resources.length) throw new Error("资源路径重复");
+  if (
+    p.home &&
+    (new Set(p.home.giftPhotoIds).size !== p.home.giftPhotoIds.length ||
+      p.home.giftPhotoIds.some((id) => !ids.has(id)))
+  )
+    throw new Error("首次精选照片必须来自相册且不能重复");
   if (p.album.coverId && !ids.has(p.album.coverId))
     throw new Error("封面照片不存在");
   if (p.memories.some((m) => m.photoId && !ids.has(m.photoId)))
@@ -337,6 +390,16 @@ export function removePhoto(p: Project, id: string): Project {
       coverId:
         p.album.coverId === id ? (photos[0]?.id ?? null) : p.album.coverId,
     },
+    ...(p.home
+      ? {
+          home: {
+            ...p.home,
+            giftPhotoIds: p.home.giftPhotoIds.filter(
+              (selected) => selected !== id,
+            ),
+          },
+        }
+      : {}),
     memories: p.memories.map((m) =>
       m.photoId === id ? { ...m, photoId: null } : m,
     ),
