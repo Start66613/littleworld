@@ -1,0 +1,41 @@
+/* Our Little Home room entry. SPDX-License-Identifier: MIT */
+#pragma once
+
+#include "lw_ui_clock.h"
+#include "lvgl.h"
+
+typedef enum {
+    LW_V51_ROOM_ALBUM, LW_V51_ROOM_MEMOIR, LW_V51_ROOM_LETTER, LW_V51_ROOM_REMINDERS,
+    LW_V51_ROOM_CLOCK, LW_V51_ROOM_NIGHT, LW_V51_ROOM_CONTROL, LW_V51_ROOM_SETTINGS,
+    LW_V51_ROOM_TOUCH
+} lw_v51_room_action_t;
+
+typedef enum {
+    LW_V51_GLASS_FROSTED, LW_V51_GLASS_REFRACTED, LW_V51_GLASS_SOFT
+} lw_v51_glass_style_t;
+
+void lw_v51_room_set_embedded(const uint8_t *room, size_t room_bytes,
+                             const uint8_t *pair, size_t pair_bytes);
+void lw_v51_room_set_fallback_root(const char *root);
+bool lw_v51_room_mount(lv_obj_t *parent, const char *resource_root,
+                       void (*action)(lw_v51_room_action_t));
+void lw_v51_room_tick(const lw_ui_clock_t *clock, bool night);
+void lw_v51_room_pause(bool pause);
+void lw_v51_room_unmount(void);
+void lw_v51_room_shutdown(void);
+
+/* Unbind the borrowed photo before dropping the shared photo-service buffer. */
+void lw_v51_room_photo(const lv_image_dsc_t *photo);
+void lw_v51_room_clock_style(lw_v51_glass_style_t style);
+void lw_v51_room_set_dock(bool visible);
+bool lw_v51_room_dock_visible(void);
+bool lw_v51_room_has_pair(void);
+bool lw_v51_room_has_full_scene(void);
+bool lw_v51_room_is_waving(void);
+unsigned lw_v51_room_pair_frame(void);
+
+/* Geometry of one room entry, for callers that need a real widget to point at
+ * (the native test taps a control's centre). The returned object is invisible
+ * and not clickable: touches still land on the room itself. Asking for
+ * LW_V51_ROOM_SETTINGS reveals the dock, because that is where it lives. */
+lv_obj_t *lw_v51_room_control(lw_v51_room_action_t action);

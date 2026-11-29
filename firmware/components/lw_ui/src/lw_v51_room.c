@@ -1,0 +1,782 @@
+/* Little World 5.1 living-room desktop. SPDX-License-Identifier: MIT */
+#include "lw_v51_room.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "lw_content.h"
+#include "lw_pack.h"
+#include "lw_v5.h"
+#include "lw_v5_reminders_ui.h"
+#include "lw_v51_controls.h"
+#include "lw_v51_gift.h"
+#include "lw_v51_glass.h"
+#include "lw_path.h"
+#include "src/misc/cache/instance/lv_image_cache.h"
+
+#ifdef ESP_PLATFORM
+#include "esp_heap_caps.h"
+#endif
+
+LV_FONT_DECLARE(lw_font_18);
+LV_FONT_DECLARE(lw_font_22);
+LV_FONT_DECLARE(lw_font_88);
+
+#ifndef ESP_PLATFORM
+#ifndef LW_V51_PUBLIC_ROOM_ROOT
+#define LW_V51_PUBLIC_ROOM_ROOT "dist/littleworld-v4-sd/littleworld"
+#endif
+#endif
+
+enum {
+    ROOM_W = 1024, ROOM_H = 600, ROOM_BYTES = ROOM_W * ROOM_H * 2,
+    PAIR_W = 320, PAIR_H = 320, PAIR_BYTES = PAIR_W * PAIR_H * 3,
+    PAIR_ANCHOR_X = 516, PAIR_ANCHOR_Y = 368, PAIR_SOURCE_X = 160, PAIR_SOURCE_Y = 274,
+    FRAME_X = 423, FRAME_Y = 63, FRAME_W = 87, FRAME_H = 75,
+    TODO_X = 749, TODO_Y = 442, TODO_W = 257, TODO_ROW_H = 31, TODO_LIMIT = 3,
+    DOCK_X = 268, DOCK_Y = 506, DOCK_W = 474, DOCK_H = 57, DOCK_ITEM_W = 92
+};
+
+typedef enum { ROOM_DAY, ROOM_DUSK, ROOM_DARK, ROOM_VARIANTS } room_variant_t;
+typedef enum { PAIR_IDLE, PAIR_WAVE, PAIR_REST } pose_t;
+
+typedef struct {
+    lv_image_dsc_t image;
+    uint8_t *allocated;
+    bool attempted;
+} room_asset_t;
+
+static const char *const room_files[] = {"daily-room-day.lwr", "daily-room.lwr", "daily-room-night.lwr"};
+static const char *const weekdays[] = {"周日", "周一", "周二", "周三", "周四", "周五", "周六"};
+
+static const uint8_t *embedded_room;
+static size_t embedded_room_size;
+static const uint8_t *embedded_pair;
+static size_t embedded_pair_size;
+#ifndef ESP_PLATFORM
+static const char *fallback_root = LW_V51_PUBLIC_ROOM_ROOT;
+#else
+static const char *fallback_root;
+#endif
+
+static struct {
+    char root[LW_PACK_PATH_BYTES];
+    bool configured, pack_ready;
+    room_asset_t scenes[ROOM_VARIANTS];
+    lv_image_dsc_t default_room, default_pair;
+    lw_file_cache_t *pair_cache;
+    const lw_clip_t *clips[3];
+} assets;
+
+static struct {
+    lv_obj_t *container, *background, *photo, *date, *next, *fallback_time;
+    lv_obj_t *pair_image, *todo, *todo_heading, *add, *empty, *dock, *dock_handle, *control_handle;
+    lv_obj_t *rows[TODO_LIMIT], *tick[TODO_LIMIT], *titles[TODO_LIMIT], *at[TODO_LIMIT];
+    lv_image_dsc_t thumbnail;
+    uint16_t *thumbnail_pixels;
+    lv_timer_t *motion;
+    lw_sprite_t *pair;
+    lv_obj_t *proxy[LW_V51_ROOM_TOUCH + 1];
+    void (*action)(lw_v51_room_action_t);
+    lw_v5_reminder_room_row_t todos[TODO_LIMIT];
+    unsigned todo_count;
+    char painted[6];
+    lv_point_t pressed_at;
+    uint32_t wave_started, idle_epoch, dock_opened;
+    room_variant_t variant;
+    lw_v51_glass_style_t glass_style;
+    pose_t pose;
+    bool phase_set, tracking, glass, dock_open, using_full_scene, motion_suspended, pause;
+} room;
+
+static void *pixel_alloc(size_t bytes)
+{
+#ifdef ESP_PLATFORM
+    return heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+#else
+    return malloc(bytes);
+#endif
+}
+
+static lv_image_dsc_t descriptor(const uint8_t *data, unsigned w, unsigned h, bool alpha)
+{
+    return (lv_image_dsc_t){
+        .header = {.magic = LV_IMAGE_HEADER_MAGIC,
+                   .cf = alpha ? LV_COLOR_FORMAT_RGB565A8 : LV_COLOR_FORMAT_RGB565,
+                   .w = w, .h = h, .stride = w * 2},
+        .data_size = w * h * (alpha ? 3 : 2), .data = data,
+    };
+}
+
+static bool valid_room(const uint8_t header[16])
+{
+    return memcmp(header, "LWSR0001", 8) == 0 &&
+           header[8] + header[9] * 256u == ROOM_W &&
+           header[10] + header[11] * 256u == ROOM_H;
+}
+
+static bool read_room(const char *root, const char *name, room_asset_t *asset)
+{
+    char path[LW_PACK_PATH_BYTES + 32];
+    if (root == NULL || !lw_path_join(path, sizeof(path), root, name)) return false;
+    FILE *file = fopen(path, "rb");
+    if (file == NULL) return false;
+    uint8_t header[16];
+    bool valid = fread(header, 1, sizeof(header), file) == sizeof(header) &&
+                 valid_room(header) && fseek(file, 0, SEEK_END) == 0 &&
+                 ftell(file) == (long)(sizeof(header) + ROOM_BYTES) &&
+                 fseek(file, sizeof(header), SEEK_SET) == 0;
+    uint8_t *pixels = valid ? pixel_alloc(ROOM_BYTES) : NULL;
+    valid = pixels != NULL && fread(pixels, 1, ROOM_BYTES, file) == ROOM_BYTES && !ferror(file);
+    fclose(file);
+    if (!valid) {
+        free(pixels);
+        return false;
+    }
+    asset->allocated = pixels;
+    asset->image = descriptor(pixels, ROOM_W, ROOM_H, false);
+    return true;
+}
+
+static const lv_image_dsc_t *find_room(room_variant_t variant)
+{
+    room_asset_t *asset = &assets.scenes[variant];
+    if (!asset->attempted) {
+        asset->attempted = true;
+        if (!read_room(assets.root, room_files[variant], asset)) {
+            (void)read_room(fallback_root, room_files[variant], asset);
+        }
+    }
+    return asset->image.data != NULL ? &asset->image : NULL;
+}
+
+static const lw_clip_t *pair_clip(const char *name, const lw_pack_t *pack)
+{
+    for (unsigned i = 0; i < pack->named_count; ++i) {
+        if (strcmp(name, pack->named[i].name) == 0) return &pack->named[i].clip;
+    }
+    return NULL;
+}
+
+static bool open_pair_pack(const char *root, const char *name)
+{
+    if (root == NULL || root[0] == '\0') return false;
+    lw_pack_t pack;
+    lw_file_cache_t *cache = lw_file_cache_open(root, PAIR_BYTES * 6u);
+    if (lw_pack_registry_add(root, name, "v51", cache, &pack) == LW_PACK_OK) {
+        const lw_clip_t *idle = pair_clip("couple.seated", &pack);
+        if (idle != NULL && lw_pack_registry_register(PAIR_BYTES * 3u)) {
+            assets.pair_cache = cache;
+            assets.clips[PAIR_IDLE] = idle;
+            assets.clips[PAIR_WAVE] = pair_clip("couple.wave", &pack);
+            assets.clips[PAIR_REST] = pair_clip("couple.rest", &pack);
+            return true;
+        }
+        (void)lw_pack_registry_reset();
+    }
+    if (cache != NULL) lw_file_cache_close(cache);
+    return false;
+}
+
+static void configure_assets(const char *root)
+{
+    if (assets.configured) return;
+    assets.configured = true;
+    if (root != NULL && strlen(root) < sizeof(assets.root)) {
+        memcpy(assets.root, root, strlen(root) + 1);
+    }
+    if (embedded_room != NULL && embedded_room_size == sizeof(uint8_t[16]) + ROOM_BYTES &&
+        valid_room(embedded_room)) {
+        assets.default_room = descriptor(embedded_room + 16, ROOM_W, ROOM_H, false);
+    }
+    if (embedded_pair != NULL && embedded_pair_size == PAIR_BYTES) {
+        assets.default_pair = descriptor(embedded_pair, PAIR_W, PAIR_H, true);
+    }
+    if (lw_pack_registry_reset()) {
+        assets.pack_ready = open_pair_pack(assets.root, "daily.lwp") ||
+                            open_pair_pack(assets.root, "polish.lwp") ||
+                            open_pair_pack(fallback_root, "daily.lwp");
+    }
+}
+
+static lv_obj_t *panel(lv_obj_t *parent, int x, int y, int w, int h,
+                       uint32_t color, lv_opa_t opacity, int radius)
+{
+    lv_obj_t *object = lv_obj_create(parent);
+    lv_obj_remove_style_all(object);
+    lv_obj_remove_flag(object, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_pos(object, x, y);
+    lv_obj_set_size(object, w, h);
+    lv_obj_set_style_bg_color(object, lv_color_hex(color), 0);
+    lv_obj_set_style_bg_opa(object, opacity, 0);
+    lv_obj_set_style_radius(object, radius, 0);
+    return object;
+}
+
+static lv_obj_t *text(lv_obj_t *parent, const char *value, const lv_font_t *font,
+                      int x, int y, unsigned width, uint32_t color)
+{
+    lv_obj_t *object = lv_label_create(parent);
+    lv_obj_remove_flag(object, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_pos(object, x, y);
+    lv_obj_set_width(object, width);
+    lv_obj_set_style_text_font(object, font, 0);
+    lv_obj_set_style_text_color(object, lv_color_hex(color), 0);
+    lv_obj_set_height(object, lv_font_get_line_height(font));
+    lv_label_set_long_mode(object, LV_LABEL_LONG_MODE_DOTS);
+    lv_label_set_text(object, value);
+    return object;
+}
+
+static void label_text(lv_obj_t *object, const char *value)
+{
+    if (strcmp(lv_label_get_text(object), value) != 0) lv_label_set_text(object, value);
+}
+
+static lv_obj_t *image(lv_obj_t *parent, int x, int y, const lv_image_dsc_t *descriptor)
+{
+    lv_obj_t *object = lv_image_create(parent);
+    lv_obj_remove_flag(object, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_pos(object, x, y);
+    lv_image_set_antialias(object, false);
+    if (descriptor != NULL) lv_image_set_src(object, descriptor);
+    return object;
+}
+
+static void visible(lv_obj_t *object, bool show)
+{
+    if (show) lv_obj_remove_flag(object, LV_OBJ_FLAG_HIDDEN);
+    else lv_obj_add_flag(object, LV_OBJ_FLAG_HIDDEN);
+}
+
+static void set_text_color(lv_obj_t *object, uint32_t color)
+{
+    lv_obj_set_style_text_color(object, lv_color_hex(color), 0);
+}
+
+static void draw_envelope(void)
+{
+    lv_obj_t *paper = panel(room.container, 173, 293, 38, 12, 0xf5cf9d, LV_OPA_COVER, 1);
+    lv_obj_set_style_border_width(paper, 1, 0);
+    lv_obj_set_style_border_color(paper, lv_color_hex(0x9d6547), 0);
+    static const lv_point_precise_t segments[] = {{0, 0}, {17, 6}, {34, 0}};
+    lv_obj_t *fold = lv_line_create(paper);
+    lv_obj_remove_flag(fold, LV_OBJ_FLAG_CLICKABLE);
+    lv_line_set_points(fold, segments, 3);
+    lv_obj_set_pos(fold, 1, 1);
+    lv_obj_set_style_line_width(fold, 1, 0);
+    lv_obj_set_style_line_color(fold, lv_color_hex(0xab7657), 0);
+    panel(paper, 16, 5, 5, 4, 0xb86868, LV_OPA_COVER, 2);
+}
+
+static void build_todo(void)
+{
+    room.todo = panel(room.container, TODO_X, TODO_Y, TODO_W, 44, 0x33232a, LV_OPA_60, 12);
+    lv_obj_set_style_border_width(room.todo, 1, 0);
+    lv_obj_set_style_border_color(room.todo, lv_color_hex(0xffe0c5), 0);
+    lv_obj_set_style_border_opa(room.todo, LV_OPA_40, 0);
+    room.todo_heading = text(room.todo, "待办", &lw_font_18, 11, 6, 85, 0xffe5ce);
+    room.add = text(room.todo, "+", &lw_font_22, TODO_W - 38, 3, 28, 0xffe5ce);
+    lv_obj_set_style_text_align(room.add, LV_TEXT_ALIGN_CENTER, 0);
+    room.empty = text(room.todo, "暂无待办", &lw_font_18, 86, 6, 118, 0xffe5ce);
+    for (unsigned i = 0; i < TODO_LIMIT; ++i) {
+        room.rows[i] = panel(room.todo, 8, 34 + (int)i * TODO_ROW_H,
+                             TODO_W - 16, TODO_ROW_H - 3, 0x84665c, LV_OPA_30, 5);
+        room.tick[i] = panel(room.rows[i], 5, 6, 15, 15, 0xfce2c3, LV_OPA_TRANSP, 4);
+        lv_obj_set_style_border_width(room.tick[i], 1, 0);
+        lv_obj_set_style_border_color(room.tick[i], lv_color_hex(0xfce2c3), 0);
+        room.titles[i] = text(room.rows[i], "", lw_v5_body_font(), 29, 0, 150, 0xfff1db);
+        room.at[i] = text(room.rows[i], "", &lw_font_18, 153, 3, 81, 0xf1d0b1);
+        lv_obj_set_style_text_align(room.at[i], LV_TEXT_ALIGN_RIGHT, 0);
+        visible(room.rows[i], false);
+    }
+}
+
+static void update_todo(void)
+{
+    lw_v5_reminder_room_row_t next[TODO_LIMIT] = {0};
+    unsigned count = lw_v5_reminders_room(next, TODO_LIMIT);
+    if (count == room.todo_count && memcmp(room.todos, next, sizeof(next)) == 0) return;
+    memcpy(room.todos, next, sizeof(next));
+    room.todo_count = count;
+    lv_obj_set_height(room.todo, count == 0 ? 35 : 39 + count * TODO_ROW_H);
+    lv_obj_set_y(room.todo, count == 0 ? 542 : TODO_Y + (TODO_LIMIT - count) * TODO_ROW_H);
+    visible(room.empty, count == 0);
+    for (unsigned i = 0; i < TODO_LIMIT; ++i) {
+        visible(room.rows[i], i < count);
+        if (i < count) {
+            label_text(room.titles[i], next[i].title);
+            label_text(room.at[i], next[i].time);
+            lv_obj_set_width(room.titles[i], next[i].time[0] == '\0' ? 202 : 121);
+        }
+    }
+}
+
+static const struct {
+    const char *label;
+    lw_v51_room_action_t action;
+} dock_items[] = {
+    {"相册", LW_V51_ROOM_ALBUM}, {"回忆录", LW_V51_ROOM_MEMOIR}, {"情书", LW_V51_ROOM_LETTER},
+    {"待办", LW_V51_ROOM_REMINDERS}, {"设置", LW_V51_ROOM_SETTINGS},
+};
+
+static void build_dock(void)
+{
+    room.dock_handle = panel(room.container, 483, 585, 58, 3, 0x50352b, LV_OPA_80, 2);
+    room.control_handle = panel(room.container, 956, 10, 44, 3, 0x583b32, LV_OPA_70, 2);
+    room.dock = panel(room.container, DOCK_X, DOCK_Y, DOCK_W, DOCK_H, 0x2f2230, LV_OPA_80, 18);
+    lv_obj_set_style_border_width(room.dock, 1, 0);
+    lv_obj_set_style_border_color(room.dock, lv_color_hex(0xffe6d9), 0);
+    lv_obj_set_style_border_opa(room.dock, LV_OPA_50, 0);
+    for (unsigned i = 0; i < sizeof(dock_items) / sizeof(dock_items[0]); ++i) {
+        const int x = 7 + (int)i * DOCK_ITEM_W;
+        lv_obj_t *entry = text(room.dock, dock_items[i].label, &lw_font_18,
+                               x, 15, DOCK_ITEM_W, 0xfff1de);
+        lv_obj_set_style_text_align(entry, LV_TEXT_ALIGN_CENTER, 0);
+        if (i > 0) panel(room.dock, x, 16, 1, 23, 0xffd3b3, LV_OPA_30, 0);
+    }
+    visible(room.dock, false);
+}
+
+static void dispatch(lw_v51_room_action_t action)
+{
+    if (room.action != NULL) room.action(action);
+}
+
+static bool inside(lv_point_t point, int x, int y, int w, int h)
+{
+    return point.x >= x && point.x < x + w && point.y >= y && point.y < y + h;
+}
+
+static void let_pair_wave(void)
+{
+    if (room.pair != NULL && room.variant != ROOM_DARK && assets.clips[PAIR_WAVE] != NULL &&
+        lw_sprite_play(room.pair, assets.clips[PAIR_WAVE])) {
+        room.pose = PAIR_WAVE;
+        room.wave_started = lv_tick_get();
+    }
+    dispatch(LW_V51_ROOM_TOUCH);
+}
+
+static void tap_at(lv_point_t at)
+{
+    if (room.dock_open) {
+        lw_v51_room_set_dock(false);
+        if (inside(at, DOCK_X + 7, DOCK_Y, 5 * DOCK_ITEM_W, DOCK_H)) {
+            dispatch(dock_items[(at.x - DOCK_X - 7) / DOCK_ITEM_W].action);
+        }
+        return;
+    }
+    if (inside(at, 932, 0, 90, 44)) {
+        dispatch(LW_V51_ROOM_CONTROL);
+        return;
+    }
+    if (inside(at, 462, 565, 100, 35)) {
+        lw_v51_room_set_dock(true);
+        return;
+    }
+    if (room.todo != NULL) {
+        const int top = lv_obj_get_y(room.todo);
+        const int height = lv_obj_get_height(room.todo);
+        if (inside(at, TODO_X, top, TODO_W, height)) {
+            if (at.y - top < 34 && at.x >= TODO_X + TODO_W - 47) {
+                lw_v5_reminders_open_new();
+            } else if (at.y - top >= 34 && at.x < TODO_X + 35 && room.todo_count) {
+                unsigned row = (unsigned)(at.y - top - 34) / TODO_ROW_H;
+                if (row < room.todo_count && lw_v5_reminders_room_complete(room.todos[row].id)) update_todo();
+            } else {
+                dispatch(LW_V51_ROOM_REMINDERS);
+            }
+            return;
+        }
+    }
+    if (inside(at, 401, 126, 130, 30) || inside(at, 969, 61, 51, 78)) {
+        dispatch(LW_V51_ROOM_ALBUM);
+    } else if (inside(at, 745, 108, 94, 254)) {
+        dispatch(LW_V51_ROOM_NIGHT);
+    } else if (inside(at, 160, 258, 103, 104)) {
+        dispatch(LW_V51_ROOM_LETTER);
+    } else if (inside(at, 849, 140, 165, 228)) {
+        dispatch(LW_V51_ROOM_MEMOIR);
+    } else if (inside(at, 400, 156, 230, 234)) {
+        let_pair_wave();
+    } else if (inside(at, LW_V51_CLOCK_X, 0, LW_V51_CLOCK_W, 158)) {
+        dispatch(LW_V51_ROOM_CLOCK);
+    }
+}
+
+static void input(lv_event_t *event)
+{
+    lv_point_t point;
+    lv_indev_t *device = lv_indev_active();
+    if (device == NULL) return;
+    lv_indev_get_point(device, &point);
+    switch (lv_event_get_code(event)) {
+    case LV_EVENT_PRESSED:
+        room.pressed_at = point;
+        room.tracking = true;
+        break;
+    case LV_EVENT_PRESS_LOST:
+        room.tracking = false;
+        break;
+    case LV_EVENT_RELEASED: {
+        if (!room.tracking) break;
+        room.tracking = false;
+        const int dx = point.x - room.pressed_at.x;
+        const int dy = point.y - room.pressed_at.y;
+        if (room.pressed_at.y >= 552 && dy < -48 && -dy > abs(dx)) {
+            lw_v51_room_set_dock(true);
+        } else if ((room.pressed_at.x > 872 && room.pressed_at.y < 38 && dy > 48 && dy > abs(dx)) ||
+                   (room.pressed_at.x >= 994 && dx < -48 && -dx > abs(dy))) {
+            lw_v51_room_set_dock(false);
+            dispatch(LW_V51_ROOM_CONTROL);
+        } else if (abs(dx) < 18 && abs(dy) < 18) {
+            tap_at(room.pressed_at);
+        }
+        break;
+    }
+    default: break;
+    }
+}
+
+static room_variant_t variant_for(const lw_ui_clock_t *clock, bool night)
+{
+    if (night) return ROOM_DARK;
+    if (clock == NULL || !clock->trusted) return ROOM_DAY;
+    if (clock->phase >= LW_DAY_PHASE_NIGHT) return ROOM_DARK;
+    if (clock->phase == LW_DAY_PHASE_DUSK) return ROOM_DUSK;
+    return ROOM_DAY;
+}
+
+static void paint_pose(pose_t target)
+{
+    if (room.pair == NULL || room.pose == target) return;
+    const lw_clip_t *clip = assets.clips[target];
+    if (clip == NULL && target == PAIR_REST) clip = assets.clips[PAIR_IDLE];
+    if (clip != NULL && lw_sprite_play(room.pair, clip)) {
+        room.pose = target;
+        room.idle_epoch = lv_tick_get();
+    }
+}
+
+static void paint_scene(room_variant_t variant)
+{
+    if (room.phase_set && room.variant == variant) return;
+    room.phase_set = true;
+    room.variant = variant;
+    room.painted[0] = '\0';
+    const lv_image_dsc_t *scene = find_room(variant);
+    const bool exact = scene != NULL;
+    if (scene == NULL && variant != ROOM_DAY) scene = find_room(ROOM_DAY);
+    if (scene == NULL && assets.default_room.data != NULL) scene = &assets.default_room;
+    room.using_full_scene = scene != NULL;
+    if (scene != NULL) lv_image_set_src(room.background, scene);
+    visible(room.background, scene != NULL);
+    const bool dark = variant == ROOM_DARK;
+    const lw_content_room_theme_t theme = lw_content_get()->home.theme;
+    uint32_t tint = dark ? 0x231932 : 0xc77359;
+    lv_opa_t amount = 0;
+    if (variant != ROOM_DAY && !exact) amount = dark ? LV_OPA_60 : LV_OPA_30;
+    if (theme == LW_CONTENT_ROOM_WARM && !dark && amount == 0) amount = LV_OPA_10;
+    if (theme == LW_CONTENT_ROOM_QUIET && amount == 0) {
+        tint = dark ? 0x2d1f38 : 0x8f8396;
+        amount = LV_OPA_10;
+    }
+    lv_obj_set_style_image_recolor(room.background, lv_color_hex(tint), 0);
+    lv_obj_set_style_image_recolor_opa(room.background, amount, 0);
+    lv_obj_t *pair = room.pair != NULL ? lw_sprite_object(room.pair) : room.pair_image;
+    if (pair != NULL) {
+        lv_obj_set_style_image_recolor(pair, lv_color_hex(dark ? 0x634370 : 0xf8ac77), 0);
+        lv_obj_set_style_image_recolor_opa(pair, dark ? LV_OPA_30 : variant == ROOM_DUSK ? LV_OPA_10 : LV_OPA_TRANSP, 0);
+    }
+    lv_obj_set_style_image_recolor(room.photo, lv_color_hex(0x624557), 0);
+    lv_obj_set_style_image_recolor_opa(room.photo, dark ? LV_OPA_50 : LV_OPA_TRANSP, 0);
+    const uint32_t text_color = dark ? 0xffe8cf : 0x553a35;
+    set_text_color(room.date, text_color);
+    set_text_color(room.next, dark ? 0xffe8cf : 0x553a35);
+    lv_obj_set_style_bg_color(room.next, lv_color_hex(dark ? 0x3c2935 : 0xf1ddc7), 0);
+    lv_obj_set_style_bg_opa(room.next, dark ? LV_OPA_70 : LV_OPA_60, 0);
+    lv_obj_set_style_bg_color(room.dock_handle, lv_color_hex(dark ? 0xe7c1a6 : 0x50352b), 0);
+    lv_obj_set_style_bg_color(room.control_handle, lv_color_hex(dark ? 0xe7c1a6 : 0x583b32), 0);
+    paint_pose(dark ? PAIR_REST : PAIR_IDLE);
+}
+
+static void motion_tick(lv_timer_t *timer)
+{
+    (void)timer;
+    if (room.dock_open && lv_tick_elaps(room.dock_opened) >= 6500) lw_v51_room_set_dock(false);
+    if (room.pair == NULL || room.variant == ROOM_DARK) return;
+    const bool covered = room.pause || lw_v51_controls_active() || lw_v51_gift_active() ||
+                         lw_v51_memoir_active() || lv_obj_get_child_count(lv_layer_top()) != 0;
+    if (covered) {
+        room.motion_suspended = true;
+        return;
+    }
+    if (room.motion_suspended) {
+        room.motion_suspended = false;
+        paint_pose(PAIR_IDLE);
+        room.idle_epoch = lv_tick_get();
+    }
+    if (room.pose == PAIR_WAVE) {
+        (void)lw_sprite_seek(room.pair, lv_tick_elaps(room.wave_started));
+        if (lw_sprite_finished(room.pair)) paint_pose(PAIR_IDLE);
+    } else {
+        /* A short cycle followed by stillness. Each frame invalidates only
+         * the sprite area and the worker can fill the next SD frame. */
+        const uint32_t elapsed = lv_tick_elaps(room.idle_epoch);
+        if (elapsed < 1400) (void)lw_sprite_seek(room.pair, elapsed / 2);
+        else if (elapsed >= 7600) room.idle_epoch = lv_tick_get();
+    }
+}
+
+void lw_v51_room_set_embedded(const uint8_t *background, size_t background_bytes,
+                             const uint8_t *pair, size_t pair_bytes)
+{
+    embedded_room = background;
+    embedded_room_size = background_bytes;
+    embedded_pair = pair;
+    embedded_pair_size = pair_bytes;
+}
+
+void lw_v51_room_set_fallback_root(const char *root)
+{
+    fallback_root = root;
+}
+
+bool lw_v51_room_mount(lv_obj_t *parent, const char *root, void (*action)(lw_v51_room_action_t))
+{
+    if (parent == NULL || room.container != NULL) return false;
+    configure_assets(root);
+    room.action = action;
+    room.glass_style = LW_V51_GLASS_REFRACTED;
+    room.container = panel(parent, 0, 0, ROOM_W, ROOM_H, 0x805742, LV_OPA_COVER, 0);
+    lv_obj_add_flag(room.container, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_PRESS_LOCK);
+    lv_obj_add_event_cb(room.container, input, LV_EVENT_PRESSED, NULL);
+    lv_obj_add_event_cb(room.container, input, LV_EVENT_PRESS_LOST, NULL);
+    lv_obj_add_event_cb(room.container, input, LV_EVENT_RELEASED, NULL);
+    room.background = image(room.container, 0, 0, NULL);
+    room.photo = image(room.container, FRAME_X, FRAME_Y, NULL);
+    visible(room.photo, false);
+    draw_envelope();
+    room.glass = lw_v51_glass_bind(room.container);
+    if (!room.glass) {
+        room.fallback_time = text(room.container, "--:--", &lw_font_88, 257, 48, 510, 0xfff4df);
+        lv_obj_set_style_text_align(room.fallback_time, LV_TEXT_ALIGN_CENTER, 0);
+    }
+    room.date = text(room.container, "", &lw_font_18, 342, 3, 340, 0x51362d);
+    lv_obj_set_style_text_align(room.date, LV_TEXT_ALIGN_CENTER, 0);
+    room.next = text(room.container, "", &lw_font_18, 633, 155, 213, 0x51362d);
+    lv_obj_set_height(room.next, lv_font_get_line_height(&lw_font_18) + 6);
+    lv_obj_set_style_pad_hor(room.next, 7, 0);
+    lv_obj_set_style_pad_top(room.next, 3, 0);
+    lv_obj_set_style_radius(room.next, 5, 0);
+
+    if (assets.pack_ready) {
+        room.pair = lw_sprite_create(room.container, PAIR_ANCHOR_X, PAIR_ANCHOR_Y, LV_SCALE_NONE);
+        if (room.pair != NULL) {
+            lw_sprite_set_external_clock(room.pair, true);
+            (void)lw_sprite_set_pixel_mode(room.pair);
+            if (!lw_sprite_play(room.pair, assets.clips[PAIR_IDLE])) {
+                lw_sprite_destroy(room.pair);
+                room.pair = NULL;
+            } else {
+                /* Borrow the first frames on the next interaction where the
+                 * existing worker has had time to go to the card. */
+                (void)lw_sprite_prefetch_head(assets.clips[PAIR_WAVE]);
+                (void)lw_sprite_prefetch_head(assets.clips[PAIR_REST]);
+                room.idle_epoch = lv_tick_get();
+            }
+        }
+    }
+    if (room.pair == NULL && assets.default_pair.data != NULL) {
+        room.pair_image = image(room.container, PAIR_ANCHOR_X - PAIR_SOURCE_X,
+                                PAIR_ANCHOR_Y - PAIR_SOURCE_Y, &assets.default_pair);
+    }
+    build_todo();
+    build_dock();
+    room.todo_count = TODO_LIMIT + 1; /* Force the first update for the empty state too. */
+    room.motion = lv_timer_create(motion_tick, 90, NULL);
+    return true;
+}
+
+void lw_v51_room_tick(const lw_ui_clock_t *clock, bool night)
+{
+    if (room.container == NULL) return;
+    paint_scene(variant_for(clock, night));
+    char time[6] = "--:--";
+    char date[96] = "请设置时间";
+    if (clock != NULL && (clock->trusted || clock->stale) &&
+        clock->hour < 24 && clock->minute < 60) {
+        snprintf(time, sizeof(time), "%02u:%02u", clock->hour, clock->minute);
+        const lw_date_t today = {clock->year, (int)clock->month, (int)clock->day};
+        if (lw_date_valid(today)) {
+            int index = (lw_days_from_civil(today.year, today.month, today.day) + 4) % 7;
+            if (index < 0) index += 7;
+            snprintf(date, sizeof(date), "%u 月 %u 日  %s%s", clock->month, clock->day,
+                     weekdays[index], clock->stale ? " · 待校时" : "");
+        }
+    }
+    label_text(room.date, date);
+    if (strcmp(room.painted, time) != 0) {
+        memcpy(room.painted, time, sizeof(time));
+        if (room.glass) {
+            const lv_image_dsc_t *scene = lv_image_get_src(room.background);
+            const uint16_t *pixels = scene != NULL ? (const uint16_t *)scene->data : NULL;
+            lw_v51_glass_paint(time, pixels, room.variant == ROOM_DARK, room.glass_style);
+        } else {
+            label_text(room.fallback_time, time);
+        }
+    }
+    update_todo();
+    char upcoming[192];
+    if (clock != NULL && clock->trusted && lw_v5_reminders_summary(upcoming, sizeof(upcoming))) {
+        label_text(room.next, upcoming);
+        visible(room.next, true);
+    } else {
+        visible(room.next, false);
+    }
+}
+
+void lw_v51_room_pause(bool pause)
+{
+    if (room.container != NULL) room.pause = pause;
+}
+
+void lw_v51_room_photo(const lv_image_dsc_t *photo)
+{
+    if (room.photo == NULL) return;
+    if (photo == NULL || photo->data == NULL || photo->header.cf != LV_COLOR_FORMAT_RGB565 ||
+        photo->header.w == 0 || photo->header.h == 0) {
+        visible(room.photo, false);
+        return;
+    }
+    if (room.thumbnail_pixels == NULL) {
+        room.thumbnail_pixels = pixel_alloc(FRAME_W * FRAME_H * 2u);
+        if (room.thumbnail_pixels == NULL) return;
+        room.thumbnail = descriptor((const uint8_t *)room.thumbnail_pixels, FRAME_W, FRAME_H, false);
+        lv_image_set_src(room.photo, &room.thumbnail);
+    }
+    unsigned crop_w = photo->header.w;
+    unsigned crop_h = photo->header.h;
+    if (crop_w * FRAME_H > crop_h * FRAME_W) crop_w = crop_h * FRAME_W / FRAME_H;
+    else crop_h = crop_w * FRAME_H / FRAME_W;
+    if (!crop_w) crop_w = 1;
+    if (!crop_h) crop_h = 1;
+    const unsigned left = (photo->header.w - crop_w) / 2;
+    const unsigned top = (photo->header.h - crop_h) / 2;
+    for (unsigned y = 0; y < FRAME_H; ++y) {
+        const unsigned source_y = top + y * crop_h / FRAME_H;
+        const uint16_t *row = (const uint16_t *)(photo->data + source_y * photo->header.stride);
+        for (unsigned x = 0; x < FRAME_W; ++x) {
+            room.thumbnail_pixels[y * FRAME_W + x] = row[left + x * crop_w / FRAME_W];
+        }
+    }
+    visible(room.photo, true);
+    lv_obj_invalidate(room.photo);
+}
+
+void lw_v51_room_clock_style(lw_v51_glass_style_t style)
+{
+    if (room.container == NULL || style > LW_V51_GLASS_SOFT || room.glass_style == style) return;
+    room.glass_style = style;
+    room.painted[0] = '\0';
+    lw_ui_clock_t clock;
+    const bool read = lw_ui_clock_read(&clock);
+    lw_v51_room_tick(read ? &clock : NULL, room.variant == ROOM_DARK);
+}
+
+void lw_v51_room_set_dock(bool show)
+{
+    if (room.dock == NULL) return;
+    room.dock_open = show;
+    if (show) room.dock_opened = lv_tick_get();
+    visible(room.dock, show);
+}
+
+bool lw_v51_room_dock_visible(void) { return room.dock_open; }
+bool lw_v51_room_has_pair(void) { return room.pair != NULL || room.pair_image != NULL; }
+bool lw_v51_room_has_full_scene(void) { return room.using_full_scene; }
+bool lw_v51_room_is_waving(void) { return room.pose == PAIR_WAVE; }
+unsigned lw_v51_room_pair_frame(void) { return room.pair != NULL ? lw_sprite_frame(room.pair) : 0; }
+
+/* The room keeps its entries inside the scene, so there is no widget per action.
+ * These transparent, non-clickable rectangles mark where each action is tapped:
+ * touches still reach room.container (the proxies never claim them), but callers
+ * that need real geometry - the native test taps a control's centre - get a box
+ * that matches the hit test in tap_at(). */
+lv_obj_t *lw_v51_room_control(lw_v51_room_action_t action)
+{
+    if (action < LW_V51_ROOM_ALBUM || action > LW_V51_ROOM_TOUCH) return NULL;
+    if (room.container == NULL) return NULL;
+    if (action == LW_V51_ROOM_SETTINGS) {
+        /* Settings lives in the dock, which starts hidden; revealing it here is
+         * what a caller asking for the control means to happen next. */
+        lw_v51_room_set_dock(true);
+    } else {
+        /* Any other entry is tapped on the scene, and the room consumes the
+         * first tap to close an open dock - so make sure it is closed. */
+        lw_v51_room_set_dock(false);
+    }
+    if (room.proxy[action] == NULL) {
+        int x = 0, y = 0, w = 0, h = 0;
+        switch (action) {
+        case LW_V51_ROOM_ALBUM: x = 401; y = 126; w = 130; h = 30; break;
+        case LW_V51_ROOM_NIGHT: x = 745; y = 108; w = 94; h = 254; break;
+        case LW_V51_ROOM_LETTER: x = 160; y = 258; w = 103; h = 104; break;
+        case LW_V51_ROOM_MEMOIR: x = 849; y = 140; w = 165; h = 228; break;
+        case LW_V51_ROOM_CLOCK:
+            x = LW_V51_CLOCK_X; y = LW_V51_CLOCK_Y; w = LW_V51_CLOCK_W; h = LW_V51_CLOCK_H;
+            break;
+        case LW_V51_ROOM_REMINDERS:
+            x = TODO_X; y = TODO_Y; w = TODO_W;
+            h = 44 + (int)TODO_LIMIT * TODO_ROW_H;
+            break;
+        case LW_V51_ROOM_CONTROL: x = 932; y = 0; w = 90; h = 44; break;
+        case LW_V51_ROOM_SETTINGS:
+            x = DOCK_X + 7 + 4 * DOCK_ITEM_W; y = DOCK_Y; w = DOCK_ITEM_W; h = DOCK_H;
+            break;
+        case LW_V51_ROOM_TOUCH: x = 462; y = 565; w = 100; h = 35; break;
+        default: return NULL;
+        }
+        lv_obj_t *proxy = lv_obj_create(room.container);
+        if (proxy == NULL) return NULL;
+        lv_obj_remove_style_all(proxy);
+        lv_obj_remove_flag(proxy, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_remove_flag(proxy, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_set_pos(proxy, x, y);
+        lv_obj_set_size(proxy, w, h);
+        room.proxy[action] = proxy;
+    }
+    return room.proxy[action];
+}
+
+void lw_v51_room_unmount(void)
+{
+    if (room.container == NULL) return;
+    if (room.motion != NULL) lv_timer_delete(room.motion);
+    if (room.thumbnail.data != NULL) {
+        lv_image_set_src(room.photo, NULL);
+        lv_image_cache_drop(&room.thumbnail);
+    }
+    lw_v51_glass_clear();
+    lv_obj_delete(room.container);
+    free(room.thumbnail_pixels);
+    memset(&room, 0, sizeof(room));
+}
+
+void lw_v51_room_shutdown(void)
+{
+    lw_v51_room_unmount();
+    if (!assets.configured) return;
+    if (assets.pack_ready) (void)lw_pack_registry_reset();
+    if (assets.pair_cache != NULL) lw_file_cache_close(assets.pair_cache);
+    for (unsigned i = 0; i < ROOM_VARIANTS; ++i) {
+        if (assets.scenes[i].image.data != NULL) lv_image_cache_drop(&assets.scenes[i].image);
+        free(assets.scenes[i].allocated);
+    }
+    if (assets.default_room.data != NULL) lv_image_cache_drop(&assets.default_room);
+    if (assets.default_pair.data != NULL) lv_image_cache_drop(&assets.default_pair);
+    memset(&assets, 0, sizeof(assets));
+}
+

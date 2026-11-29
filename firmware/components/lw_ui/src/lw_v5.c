@@ -12,6 +12,9 @@
 #include "lw_ui_clock.h"
 #include "lw_v5_photo.h"
 #include "lw_v5_reminders_ui.h"
+#include "lw_v51_controls.h"
+#include "lw_v51_gift.h"
+#include "lw_v51_room.h"
 
 LV_FONT_DECLARE(lw_font_18);
 LV_FONT_DECLARE(lw_font_22);
@@ -37,11 +40,14 @@ typedef struct {
 typedef enum { EDIT_TIME, EDIT_ANNIVERSARY, EDIT_INTERVAL, EDIT_NIGHT } edit_kind_t;
 
 static struct {
-    lv_obj_t *root, *page, *overlay, *controls[LW_V5_CONTROL_COUNT];
-    lv_obj_t *photo, *caption, *album_list, *letter_scroll, *viewer_bar;
+    lv_obj_t *root, *page, *overlay, *blank, *letter_music, *controls[LW_V5_CONTROL_COUNT];
+    lv_obj_t *photo, *caption, *photo_detail, *album_list, *letter_scroll, *viewer_bar;
     lv_obj_t *time, *date, *status, *anniversary, *next, *slider_values[2];
     lv_timer_t *timer;
     lw_system_t *system;
+    const char *resource_root;
+    lw_v51_services_t services;
+    bool home_mode, room_mounted, music_playing, manual_music, music_disabled, lamp_warm;
     lw_v5_page_t current, viewer_return;
     preferences_t prefs;
     uint32_t last_switch;
@@ -58,6 +64,10 @@ static void paint_page(lw_v5_page_t page);
 static void refresh_data(void);
 static void paint_settings(void);
 static void open_editor(lv_event_t *event);
+static void change_backlight(bool night);
+static void update_room_music(void);
+static void toggle_room_music(void);
+static void update_room(bool rotate);
 
 static uint32_t le32(const unsigned char *data)
 {
@@ -99,6 +109,13 @@ static void load_preferences(void)
 {
     unsigned char data[20];
     ui.prefs = (preferences_t){.interval = PHOTO_SECONDS_DEFAULT, .night_start = 22 * 60};
+    const lw_content_home_t *home = &lw_content_get()->home;
+    if (ui.home_mode && home->configured) {
+        ui.prefs.interval = home->slideshow_interval;
+        ui.prefs.night_start = home->night_start;
+        ui.prefs.night_auto = home->night_auto;
+        ui.prefs.night_photo = home->night_photo;
+    }
     if (!read_blob("lwv5prefs", data, sizeof(data)) || memcmp(data, "LWV5\1", 5) != 0 ||
         data[5] > 3 || lw_crc32(data, 16) != le32(data + 16)) return;
     const unsigned interval = data[6] | ((unsigned)data[7] << 8);
@@ -116,6 +133,8 @@ static lw_date_t anniversary_date(void)
 {
     return lw_date_valid(ui.prefs.anniversary) ? ui.prefs.anniversary : lw_content_get()->anniversary;
 }
+
+lw_date_t lw_v5_anniversary_start(void) { return anniversary_date(); }
 
 const lv_font_t *lw_v5_body_font(void)
 {
@@ -340,7 +359,13 @@ static void icon(lv_obj_t *parent, icon_t which, int x, int y, uint32_t color)
 
 static void show_event(lv_event_t *event)
 {
-    lw_v5_show((lw_v5_page_t)(intptr_t)lv_event_get_user_data(event));
+    const lw_v5_page_t target = (lw_v5_page_t)(intptr_t)lv_event_get_user_data(event);
+    if (ui.home_mode && ui.current == LW_V5_LETTER && target == LW_V5_HOME &&
+        lw_v51_gift_return_from_letter()) {
+        update_room_music();
+        return;
+    }
+    lw_v5_show(target);
 }
 
 static void open_reminders(lv_event_t *event)
@@ -417,6 +442,28 @@ static void paint_photo(void)
         caption[0] = '\0';
     }
     update_label(ui.caption, caption);
+    if (ui.photo_detail != NULL) {
+        const lw_content_t *content = lw_content_get();
+        char detail[768] = "";
+        if (data != NULL && lw_v5_photos_index() < content->photo_count) {
+            const lw_content_photo_t *photo = &content->photos[lw_v5_photos_index()];
+            const lw_date_t date = photo->date;
+            const char *description = photo->description != NULL ? photo->description : "";
+            int length;
+            if (lw_date_valid(date)) {
+                length = snprintf(detail, sizeof(detail), "%04d.%02d.%02d    %s",
+                                  date.year, date.month, date.day, description);
+            } else {
+                length = snprintf(detail, sizeof(detail), "%s", description);
+            }
+            if (length >= (int)sizeof(detail)) {
+                size_t end = sizeof(detail) - 2;
+                while (end != 0 && ((unsigned char)detail[end] & 0xc0) == 0x80) --end;
+                detail[end] = '\0';
+            }
+        }
+        update_label(ui.photo_detail, detail);
+    }
     if (ui.album_list != NULL) {
         const unsigned count = lv_obj_get_child_count(ui.album_list);
         for (unsigned i = 0; i < count; ++i) {
@@ -483,6 +530,46 @@ static void viewer_tap(lv_event_t *event)
 {
     (void)event;
     viewer_visibility(lv_obj_has_flag(ui.viewer_bar, LV_OBJ_FLAG_HIDDEN));
+}
+
+static void close_photo_details(lv_event_t *event)
+{
+    (void)event;
+    if (ui.overlay == NULL) return;
+    lv_obj_delete(ui.overlay);
+    ui.overlay = NULL;
+    viewer_visibility(true);
+    ui.last_switch = lv_tick_get();
+}
+
+static void open_photo_details(lv_event_t *event)
+{
+    (void)event;
+    const unsigned index = lw_v5_photos_index();
+    const lw_content_t *content = lw_content_get();
+    if (ui.overlay != NULL || index >= content->photo_count) return;
+    const lw_content_photo_t *photo = &content->photos[index];
+    viewer_visibility(false);
+    ui.overlay = box(ui.page, 0, 0, WIDTH, HEIGHT, DARK, 0);
+    lv_obj_set_style_bg_opa(ui.overlay, LV_OPA_70, 0);
+    button_press(ui.overlay, close_photo_details, 0);
+    lv_obj_t *sheet = box(ui.overlay, 182, 143, 660, 314, SHEET, 12);
+    lv_obj_add_flag(sheet, LV_OBJ_FLAG_CLICKABLE);
+    label(sheet, photo->title, lw_v5_body_font(), 32, 25, 458, INK);
+    button(sheet, "关闭", 531, 15, 100, 46, PAPER, ROSE, close_photo_details, 0);
+    if (lw_date_valid(photo->date)) {
+        char date[32];
+        snprintf(date, sizeof(date), "%04d.%02d.%02d",
+                 photo->date.year, photo->date.month, photo->date.day);
+        label(sheet, date, &lw_font_18, 32, 65, 452, SOFT);
+    }
+    lv_obj_t *reading = box(sheet, 32, 106, 596, 171, SHEET, 0);
+    lv_obj_add_flag(reading, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_scroll_dir(reading, LV_DIR_VER);
+    lv_obj_set_scrollbar_mode(reading, LV_SCROLLBAR_MODE_AUTO);
+    const char *story = photo->description;
+    label(reading, story != NULL && story[0] ? story : "这张照片还没有说明。",
+          lw_v5_body_font(), 0, 0, 578, INK);
 }
 
 static void paint_home(void)
@@ -573,6 +660,18 @@ static void paint_fullscreen(void)
         DARK_PANEL, SHEET, show_event, ui.viewer_return);
     ui.caption = label(ui.viewer_bar, "", lw_v5_body_font(), 138, 21, 445, SHEET);
     lv_label_set_long_mode(ui.caption, LV_LABEL_LONG_MODE_DOTS);
+    if (ui.home_mode) {
+        lv_obj_set_y(ui.caption, 7);
+        lv_obj_set_height(ui.caption, 24);
+        ui.photo_detail = label(ui.viewer_bar, "", lw_v5_body_font(), 138, 34, 445, GLOW);
+        lv_label_set_long_mode(ui.photo_detail, LV_LABEL_LONG_MODE_DOTS);
+        lv_obj_set_height(ui.photo_detail, 24);
+        if (lw_v5_photos_count() > 0) {
+            lv_obj_t *info = box(ui.viewer_bar, 130, 0, 460, 68, DARK_PANEL, 0);
+            lv_obj_set_style_bg_opa(info, LV_OPA_TRANSP, 0);
+            button_press(info, open_photo_details, 0);
+        }
+    }
     if (lw_v5_photos_count() > 0) {
         ui.controls[LW_V5_PREVIOUS] = button(ui.viewer_bar, "上一张", 605, 8, 111, 52, DARK_PANEL, SHEET, step_event, -1);
         ui.controls[LW_V5_PAUSE] = button(ui.viewer_bar, ui.paused ? "播放" : "暂停", 732, 8, 126, 52,
@@ -583,10 +682,22 @@ static void paint_fullscreen(void)
     viewer_visibility(false);
 }
 
+static void letter_music_event(lv_event_t *event)
+{
+    (void)event;
+    toggle_room_music();
+}
+
 static void paint_letter(void)
 {
     page_head("情书");
+    if (ui.home_mode && lw_v51_gift_active()) update_button(ui.controls[LW_V5_BACK], "读完了");
     const lw_content_t *content = lw_content_get();
+    if (ui.home_mode && ui.services.music != NULL && content->home.letter_music &&
+        content->letter_count > 0) {
+        ui.letter_music = button(ui.page, "播放音乐", 837, 22, 145, 50,
+                                 PAPER, SOFT, letter_music_event, 0);
+    }
     if (content->letter_count == 0) {
         lv_obj_t *card = box(ui.page, 253, 188, 518, 210, SHEET, 3);
         icon(card, ICON_LETTER, 245, 43, ROSE);
@@ -632,6 +743,10 @@ static void paint_letter(void)
         lv_obj_t *stamp = label(paper, date, &lw_font_18, 64, y, 632, SOFT);
         lv_obj_set_style_text_align(stamp, LV_TEXT_ALIGN_RIGHT, 0);
         y += 24;
+    }
+    if (ui.home_mode && lw_v51_gift_active()) {
+        button(paper, "继续进入小家", 258, y + 24, 244, 52, ROSE, SHEET, show_event, LW_V5_HOME);
+        y += 88;
     }
     box(paper, 0, y, 1, 44, SHEET, 0);
 }
@@ -704,12 +819,147 @@ static bool night_due(lw_ui_clock_t clock)
     return minute >= start || minute < NIGHT_END;
 }
 
+static bool music_available(void) { return ui.services.music != NULL; }
+static bool music_playing(void) { return ui.music_playing; }
+
+static void update_room_music(void)
+{
+    if (!ui.home_mode || !music_available()) return;
+    const lw_content_home_t *home = &lw_content_get()->home;
+    const bool page_music = ui.current == LW_V5_LETTER ? home->letter_music :
+        lw_v51_gift_active() ? home->gift_music :
+        ui.current == LW_V5_HOME && home->ambient_music;
+    const bool allowed = ui.system != NULL && !ui.system->prefs.muted &&
+                         ui.system->prefs.volume && ui.blank == NULL;
+    const bool wanted = allowed && (ui.manual_music || (!ui.music_disabled && page_music));
+    if (wanted != ui.music_playing && ui.services.music(wanted)) ui.music_playing = wanted;
+    if (ui.letter_music != NULL) {
+        update_button(ui.letter_music, ui.music_playing ? "关闭音乐" : "播放音乐");
+    }
+    lw_v51_gift_audio_refresh();
+}
+
+static void toggle_room_music(void)
+{
+    ui.manual_music = !ui.music_playing;
+    ui.music_disabled = ui.music_playing;
+    update_room_music();
+}
+
+void lw_v51_wake(void)
+{
+    if (ui.blank == NULL) return;
+    lv_obj_delete(ui.blank);
+    ui.blank = NULL;
+    lw_v51_room_pause(false);
+    if (ui.services.screen != NULL) ui.services.screen(false);
+    change_backlight(ui.current == LW_V5_NIGHT);
+    update_room_music();
+}
+
+static void wake_event(lv_event_t *event)
+{
+    (void)event;
+    lw_v51_wake();
+}
+
+static void control_action(lw_v51_control_action_t action)
+{
+    switch (action) {
+    case LW_V51_CONTROL_NIGHT:
+        lw_v51_controls_close();
+        lw_v5_show(ui.current == LW_V5_NIGHT ? LW_V5_HOME : LW_V5_NIGHT);
+        break;
+    case LW_V51_CONTROL_TIME:
+        lw_v51_controls_close();
+        lw_v5_show(LW_V5_SETTINGS);
+        break;
+    case LW_V51_CONTROL_BLANK:
+        lw_v51_controls_close();
+        if (ui.blank != NULL) break;
+        ui.blank = box(ui.root, 0, 0, WIDTH, HEIGHT, 0, 0);
+        button_press(ui.blank, wake_event, 0);
+        lw_v51_room_pause(true);
+        if (ui.services.screen != NULL) ui.services.screen(true);
+        update_room_music();
+        break;
+    case LW_V51_CONTROL_MUSIC:
+        toggle_room_music();
+        break;
+    }
+}
+
+static lw_v51_control_hooks_t control_hooks = {
+    .action = control_action, .music_available = music_available, .music_playing = music_playing,
+};
+
+static void room_action(lw_v51_room_action_t action)
+{
+    if (ui.services.touch != NULL && lw_content_get()->home.touch_sound &&
+        ui.system != NULL && !ui.system->prefs.muted && ui.system->prefs.volume) ui.services.touch();
+    switch (action) {
+    case LW_V51_ROOM_ALBUM: lw_v5_show(LW_V5_ALBUM); break;
+    case LW_V51_ROOM_MEMOIR: lw_v51_memoir_open(); break;
+    case LW_V51_ROOM_LETTER: lw_v5_show(LW_V5_LETTER); break;
+    case LW_V51_ROOM_REMINDERS: lw_v5_reminders_open(); break;
+    case LW_V51_ROOM_CLOCK:
+    case LW_V51_ROOM_SETTINGS: lw_v5_show(LW_V5_SETTINGS); break;
+    case LW_V51_ROOM_NIGHT: {
+        lw_ui_clock_t clock;
+        if (ui.current == LW_V5_HOME && lw_ui_clock_read(&clock) && clock.trusted &&
+            clock.phase >= LW_DAY_PHASE_NIGHT && !ui.prefs.night_auto) {
+            ui.lamp_warm = !ui.lamp_warm;
+            update_room(false);
+        } else {
+            control_action(LW_V51_CONTROL_NIGHT);
+        }
+        break;
+    }
+    case LW_V51_ROOM_CONTROL: lw_v51_controls_open(ui.root, ui.system, &control_hooks); break;
+    case LW_V51_ROOM_TOUCH: break;
+    }
+}
+
+static void update_room(bool rotate)
+{
+    if (!ui.room_mounted) return;
+    if (rotate && !ui.paused && lw_v5_photos_count() > 1 &&
+        (ui.current != LW_V5_NIGHT || ui.prefs.night_photo) &&
+        lv_tick_elaps(ui.last_switch) >= ui.prefs.interval * 1000u) {
+        (void)lw_v5_photos_step(1);
+        lw_v51_room_photo(lw_v5_photos_image());
+        lw_v5_photos_release();
+        ui.last_switch = lv_tick_get();
+    }
+    lw_ui_clock_t clock;
+    const bool present = lw_ui_clock_read(&clock);
+    if (present && clock.trusted && ui.lamp_warm) {
+        if (clock.phase >= LW_DAY_PHASE_NIGHT) clock.phase = LW_DAY_PHASE_DUSK;
+        else ui.lamp_warm = false;
+    }
+    lw_v51_room_tick(present ? &clock : NULL, ui.current == LW_V5_NIGHT);
+}
+
+static void gift_open_letter(void) { lw_v5_show(LW_V5_LETTER); }
+
+static void gift_enter_home(void)
+{
+    if (ui.current != LW_V5_HOME) lw_v5_show(LW_V5_HOME);
+    update_room_music();
+}
+
 static void tick(lv_timer_t *timer)
 {
     (void)timer;
     refresh_data();
     if (ui.system != NULL) lw_system_tick(ui.system, 1000);
-    if (!ui.paused && ui.photo != NULL && lw_v5_photos_count() > 1 &&
+    if (ui.home_mode) {
+        update_room_music();
+        lw_v51_controls_refresh();
+        if (ui.blank != NULL || lw_v51_gift_active() || lw_v51_memoir_active()) return;
+        update_room(!lw_v51_controls_active());
+    }
+    if (!ui.paused && ui.overlay == NULL && ui.photo != NULL && lw_v5_photos_count() > 1 &&
         (ui.current == LW_V5_HOME || ui.current == LW_V5_FULLSCREEN) &&
         lv_tick_elaps(ui.last_switch) >= ui.prefs.interval * 1000u) {
         photo_step(1);
@@ -720,7 +970,8 @@ static void tick(lv_timer_t *timer)
     if (!night_due(clock)) {
         ui.night_override = false;
         if (ui.current == LW_V5_NIGHT && ui.auto_entered) lw_v5_show(LW_V5_HOME);
-    } else if (!ui.night_override && ui.current == LW_V5_HOME) {
+    } else if (!ui.night_override && ui.current == LW_V5_HOME &&
+               (!ui.home_mode || !lw_v51_controls_active())) {
         lw_v5_show(LW_V5_NIGHT);
         ui.auto_entered = true;
     }
@@ -738,19 +989,44 @@ static void paint_page(lw_v5_page_t page)
 {
     const bool previous_night = ui.page != NULL && ui.current == LW_V5_NIGHT;
     if (ui.page != NULL) {
+        if (ui.room_mounted) {
+            lw_v51_room_unmount();
+            ui.room_mounted = false;
+        }
+        if (ui.home_mode) lw_v51_controls_close();
         lv_obj_delete(ui.page);
         if (page == LW_V5_LETTER || page == LW_V5_SETTINGS ||
             (page == LW_V5_NIGHT && !ui.prefs.night_photo)) lw_v5_photos_release();
     }
-    ui.photo = ui.caption = ui.album_list = ui.letter_scroll = ui.viewer_bar = NULL;
-    ui.time = ui.date = ui.status = ui.anniversary = ui.next = ui.overlay = NULL;
+    ui.photo = ui.caption = ui.photo_detail = ui.album_list = ui.letter_scroll = ui.viewer_bar = NULL;
+    ui.time = ui.date = ui.status = ui.anniversary = ui.next = ui.overlay = ui.letter_music = NULL;
     memset(ui.controls, 0, sizeof(ui.controls));
     ui.current = page;
     ui.page = box(ui.root, 0, 0, WIDTH, HEIGHT,
                   page == LW_V5_NIGHT || page == LW_V5_FULLSCREEN ? DARK : PAPER, 0);
     lv_obj_move_to_index(ui.page, 0);
     if (previous_night != (page == LW_V5_NIGHT)) change_backlight(page == LW_V5_NIGHT);
-    switch (page) {
+    if (ui.home_mode && (page == LW_V5_HOME || page == LW_V5_NIGHT)) {
+        ui.room_mounted = lw_v51_room_mount(ui.page, ui.resource_root, room_action);
+        if (ui.room_mounted) {
+            /* The room desktop hides its entries in the scene, so there is no
+             * navigation row to fill these slots the way paint_home() used to.
+             * Point them at the room's own hotspots so the rest of the shell -
+             * and the native test that taps a control's centre - keeps working. */
+            ui.controls[LW_V5_OPEN_ALBUM] = lw_v51_room_control(LW_V51_ROOM_ALBUM);
+            ui.controls[LW_V5_OPEN_LETTER] = lw_v51_room_control(LW_V51_ROOM_LETTER);
+            ui.controls[LW_V5_OPEN_REMINDERS] = lw_v51_room_control(LW_V51_ROOM_REMINDERS);
+            ui.controls[LW_V5_OPEN_SETTINGS] = lw_v51_room_control(LW_V51_ROOM_SETTINGS);
+            ui.controls[LW_V5_OPEN_NIGHT] = lw_v51_room_control(LW_V51_ROOM_NIGHT);
+            if ((page != LW_V5_NIGHT || ui.prefs.night_photo) && lw_v5_photos_count() != 0) {
+                (void)lw_v5_photos_load();
+                lw_v51_room_photo(lw_v5_photos_image());
+                lw_v5_photos_release();
+            }
+            update_room(false);
+        }
+    }
+    if (!ui.room_mounted) switch (page) {
     case LW_V5_HOME: paint_home(); break;
     case LW_V5_ALBUM: paint_album(); break;
     case LW_V5_FULLSCREEN: paint_fullscreen(); break;
@@ -760,6 +1036,7 @@ static void paint_page(lw_v5_page_t page)
     }
     ui.last_switch = lv_tick_get();
     refresh_data();
+    update_room_music();
 }
 
 void lw_v5_show(lw_v5_page_t page)
@@ -1042,10 +1319,15 @@ static void open_editor(lv_event_t *event)
     refresh_editor();
 }
 
-bool lw_v5_start(lw_system_t *system, const char *resource_root)
+static bool start(lw_system_t *system, const char *resource_root, bool home_mode,
+                  const lw_v51_services_t *services)
 {
     if (ui.root != NULL || lv_screen_active() == NULL) return false;
     ui.system = system;
+    ui.resource_root = resource_root;
+    ui.home_mode = home_mode;
+    if (services != NULL) ui.services = *services;
+    control_hooks.sync_time = ui.services.sync_time;
     ui.viewer_return = LW_V5_HOME;
     ui.root = box(lv_screen_active(), 0, 0, WIDTH, HEIGHT, PAPER, 0);
     load_preferences();
@@ -1054,14 +1336,38 @@ bool lw_v5_start(lw_system_t *system, const char *resource_root)
     lw_v5_reminders_start(ui.root);
     paint_page(LW_V5_HOME);
     ui.timer = lv_timer_create(tick, 1000, NULL);
-    if (ui.timer != NULL) return true;
+    if (ui.timer != NULL) {
+        if (home_mode) {
+            if (music_available()) lw_v51_gift_audio(toggle_room_music, music_playing);
+            (void)lw_v51_gift_start(ui.root, resource_root, gift_open_letter, gift_enter_home);
+            update_room_music();
+        }
+        return true;
+    }
     lw_v5_stop();
     return false;
+}
+
+bool lw_v5_start(lw_system_t *system, const char *resource_root)
+{
+    return start(system, resource_root, false, NULL);
+}
+
+bool lw_v51_start(lw_system_t *system, const char *resource_root, const lw_v51_services_t *services)
+{
+    return start(system, resource_root, true, services);
 }
 
 void lw_v5_stop(void)
 {
     if (ui.root == NULL) return;
+    if (ui.home_mode) {
+        lw_v51_controls_close();
+        lw_v51_gift_stop();
+        lw_v51_room_shutdown();
+        if (ui.music_playing && ui.services.music != NULL) (void)ui.services.music(false);
+        if (ui.blank != NULL && ui.services.screen != NULL) ui.services.screen(false);
+    }
     if (ui.current == LW_V5_NIGHT) change_backlight(false);
     if (ui.timer != NULL) lv_timer_delete(ui.timer);
     lw_v5_reminders_stop();
