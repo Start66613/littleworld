@@ -207,6 +207,72 @@ static void editing_and_storage_failures(void)
     CHECK(model.stored && model.count == 0 && !lw_v5_reminders_seed(&model, &spec, 1));
 }
 
+static void untimed_todos_and_desktop_completion(void)
+{
+    lw_v5_reminders_t model;
+    reset(&model);
+    const lw_v5_reminder_spec_t defaults[] = {
+        {.title = "读一页书", .undated = true},
+        reminder("出门", at(28, 8, 0), false),
+        reminder("喝水", at(28, 9, 0), true),
+    };
+    CHECK(lw_v5_reminders_seed(&model, defaults, 3));
+    uint32_t due;
+    CHECK(lw_v5_reminder_pending(&model, &model.items[0], &due) && due == LW_V5_REMINDER_NONE);
+    CHECK(!lw_v5_reminder_pending(&model, &model.items[1], &due));
+    CHECK(!lw_v5_reminders_complete(&model, 2));
+    CHECK(active(&model, 0) && lw_v5_reminders_next(&model, &due) == NULL);
+
+    s_fail_writes = true;
+    CHECK(!lw_v5_reminders_complete(&model, 1));
+    CHECK(lw_v5_reminder_pending(&model, &model.items[0], &due));
+    s_fail_writes = false;
+    CHECK(lw_v5_reminders_complete(&model, 1));
+    CHECK(!lw_v5_reminders_complete(&model, 1));
+    lw_v5_reminders_load(&model);
+    CHECK(model.count == 3 && model.items[0].spec.undated);
+    CHECK(!lw_v5_reminder_pending(&model, &model.items[0], &due));
+    CHECK(model.items[0].handled_at == 0 && active(&model, 0));
+
+    lw_v5_reminders_poll(&model, at(28, 7, 58), 0);
+    CHECK(lw_v5_reminders_complete(&model, 2));
+    CHECK(lw_v5_reminders_complete(&model, 3));
+    CHECK(lw_v5_reminder_pending(&model, &model.items[2], &due) && due == at(29, 9, 0));
+    lw_v5_reminders_poll(&model, at(28, 9, 0), 0);
+    CHECK(active(&model, 0) && !lw_v5_reminder_pending(&model, &model.items[1], &due));
+    CHECK(lw_v5_reminders_save(&model, 2, &defaults[0]));
+    CHECK(lw_v5_reminder_pending(&model, &model.items[1], &due) && due == LW_V5_REMINDER_NONE);
+    const lw_v5_reminder_spec_t retimed = reminder("出门", at(29, 7, 0), false);
+    CHECK(lw_v5_reminders_save(&model, 2, &retimed));
+    CHECK(lw_v5_reminder_pending(&model, &model.items[1], &due) && due == at(29, 7, 0));
+}
+
+static void previous_save_version(void)
+{
+    lw_v5_reminders_t model;
+    reset(&model);
+    const lw_v5_reminder_spec_t saved = reminder("看书", at(28, 9, 0), true);
+    CHECK(lw_v5_reminders_save(&model, 0, &saved));
+    /* Timed records kept the V5.0 layout. Recreate its header and checksum
+     * so this test exercises loading an actual version-one record. */
+    slot_t *record = &s_slots[model.slot];
+    record->data[4] = 1;
+    uint32_t checksum = UINT32_C(2166136261);
+    for (size_t i = 0; i < record->size - 4u; ++i) {
+        checksum = (checksum ^ record->data[i]) * UINT32_C(16777619);
+    }
+    for (unsigned i = 0; i < 4u; ++i) {
+        record->data[record->size - 4u + i] = (unsigned char)(checksum >> (8u * i));
+    }
+    lw_v5_reminders_load(&model);
+    CHECK(model.stored && model.writable && model.count == 1);
+    CHECK(model.items[0].spec.daily && !model.items[0].spec.undated);
+    lw_v5_reminders_poll(&model, at(28, 9, 0), 0);
+    CHECK(active(&model, 1));
+    CHECK(lw_v5_reminders_complete(&model, 1));
+    CHECK(s_slots[model.slot].data[4] == 2);
+}
+
 static void bounds_and_corruption(void)
 {
     lw_v5_reminders_t model;
@@ -241,7 +307,9 @@ int main(void)
     repeat_and_time_corrections();
     catch_up_and_queue();
     editing_and_storage_failures();
+    untimed_todos_and_desktop_completion();
+    previous_save_version();
     bounds_and_corruption();
-    puts("V5 reminders: midnight, exact snooze, daily and one-shot, invalid and adjusted time, queue, persistence, edits and corruption passed");
+    puts("Reminders: midnight, exact snooze, daily and one-shot, clock corrections, queue, untimed todos, completion, V5.0 saves and corruption passed");
     return 0;
 }

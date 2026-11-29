@@ -8,11 +8,14 @@
 #include "lw_content.h"
 
 #define MINUTES_PER_DAY 1440u
-#define SAVE_VERSION 1u
+#define SAVE_VERSION 2u
 #define SAVE_HEADER 16u
 #define SAVE_ITEM (17u + LW_V5_REMINDER_TITLE_BYTES)
 #define SAVE_TRAILER 4u
 #define SAVE_CAPACITY (SAVE_HEADER + LW_V5_REMINDER_MAX * SAVE_ITEM + SAVE_TRAILER)
+#define FLAG_DAILY UINT32_C(0x80000000)
+#define FLAG_UNDATED UINT32_C(0x40000000)
+#define AT_MASK UINT32_C(0x3fffffff)
 
 /* Alternate slots so an interrupted host write leaves a complete snapshot.
  * An ESP NVS write is also committed by the existing platform adapter. */
@@ -41,7 +44,8 @@ bool lw_v5_reminder_split(uint32_t at, lw_date_t *date, unsigned *hour, unsigned
 static bool spec_valid(const lw_v5_reminder_spec_t *spec)
 {
     const char *end = memchr(spec->title, 0, sizeof(spec->title));
-    if (end == NULL || end == spec->title || !minute_valid(spec->starts_at)) return false;
+    if (end == NULL || end == spec->title ||
+        (spec->undated ? spec->daily || spec->starts_at != 0 : !minute_valid(spec->starts_at))) return false;
     bool visible = false;
     for (const char *p = spec->title; p < end; ++p) {
         const unsigned char character = (unsigned char)*p;
@@ -80,7 +84,8 @@ static size_t encode(const lw_v5_reminders_t *model, uint32_t generation, uint8_
         const lw_v5_reminder_t *item = &model->items[i];
         uint8_t *record = bytes + SAVE_HEADER + i * SAVE_ITEM;
         put_u32(record, item->id);
-        put_u32(record + 4, item->spec.starts_at | (item->spec.daily ? UINT32_C(0x80000000) : 0));
+        put_u32(record + 4, item->spec.starts_at | (item->spec.daily ? FLAG_DAILY : 0) |
+                (item->spec.undated ? FLAG_UNDATED : 0));
         put_u32(record + 8, item->handled_at);
         put_u32(record + 12, item->snoozed_until);
         record[16] = (uint8_t)item->snooze_second;
@@ -94,7 +99,7 @@ static size_t encode(const lw_v5_reminders_t *model, uint32_t generation, uint8_
 static bool decode(lw_v5_reminders_t *model, const uint8_t *bytes, size_t length)
 {
     if (length < SAVE_HEADER + SAVE_TRAILER || memcmp(bytes, "LWR5", 4) != 0 ||
-        bytes[4] != SAVE_VERSION || bytes[5] > LW_V5_REMINDER_MAX || bytes[6] || bytes[7]) return false;
+        (bytes[4] != 1u && bytes[4] != SAVE_VERSION) || bytes[5] > LW_V5_REMINDER_MAX || bytes[6] || bytes[7]) return false;
     unsigned count = bytes[5];
     if (length != SAVE_HEADER + count * SAVE_ITEM + SAVE_TRAILER ||
         get_u32(bytes + length - SAVE_TRAILER) != checksum(bytes, length - SAVE_TRAILER)) return false;
@@ -105,8 +110,10 @@ static bool decode(lw_v5_reminders_t *model, const uint8_t *bytes, size_t length
         lw_v5_reminder_t *item = &model->items[i];
         item->id = get_u32(record);
         const uint32_t starts = get_u32(record + 4);
-        item->spec.starts_at = starts & UINT32_C(0x7fffffff);
-        item->spec.daily = (starts >> 31u) != 0;
+        item->spec.starts_at = starts & AT_MASK;
+        item->spec.daily = (starts & FLAG_DAILY) != 0;
+        item->spec.undated = (starts & FLAG_UNDATED) != 0;
+        if (item->spec.undated && bytes[4] == 1u) return false;
         memcpy(item->spec.title, record + 17, sizeof(item->spec.title));
         item->handled_at = get_u32(record + 8);
         item->snoozed_until = get_u32(record + 12);
@@ -119,6 +126,7 @@ static bool decode(lw_v5_reminders_t *model, const uint8_t *bytes, size_t length
                                : item->handled_at != item->spec.starts_at))) return false;
         if (item->snooze_second >= 60u ||
             (item->snoozed_until != LW_V5_REMINDER_NONE && !minute_valid(item->snoozed_until))) return false;
+        if (item->spec.undated && item->snoozed_until != LW_V5_REMINDER_NONE) return false;
         previous_id = item->id;
     }
     const uint32_t next_id = get_u32(bytes + 12);
@@ -238,7 +246,8 @@ bool lw_v5_reminders_save(lw_v5_reminders_t *model, uint32_t id, const lw_v5_rem
     if (index == model->count) return false;
     lw_v5_reminder_t *item = &model->items[index];
     const lw_v5_reminder_t before = *item;
-    if (before.spec.starts_at != spec->starts_at || before.spec.daily != spec->daily) {
+    if (before.spec.starts_at != spec->starts_at || before.spec.daily != spec->daily ||
+        before.spec.undated != spec->undated) {
         *item = new_item(id, spec);
     } else {
         item->spec = *spec;
@@ -276,6 +285,7 @@ static bool overdue(uint32_t at, uint32_t now)
  * time moves backwards, including when a previous snapshot is loaded. */
 static uint32_t nominal_at(const lw_v5_reminder_t *item, uint32_t now)
 {
+    if (item->spec.undated) return LW_V5_REMINDER_NONE;
     uint32_t at = item->spec.starts_at;
     if (!item->spec.daily) {
         return item->handled_at == LW_V5_REMINDER_NONE && !overdue(at, now) ? at : LW_V5_REMINDER_NONE;
@@ -345,6 +355,18 @@ const lw_v5_reminder_t *lw_v5_reminders_next(const lw_v5_reminders_t *model, uin
     return earliest;
 }
 
+bool lw_v5_reminder_pending(const lw_v5_reminders_t *model, const lw_v5_reminder_t *item, uint32_t *at)
+{
+    *at = LW_V5_REMINDER_NONE;
+    if (item->spec.undated) return item->handled_at == LW_V5_REMINDER_NONE;
+    if (model->now == LW_V5_REMINDER_NONE) return false;
+    *at = nominal_at(item, model->now);
+    const uint32_t snooze = snoozed_at(item, model->now);
+    if (snooze < *at) *at = snooze;
+    if (item->alert_at < *at) *at = item->alert_at;
+    return *at != LW_V5_REMINDER_NONE;
+}
+
 bool lw_v5_reminders_resolve(lw_v5_reminders_t *model, uint32_t id, bool snooze)
 {
     const unsigned index = lookup(model, id);
@@ -364,6 +386,32 @@ bool lw_v5_reminders_resolve(lw_v5_reminders_t *model, uint32_t id, bool snooze)
         item->snooze_second = 0;
     }
     item->alert_at = LW_V5_REMINDER_NONE;
+    if (!persist(model)) {
+        *item = before;
+        return false;
+    }
+    refresh(model);
+    return true;
+}
+
+bool lw_v5_reminders_complete(lw_v5_reminders_t *model, uint32_t id)
+{
+    const unsigned index = lookup(model, id);
+    if (index == model->count) return false;
+    lw_v5_reminder_t *item = &model->items[index];
+    uint32_t due;
+    if (!lw_v5_reminder_pending(model, item, &due)) return false;
+    if (item->alert_at != LW_V5_REMINDER_NONE) return lw_v5_reminders_resolve(model, id, false);
+    const lw_v5_reminder_t before = *item;
+    if (item->spec.undated || !item->spec.daily) {
+        item->handled_at = item->spec.starts_at;
+    } else if (nominal_at(item, model->now) == due) {
+        item->handled_at = due;
+    }
+    if (!item->spec.daily || item->snoozed_until == due) {
+        item->snoozed_until = LW_V5_REMINDER_NONE;
+        item->snooze_second = 0;
+    }
     if (!persist(model)) {
         *item = before;
         return false;

@@ -16,6 +16,7 @@ typedef struct {
     char title[LW_V5_REMINDER_TITLE_BYTES];
     uint32_t starts_at;
     bool daily;
+    bool undated;
 } lw_v5_reminder_spec_t;
 
 typedef struct {
@@ -53,3 +54,5 @@ void lw_v5_reminders_poll(lw_v5_reminders_t *model, uint32_t now, unsigned secon
 const lw_v5_reminder_t *lw_v5_reminders_active(const lw_v5_reminders_t *model);
 const lw_v5_reminder_t *lw_v5_reminders_next(const lw_v5_reminders_t *model, uint32_t *at);
 bool lw_v5_reminders_resolve(lw_v5_reminders_t *model, uint32_t id, bool snooze);
+bool lw_v5_reminder_pending(const lw_v5_reminders_t *model, const lw_v5_reminder_t *item, uint32_t *at);
+bool lw_v5_reminders_complete(lw_v5_reminders_t *model, uint32_t id);
