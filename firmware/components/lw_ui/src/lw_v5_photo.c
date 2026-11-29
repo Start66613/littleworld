@@ -30,13 +30,18 @@ static void *photo_alloc(size_t bytes)
 #endif
 }
 
+void lw_v5_photo_dispose(lv_image_dsc_t *image)
+{
+    if (image != NULL && image->data != NULL) {
+        lv_image_cache_drop(image);
+        free((void *)image->data);
+        memset(image, 0, sizeof(*image));
+    }
+}
+
 void lw_v5_photos_release(void)
 {
-    if (current_photo.data != NULL) {
-        lv_image_cache_drop(&current_photo);
-        free((void *)current_photo.data);
-        memset(&current_photo, 0, sizeof(current_photo));
-    }
+    lw_v5_photo_dispose(&current_photo);
 }
 
 void lw_v5_photos_reset(const char *root)
@@ -69,11 +74,11 @@ const lv_image_dsc_t *lw_v5_photos_image(void)
     return current_photo.data != NULL ? &current_photo : NULL;
 }
 
-static bool read_photo(unsigned index)
+bool lw_v5_photo_decode(const char *relative, lv_image_dsc_t *output)
 {
-    const char *relative = lw_content_get()->photos[index].path;
     char path[sizeof(photo_root) + LW_CONTENT_PATH_MAX];
-    if (relative == NULL || !lw_path_join(path, sizeof(path), photo_root, relative)) {
+    if (output == NULL || output->data != NULL || relative == NULL ||
+        !lw_path_join(path, sizeof(path), photo_root, relative)) {
         return false;
     }
     FILE *file = fopen(path, "rb");
@@ -105,10 +110,10 @@ static bool read_photo(unsigned index)
         free(pixels);
         return false;
     }
-    current_photo = (lv_image_dsc_t){
+    *output = (lv_image_dsc_t){
         .header = {.magic = LV_IMAGE_HEADER_MAGIC, .cf = LV_COLOR_FORMAT_RGB565,
                    .w = width, .h = height, .stride = width * 2},
-        .data_size = bytes, .data = pixels,
+        .data_size = (uint32_t)bytes, .data = pixels,
     };
     return true;
 }
@@ -119,7 +124,7 @@ bool lw_v5_photos_select(unsigned index)
     if (selected == index && current_photo.data != NULL) return true;
     lw_v5_photos_release();
     selected = index;
-    return read_photo(selected);
+    return lw_v5_photo_decode(lw_content_get()->photos[selected].path, &current_photo);
 }
 
 bool lw_v5_photos_step(int direction)

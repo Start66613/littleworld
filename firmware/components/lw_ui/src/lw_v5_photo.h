@@ -12,3 +12,7 @@ const lv_image_dsc_t *lw_v5_photos_image(void);
 bool lw_v5_photos_select(unsigned index);
 bool lw_v5_photos_step(int direction);
 bool lw_v5_photos_load(void);
+/* Decode a path under the configured media root into a zero-initialized,
+ * caller-owned descriptor. Delete its LVGL image before discarding it. */
+bool lw_v5_photo_decode(const char *relative, lv_image_dsc_t *output);
+void lw_v5_photo_dispose(lv_image_dsc_t *image);
