@@ -332,6 +332,21 @@ static void visible(lv_obj_t *object, bool show)
     else lv_obj_add_flag(object, LV_OBJ_FLAG_HIDDEN);
 }
 
+/* Hidden children do not cover anything, so they must not count as an overlay:
+ * several sheets in this UI are hidden rather than deleted, and counting them
+ * made the room stop animating for the rest of the session. */
+static unsigned visible_children(lv_obj_t *object)
+{
+    if (object == NULL) return 0;
+    const uint32_t count = lv_obj_get_child_count(object);
+    unsigned shown = 0;
+    for (uint32_t i = 0; i < count; ++i) {
+        lv_obj_t *child = lv_obj_get_child(object, (int32_t)i);
+        if (child != NULL && !lv_obj_has_flag(child, LV_OBJ_FLAG_HIDDEN)) ++shown;
+    }
+    return shown;
+}
+
 static void set_text_color(lv_obj_t *object, uint32_t color)
 {
     lv_obj_set_style_text_color(object, lv_color_hex(color), 0);
@@ -636,8 +651,12 @@ static void motion_tick(lv_timer_t *timer)
     if (room.dock_open && lv_tick_elaps(room.dock_opened) >= 6500) lw_v51_room_set_dock(false);
     const lv_obj_t *page = lv_obj_get_parent(room.container);
     const lv_obj_t *root = lv_obj_get_parent(page);
-    const bool covered = room.pause || (root != NULL && lv_obj_get_child_count(root) > 1) ||
-                         lv_obj_get_child_count(lv_layer_top()) != 0;
+    /* Only *visible* overlays cover the room. A sheet that was hidden instead of
+     * deleted used to stop the motion tick for good: the room froze on whatever
+     * variant was current (most visibly after setting the time to night) while
+     * the display kept flushing 12 pixels a frame. */
+    const bool covered = room.pause || (root != NULL && visible_children(root) > 1) ||
+                         visible_children(lv_layer_top()) != 0;
     if (covered) {
         room.motion_suspended = true;
         return;
