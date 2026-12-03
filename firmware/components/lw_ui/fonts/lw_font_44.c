@@ -1,7 +1,7 @@
 /*******************************************************************************
  * Size: 44 px
  * Bpp: 4
- * Opts: --font NotoSansSC-Bold.otf --charset D:\LittleWorld-V43-Board\build\fontgen\charset-symbols.txt --size 44 --output firmware/components/lw_ui/fonts/lw_font_44.c
+ * Opts: --font NotoSansSC-Bold.otf --charset D:\LittleWorld-V5-Anniversary\build\fontgen\charset-symbols.txt --size 44 --output firmware/components/lw_ui/fonts/lw_font_44.c --converter D:\LittleWorld-Main-DSH\tools\fonts\node_modules\lv_font_conv\lib\cli.js
  ******************************************************************************/
 
 #ifdef LV_LVGL_H_INCLUDE_SIMPLE

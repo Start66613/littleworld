@@ -15,6 +15,7 @@
 #include "lw_v51_motion.h"
 #include "lw_v51_room.h"
 #include "lw_v5_reminders_ui.h"
+#include "lw_v51_ime.h"
 
 static unsigned s_checks, s_failures;
 
@@ -182,6 +183,55 @@ static void reminder_editor(const char *out, bool sample)
     tap(288, 520);
     expect(!has_label(lw_v5_root(), "吃药"), "delete reminder with confirmation");
     tap(877, 66);
+}
+
+/* The room needs free Chinese text, which means a real input method rather
+ * than a grid of preselected characters. The dictionary is generated from
+ * mozillazg/pinyin-data, so these checks guard the generator more than LVGL. */
+extern lv_pinyin_dict_t lw_v51_pinyin_dict[];
+
+static const char *pinyin_lookup(const char *py)
+{
+    for (const lv_pinyin_dict_t *row = lw_v51_pinyin_dict; row->py != NULL; ++row) {
+        if (strcmp(row->py, py) == 0) return row->py_mb;
+    }
+    return NULL;
+}
+
+static void chinese_input(const char *out)
+{
+    const char *hello = pinyin_lookup("nihao");
+    expect(hello != NULL && strstr(hello, "你") != NULL,
+           "the dictionary knows how to spell hello");
+    const char *shui = pinyin_lookup("shui");
+    expect(shui != NULL && strstr(shui, "水") != NULL,
+           "single syllables carry their characters");
+    const char *qianqian = pinyin_lookup("qianqian");
+    expect(qianqian != NULL && strcmp(qianqian, "倩倩") == 0,
+           "her name is a phrase in the table");
+
+    lw_v51_ime_open(lw_v5_root(), "", "写一句提醒", NULL, NULL);
+    expect(lw_v51_ime_active(), "the writing sheet opens over the room");
+    /* Spell n-i-h-a-o on the keyboard the way a person would, and take the
+     * candidate the pinyin table offers. */
+    tap(597, 486);   /* n */
+    tap(689, 342);   /* i */
+    tap(579, 409);   /* h */
+    tap(184, 409);   /* a */
+    tap(768, 342);   /* o */
+    v5_host_test_advance(200);
+    /* The candidates are drawn by a button matrix, not by labels, so the
+     * screenshot is the evidence that the bar filled; the check below proves
+     * the pick reaches the field. */
+    tap(197, 270);   /* take the first candidate */
+    v5_host_test_advance(150);
+    lv_obj_t *typed = lw_v51_ime_field();
+    const char *composed = typed != NULL ? lv_textarea_get_text(typed) : "";
+    expect(composed != NULL && strncmp(composed, "你", strlen("你")) == 0,
+           "picking a candidate writes it into the field");
+    screenshot(out, "17-chinese-input");
+    lw_v51_ime_close();
+    expect(!lw_v51_ime_active(), "closing the sheet leaves nothing behind");
 }
 
 static void night_and_alert(const char *out, bool sample)
@@ -519,6 +569,7 @@ int v51_host_test(const char *root, const char *out, lw_system_t *system)
         }
     }
 
+    chinese_input(out);
     lw_v5_reminders_open();
     screenshot(out, "14-todo-list");
     tap(861, 535);

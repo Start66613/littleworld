@@ -50,6 +50,8 @@ add_executable(LittleWorldAnniversary
     ${LW_COMPONENTS}/lw_ui/src/lw_v51_glass.c
     ${LW_COMPONENTS}/lw_ui/src/lw_v51_motion.c
     ${LW_COMPONENTS}/lw_ui/src/lw_v51_perf.c
+    ${LW_COMPONENTS}/lw_ui/src/lw_v51_ime.c
+    ${LW_COMPONENTS}/lw_ui/src/lw_v51_pinyin_dict.c
     ${LW_COMPONENTS}/lw_ui/src/lw_v51_room.c
     ${LW_COMPONENTS}/lw_ui/src/lw_v5.c
     ${LW_COMPONENTS}/lw_ui/src/lw_v5_photo.c

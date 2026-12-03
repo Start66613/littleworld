@@ -1,9 +1,9 @@
-idf_build_get_property(lw_legacy_firmware LW_LEGACY_FIRMWARE)
+﻿idf_build_get_property(lw_legacy_firmware LW_LEGACY_FIRMWARE)
 if(NOT lw_legacy_firmware)
     idf_component_register(
         SRCS "src/lw_assets.c" "src/lw_pack.c" "src/lw_sprite.c"
              "src/lw_v51_room.c" "src/lw_v51_glass.c" "src/lw_v51_gift.c" "src/lw_v51_controls.c"
-             "src/lw_v51_motion.c" "src/lw_v51_perf.c"
+             "src/lw_v51_motion.c" "src/lw_v51_perf.c" "src/lw_v51_ime.c" "src/lw_v51_pinyin_dict.c"
              "src/lw_v5.c" "src/lw_v5_photo.c" "src/lw_v5_reminders.c"
              "src/lw_v5_reminders_ui.c" "src/lw_ui_clock.c"
              "fonts/lw_font_18.c" "fonts/lw_font_22.c" "fonts/lw_font_28.c"

@@ -1,5 +1,6 @@
 /* Reminder presentation for Little World Anniversary Edition. SPDX-License-Identifier: MIT */
 #include "lw_v5_reminders_ui.h"
+#include "lw_v51_ime.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -393,32 +394,24 @@ static void clear_title(lv_event_t *event)
     update_title();
 }
 
+static void ime_done(void *context, const char *text)
+{
+    (void)context;
+    snprintf(s_fields.title, sizeof(s_fields.title), "%s", text != NULL ? text : "");
+    s_fields.keys_title = NULL;
+    s_keyboard = NULL;
+    update_title();
+    if (s_fields.status != NULL) lv_label_set_text(s_fields.status, "");
+}
+
 static void open_keyboard(lv_event_t *event)
 {
     (void)event;
-    if (s_keyboard != NULL) return;
-    static const char *const keys[] = {
-        "日", "常", "工", "作", "学", "习", "休", "息", "吃", "饭", "喝", "水",
-        "起", "床", "睡", "觉", "服", "药", "运", "动", "散", "步", "打", "电",
-        "话", "买", "菜", "交", "费", "预", "约", "会", "议", "课", "程", "出",
-        "门", "回", "家", "带", "伞", "还", "书", "听", "取", "快", "递", "送",
-        "生", "纪", "念", "看", "影", "倒", "垃", "圾", "浇", "花", "记", "得",
-        "早", "中", "晚", "上", "下", "好", "加", "油", "别", "忘", "拿", "给",
-    };
-    track(&s_keyboard, box(s_editor, 0, 0, 1024, 600, PAPER, 0));
-    lv_obj_add_flag(s_keyboard, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_t *heading = label(s_keyboard, "自定义标题", 72, 41, 430, &lw_font_28, INK);
-    lw_v51_motion_enter(heading, LW_V51_MOTION_X, 13, 115);
-    s_fields.keys_title = label(s_keyboard, s_fields.title, 72, 99, 860, lw_v5_body_font(), INK);
-    lv_label_set_long_mode(s_fields.keys_title, LV_LABEL_LONG_DOT);
-    box(s_keyboard, 72, 142, 880, 1, LINE, 0);
-    for (unsigned i = 0; i < sizeof(keys) / sizeof(keys[0]); ++i) {
-        button(s_keyboard, keys[i], 72 + (int)(i % 12u) * 74, 159 + (int)(i / 12u) * 54,
-               64, 47, &lw_font_22, false, key_input, (void *)keys[i]);
-    }
-    button(s_keyboard, "清空", 72, 514, 106, 49, &lw_font_18, false, clear_title, NULL);
-    button(s_keyboard, "退格", 190, 514, 106, 49, &lw_font_18, false, key_input, NULL);
-    button(s_keyboard, "完成", 828, 514, 124, 49, &lw_font_22, true, dismiss, &s_keyboard);
+    if (s_keyboard != NULL || lw_v51_ime_active()) return;
+    /* The grid of seventy-two characters is gone: it could only ever spell the
+     * words we guessed in advance. The sheet behind this call is a real pinyin
+     * input, so any reminder can be typed. */
+    lw_v51_ime_open(s_editor, s_fields.title, "写一句提醒，比如 给花浇水", ime_done, NULL);
 }
 
 static void update_values(void)

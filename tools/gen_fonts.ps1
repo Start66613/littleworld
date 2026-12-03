@@ -68,12 +68,21 @@ $symbols = -join ((32..126) | ForEach-Object { [char]$_ })
 $symbols += [char]0x00B7 + [char]0x00D7 + [char]0x00B0 + [char]0x2103 + [char]0x2026
 $charsetSymbols = Join-Path $genDir 'charset-symbols.txt'
 [System.IO.File]::WriteAllText($charsetSymbols, $symbols, (New-Object System.Text.UTF8Encoding($false)))
+$imeFile = Join-Path $projectRoot 'tools/charset_ime.txt'
+$uniqueBody = $unique
+if (Test-Path -LiteralPath $imeFile) {
+    $ime = [System.IO.File]::ReadAllText($imeFile, [System.Text.Encoding]::UTF8)
+    $extra = -join ($ime.ToCharArray() | Where-Object { $uniqueBody.IndexOf($_) -lt 0 })
+    $uniqueBody += $extra
+}
+$charsetBody = Join-Path $genDir 'charset-body.txt'
+[System.IO.File]::WriteAllText($charsetBody, $uniqueBody, (New-Object System.Text.UTF8Encoding($false)))
 [System.IO.File]::WriteAllText($charsetFile, $unique, (New-Object System.Text.UTF8Encoding($false)))
 [System.IO.File]::WriteAllText($charsetEmpty, '', (New-Object System.Text.UTF8Encoding($false)))
 
 $jobs = @(
     @{ Name = 'lw_font_18'; Size = 18; Font = $bodyFont; Charset = $charsetFile },
-    @{ Name = 'lw_font_22'; Size = 22; Font = $bodyFont; Charset = $charsetFile },
+    @{ Name = 'lw_font_22'; Size = 22; Font = $bodyFont; Charset = $charsetBody },
     @{ Name = 'lw_font_28'; Size = 28; Font = $bodyFont; Charset = $charsetFile },
     @{ Name = 'lw_font_44'; Size = 44; Font = $bold; Charset = $charsetSymbols },
     @{ Name = 'lw_font_88'; Size = 88; Font = $regular; Charset = $charsetSymbols }

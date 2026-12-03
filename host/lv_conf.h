@@ -24,6 +24,17 @@
 #define LV_USE_FS_MEMFS 1
 #define LV_FS_MEMFS_LETTER 'M'
 
+/* Chinese input: the pinyin IME is compiled in and fed by our own dictionary
+ * (lw_v51_pinyin_dict.c), so the built-in demo table stays out. */
+#define LV_USE_IME_PINYIN 1
+#define LV_IME_PINYIN_USE_DEFAULT_DICT 0
+#define LV_IME_PINYIN_CAND_TEXT_NUM 6
+
+/* The writing sheet needs both widgets; LVGL leaves them off unless asked. */
+#define LV_USE_KEYBOARD 1
+#define LV_USE_TEXTAREA 1
+#define LV_USE_BUTTON 1
+
 #define LV_USE_FLEX 1
 #define LV_USE_GRID 1
 
