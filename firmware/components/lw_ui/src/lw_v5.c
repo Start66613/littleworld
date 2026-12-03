@@ -381,8 +381,15 @@ static void page_head(const char *title)
     ui.controls[LW_V5_BACK] = button(ui.page, "返回", 28, 22, 96, 50,
                                     PAPER, SOFT, show_event, LW_V5_HOME);
     lv_obj_t *heading = label(ui.page, title, &lw_font_28, 146, 32, 600, INK);
-    if (ui.home_mode) lw_v51_motion_enter(heading, LW_V51_MOTION_X, 17, 140);
-    box(ui.page, 40, 86, 944, 1, LINE, 0);
+    lv_obj_t *rule = box(ui.page, 40, 86, 944, 1, LINE, 0);
+    if (ui.home_mode) {
+        lw_v51_motion_enter(heading, LW_V51_MOTION_X, 17, 140);
+        lw_v51_motion_enter(ui.controls[LW_V5_BACK], LW_V51_MOTION_X, -12, 130);
+        /* The rule draws itself across the page. A one-pixel bar costs a few
+         * thousand pixels per step, which is why the page body cannot do this
+         * but the line under its title can. */
+        lw_v51_motion_grow(rule, 944, 190);
+    }
 }
 
 static lv_obj_t *nav(const char *text, icon_t which, int x,
