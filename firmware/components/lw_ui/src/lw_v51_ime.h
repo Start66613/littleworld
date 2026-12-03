@@ -20,4 +20,7 @@ lv_obj_t *lw_v51_ime_keyboard(void);
 /* The text area the sheet writes into; NULL when closed. */
 lv_obj_t *lw_v51_ime_field(void);
 
+/* True when the typing font came from the card rather than the built-in subset. */
+bool lw_v51_ime_uses_card_font(void);
+
 void lw_v51_ime_close(void);

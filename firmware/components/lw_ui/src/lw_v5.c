@@ -137,6 +137,11 @@ static lw_date_t anniversary_date(void)
 
 lw_date_t lw_v5_anniversary_start(void) { return anniversary_date(); }
 
+const char *lw_v5_resource_root(void)
+{
+    return ui.resource_root;
+}
+
 const lv_font_t *lw_v5_body_font(void)
 {
 #if LV_USE_FS_MEMFS

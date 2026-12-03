@@ -225,6 +225,7 @@ static void chinese_input(const char *out)
      * the pick reaches the field. */
     tap(197, 270);   /* take the first candidate */
     v5_host_test_advance(150);
+    expect(lw_v51_ime_uses_card_font(), "the typing font comes from ime.ttf on the card");
     lv_obj_t *typed = lw_v51_ime_field();
     const char *composed = typed != NULL ? lv_textarea_get_text(typed) : "";
     expect(composed != NULL && strncmp(composed, "你", strlen("你")) == 0,

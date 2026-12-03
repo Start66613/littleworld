@@ -31,6 +31,10 @@
 #define LV_IME_PINYIN_CAND_TEXT_NUM 6
 
 /* The writing sheet needs both widgets; LVGL leaves them off unless asked. */
+#define LV_USE_TINY_TTF 1
+
+#define LV_TINY_TTF_FILE_SUPPORT 1
+
 #define LV_USE_KEYBOARD 1
 #define LV_USE_TEXTAREA 1
 #define LV_USE_BUTTON 1

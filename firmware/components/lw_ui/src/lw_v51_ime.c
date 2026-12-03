@@ -13,6 +13,27 @@
 #include "lw_v51_ime.h"
 
 #include <stdio.h>
+#include <stdlib.h>
+
+#include "lw_v5.h"
+#include "lw_theme.h"
+
+#if defined(ESP_PLATFORM)
+#include "esp_heap_caps.h"
+#endif
+
+#if LV_USE_TINY_TTF
+#include "src/libs/tiny_ttf/lv_tiny_ttf.h"
+#endif
+
+#include "lw_v5.h"
+#include "lw_theme.h"
+
+#if LV_USE_TINY_TTF
+#include "src/libs/tiny_ttf/lv_tiny_ttf.h"
+#endif
+
+#include <stdio.h>
 
 #include "lw_assets.h"
 #include "lw_theme.h"
@@ -28,6 +49,60 @@ extern lv_pinyin_dict_t lw_v51_pinyin_dict[];
 #define KEYBOARD_H 300
 #define CANDIDATE_H 56
 #define TITLE_BYTES 128
+
+
+/* The typing vocabulary lives on the card as a 1 MB TTF subset; flash only
+ * carries the characters the interface itself prints. The file is read with
+ * plain stdio and handed to LVGL as memory: lv_fs would need a drive letter
+ * that neither the host nor the device configures, and the buffer has to stay
+ * alive anyway because tiny_ttf keeps pointing into it. */
+static const uint8_t *ime_ttf_bytes;
+
+static const lv_font_t *ime_font(void)
+{
+    static const lv_font_t *cached;
+    static bool tried;
+    if (!tried) {
+        tried = true;
+        cached = NULL;
+#if LV_USE_TINY_TTF
+        const char *root = lw_v5_resource_root();
+        if (root != NULL) {
+            char path[256];
+            lv_snprintf(path, sizeof(path), "%s/ime.ttf", root);
+            FILE *file = fopen(path, "rb");
+            if (file != NULL) {
+                long size = 0;
+                if (fseek(file, 0, SEEK_END) == 0) {
+                    size = ftell(file);
+                }
+                rewind(file);
+                if (size > 0) {
+#if defined(ESP_PLATFORM)
+                    uint8_t *buffer = heap_caps_malloc((size_t)size, MALLOC_CAP_SPIRAM);
+#else
+                    uint8_t *buffer = malloc((size_t)size);
+#endif
+                    if (buffer != NULL && fread(buffer, 1, (size_t)size, file) == (size_t)size) {
+                        ime_ttf_bytes = buffer;
+                        cached = lv_tiny_ttf_create_data(buffer, (size_t)size, 22);
+                    }
+                }
+                fclose(file);
+            }
+        }
+#endif
+        if (cached == NULL) {
+            cached = lw_v5_body_font();
+        }
+    }
+    return cached;
+}
+
+bool lw_v51_ime_uses_card_font(void)
+{
+    return ime_font() != lw_v5_body_font();
+}
 
 static lv_obj_t *sheet;
 static lv_obj_t *keyboard;
@@ -132,7 +207,7 @@ void lw_v51_ime_open(lv_obj_t *parent, const char *initial, const char *hint,
     lv_textarea_set_one_line(field, true);
     lv_textarea_set_max_length(field, TITLE_BYTES - 1);
     lv_textarea_set_placeholder_text(field, hint != NULL ? hint : "说点什么");
-    lv_obj_set_style_text_font(field, lw_v5_body_font(), 0);
+    lv_obj_set_style_text_font(field, ime_font(), 0);
     lv_obj_set_style_radius(field, 12, 0);
     lv_obj_set_style_bg_color(field, lv_color_hex(0xffffff), 0);
     lv_obj_set_style_text_color(field, lv_color_hex(0x51362d), 0);
@@ -158,7 +233,7 @@ void lw_v51_ime_open(lv_obj_t *parent, const char *initial, const char *hint,
     lv_ime_pinyin_set_mode(ime, LV_IME_PINYIN_MODE_K26);
     candidates = lv_ime_pinyin_get_cand_panel(ime);
     if (candidates != NULL) {
-        lv_obj_set_style_text_font(candidates, lw_v5_body_font(), 0);
+        lv_obj_set_style_text_font(candidates, ime_font(), 0);
         lv_obj_set_pos(candidates, 0, KEYBOARD_Y - CANDIDATE_H);
         lv_obj_set_size(candidates, SHEET_W, CANDIDATE_H);
     }

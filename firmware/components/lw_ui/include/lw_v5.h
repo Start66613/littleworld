@@ -42,6 +42,9 @@ lv_obj_t *lw_v5_control(lw_v5_control_t control);
 lv_obj_t *lw_v5_letter_scroll(void);
 const lv_font_t *lw_v5_body_font(void);
 
+/* Where the SD card content lives; the typing font is read from there. */
+const char *lw_v5_resource_root(void);
+
 /* Diagnostics for the real simulator. Zero bytes means no decoded photo. */
 unsigned lw_v5_photo_index(void);
 size_t lw_v5_photo_bytes(void);
