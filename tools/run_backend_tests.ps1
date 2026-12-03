@@ -64,6 +64,7 @@ $common = @(
     (Join-Path $root 'firmware/components/lw_net/src/lw_time_service.c'),
     (Join-Path $root 'firmware/components/lw_net/src/lw_audio.c'),
     (Join-Path $root 'firmware/components/lw_net/src/lw_services.c'),
+    (Join-Path $root 'firmware/components/lw_net/src/lw_wifi_store.c'),
     (Join-Path $root 'tests/host/lw_net_esp_stub.c')
 )
 

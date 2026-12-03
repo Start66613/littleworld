@@ -16,12 +16,12 @@ enum { PAPER = 0xfff8ef, SOFT = 0xece0d3, INK = 0x382b25, MUTED = 0x68594f, AMBE
 typedef enum { VIEW_CONTROLS, VIEW_WIFI, VIEW_PASSWORD } view_t;
 typedef enum {
     CLOSE, OPEN_WIFI, BACK_WIFI, BACK_CONTROLS, WIFI_SWITCH, SCAN,
-    DISCONNECT, CONNECT, SHOW_PASSWORD, MUTE, NIGHT, TIME, BLANK, MUSIC, SYNC, AP_FIRST = 32
+    DISCONNECT, CONNECT, SHOW_PASSWORD, MUTE, NIGHT, TIME, BLANK, MUSIC, SYNC, FORGET, AP_FIRST = 32
 } command_t;
 
 static struct {
     lv_obj_t *overlay, *panel, *note, *summary, *password, *slider_label[2];
-    lv_obj_t *wifi_toggle, *scan_button, *disconnect_button, *sync_button, *password_toggle;
+    lv_obj_t *wifi_toggle, *scan_button, *disconnect_button, *forget_button, *sync_button, *password_toggle;
     lv_obj_t *list_title, *rows;
     lw_network_t drawn_networks[8];
     unsigned drawn_count;
@@ -290,10 +290,19 @@ static void refresh_wifi(void)
     set_button(c.wifi_toggle, system->wifi_enabled ? "关闭无线" : "开启无线", supported, true);
     set_button(c.scan_button, system->wifi == LW_WIFI_SCANNING ? "扫描中" : "重新扫描",
                system->wifi_enabled && !busy, true);
+    /* The bottom row keeps all four buttons and greys out what cannot be used.
+     * A button that appears and disappears drags its neighbours sideways, which
+     * reads as a layout glitch rather than as "not available right now". */
     set_button(c.disconnect_button, system->wifi == LW_WIFI_CONNECTING ? "取消连接" : "断开",
-               true, system->wifi == LW_WIFI_CONNECTING || system->ip[0]);
-    set_button(c.sync_button, "网络校时", system->wifi_clock != LW_WIFI_CLOCK_SYNCING,
-               system->wifi == LW_WIFI_CONNECTED && system->ip[0] && c.hooks->sync_time != NULL);
+               system->wifi == LW_WIFI_CONNECTING || system->ip[0] != '\0', true);
+    /* Only meaningful once a join succeeded: that is when the network is
+     * written to flash (see lw_wifi_store). Erasing it here keeps the next
+     * boot from walking back into a network the user rejected. */
+    set_button(c.forget_button, "忘记网络", system->wifi_enabled && !busy, true);
+    set_button(c.sync_button, "网络校时",
+               system->wifi_clock != LW_WIFI_CLOCK_SYNCING && system->wifi == LW_WIFI_CONNECTED &&
+                   system->ip[0] != '\0' && c.hooks->sync_time != NULL,
+               c.hooks->sync_time != NULL);
     if (!system->wifi_issue) note(clock_status());
     else if (system->wifi != LW_WIFI_FAILED) note(issue_text(system->wifi_issue));
     else note("");
@@ -311,9 +320,10 @@ static void draw_wifi(void)
     lv_obj_add_flag(c.rows, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_set_scroll_dir(c.rows, LV_DIR_VER);
     lv_obj_set_scrollbar_mode(c.rows, LV_SCROLLBAR_MODE_AUTO);
-    c.scan_button = button(c.panel, "", 34, 411, 150, 51, SCAN, true);
-    c.disconnect_button = button(c.panel, "", 204, 411, 150, 51, DISCONNECT, false);
-    c.sync_button = button(c.panel, "", 374, 411, 154, 51, SYNC, false);
+    c.scan_button = button(c.panel, "", 28, 411, 118, 51, SCAN, true);
+    c.disconnect_button = button(c.panel, "", 157, 411, 118, 51, DISCONNECT, false);
+    c.forget_button = button(c.panel, "", 286, 411, 118, 51, FORGET, false);
+    c.sync_button = button(c.panel, "", 415, 411, 118, 51, SYNC, false);
     c.note = label(c.panel, "", &lw_font_18, 36, 468, 488, AMBER);
     c.drawn_count = 9;
     refresh_wifi();
@@ -438,6 +448,11 @@ static void command(lv_event_t *event)
         lw_system_wifi_disconnect(c.system, false);
         refresh_wifi();
         break;
+    case FORGET:
+        lw_system_wifi_disconnect(c.system, true);
+        refresh_wifi();
+        note("已忘记这个网络，下次开机不再自动连接");
+        break;
     case CONNECT:
         if (c.password != NULL) connect_password();
         break;
@@ -504,7 +519,11 @@ void lw_v51_controls_open(lv_obj_t *parent, lw_system_t *system, const lw_v51_co
     lv_obj_add_event_cb(c.overlay, dismiss_outside, LV_EVENT_CLICKED, NULL);
     lv_obj_add_event_cb(c.overlay, swipe_close, LV_EVENT_GESTURE, NULL);
     c.panel = box(c.overlay, 431, 46, 561, 508, PAPER, 24);
-    lv_obj_set_style_bg_opa(c.panel, LV_OPA_90, 0);
+    /* The panel used to sit at 90% opacity, which made every frame of the
+ * entry slide re-blend the whole card against the room behind it. At
+ * COVER the card draws once per frame instead of blending: same look on
+ * the paper colour, a third of the cost. */
+    lv_obj_set_style_bg_opa(c.panel, LV_OPA_COVER, 0);
     lv_obj_add_flag(c.panel, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_GESTURE_BUBBLE);
     render(VIEW_CONTROLS);
     lw_v51_motion_enter(c.panel, LW_V51_MOTION_Y, -14, 140);

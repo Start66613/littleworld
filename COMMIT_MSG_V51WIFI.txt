@@ -1,0 +1,28 @@
+feat(v5.1): remember the network, forget it on request, and stop re-blending the panel
+
+Three things the Wi-Fi page and the control centre were getting wrong, all of
+them visible to whoever used the device rather than to a test.
+
+Remembering: nothing was persisted, so every boot began with an empty list and
+the password had to be typed again. lw_wifi_store keeps the SSID and password
+in NVS (static memory on the host), written only when the link reports
+LW_WIFI_CONNECTED for the network that was actually asked for - storing on the
+request would happily save a wrong password. The bridge gains
+lw_system_wifi_bridge_rejoin(), called from the capability timer so the radio
+still does not start during boot: a rejoin is one more request, not a new
+start-up path.
+
+Forgetting: lw_system_wifi_bridge_disconnect(context, forget) cast forget to
+void, so "forget network" only disconnected. It now erases the store, and the
+Wi-Fi page has a fourth button for it. The bottom row keeps all four buttons
+and greys out the unusable ones, because a button that disappears drags its
+neighbours sideways.
+
+Redrawing: the control centre panel sat at 90% opacity, which made every frame
+of its entry slide blend the 500x486 card against the room behind it. At COVER
+the card is drawn once per frame instead. Host trace: controls-open 2287 ->
+1328 us mean, 4967 -> 3077 us max, with no visible difference on the paper
+colour.
+
+Host: 70/0 on --home-test, backend green (Wi-Fi bridge 95 checks, including
+three new ones for remember/forget/rejoin).

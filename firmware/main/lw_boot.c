@@ -348,9 +348,22 @@ static void publish_wifi(void)
     lw_system_wifi_bridge_sync(&s_wifi_bridge, &s_system, &s_services, lw_services_now_ms());
 }
 
+/* The radio is not started during boot: esp_wifi_init() spends 2.2 s inside the
+ * C6 handshake and races the console/newlib allocation for internal RAM (see
+ * "wifi: link starts on demand"). Rejoining a remembered network waits for the
+ * first UI tick instead, so the desktop is already on screen and the request
+ * goes through the worker task rather than blocking this one. */
+static bool s_rejoin_tried;
+
 static void caps_timer_cb(lv_timer_t *timer)
 {
     (void)timer;
+    if (!s_rejoin_tried) {
+        s_rejoin_tried = true;
+        if (lw_system_wifi_bridge_rejoin(&s_wifi_bridge, &s_services)) {
+            ESP_LOGI(TAG, "wifi: rejoining the remembered network");
+        }
+    }
     publish_wifi();
 #if CONFIG_LW_BOOT_MODE_OS_V2
     publish_capabilities();

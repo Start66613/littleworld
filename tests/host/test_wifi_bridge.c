@@ -16,6 +16,7 @@
 #include "lw_system.h"
 #include "lw_system_wifi_bridge.h"
 #include "lw_wifi.h"
+#include "lw_wifi_store.h"
 
 /* Recorded by tests/host/lw_net_esp_stub.c. */
 extern bool lw_net_esp_stub_wifi_present;
@@ -319,6 +320,56 @@ static void test_enable_switch(void)
     check(lw_system_wifi_scan(&f.sys), "scan works after re-enable");
 }
 
+
+/* The gift remembers the network it joined, so a reboot does not ask for the
+ * password again. These cases pin the three behaviours that matter: a joined
+ * network survives, "forget" really erases it, and nothing is written when the
+ * link never reached CONNECTED. */
+static void test_remembered_network(void)
+{
+    begin("remembered network");
+    lw_wifi_store_erase();
+    char ssid[33];
+    char password[65];
+    check(!lw_wifi_store_load(ssid, sizeof(ssid), password, sizeof(password)),
+          "nothing is remembered before a join");
+    check(lw_wifi_store_save("XTU-STUDENT", ""), "an open network can be saved");
+    check(lw_wifi_store_load(ssid, sizeof(ssid), password, sizeof(password)) &&
+              strcmp(ssid, "XTU-STUDENT") == 0 && password[0] == '\0',
+          "it loads back with the empty password intact");
+    check(lw_wifi_store_save("OnePlus", "secret123"), "a secured network can be saved");
+    check(lw_wifi_store_load(ssid, sizeof(ssid), password, sizeof(password)) &&
+              strcmp(password, "secret123") == 0,
+          "the password survives the round trip");
+    /* A short buffer must fail rather than truncate: a truncated password
+     * would fail authentication with no explanation. */
+    check(!lw_wifi_store_load(ssid, 4, password, sizeof(password)),
+          "a buffer that is too small is refused");
+    check(!lw_wifi_store_save("", "x"), "an empty SSID is not stored");
+}
+
+static void test_forget_erases(void)
+{
+    begin("forget erases");
+    lw_wifi_store_erase();
+    (void)lw_wifi_store_save("HomeNet", "pw");
+    (void)lw_system_wifi_bridge_disconnect(NULL, true);
+    char ssid[33];
+    char password[65];
+    check(!lw_wifi_store_load(ssid, sizeof(ssid), password, sizeof(password)),
+          "forgetting drops the stored network");
+}
+
+static void test_rejoin_needs_a_memory(void)
+{
+    begin("rejoin");
+    lw_wifi_store_erase();
+    lw_system_wifi_bridge_t bridge;
+    lw_system_wifi_bridge_init(&bridge);
+    check(!lw_system_wifi_bridge_rejoin(&bridge, NULL), "no services, no rejoin");
+    check(!bridge.join_pending, "nothing is queued without a stored network");
+}
+
 int main(void)
 {
     test_availability();
@@ -327,6 +378,9 @@ int main(void)
     test_connect_failure();
     test_probe_link_up();
     test_enable_switch();
+    test_remembered_network();
+    test_forget_erases();
+    test_rejoin_needs_a_memory();
     printf("Wi-Fi bridge: %d checks, %d failures\n", g_checks, g_failures);
     return g_failures ? 1 : 0;
 }

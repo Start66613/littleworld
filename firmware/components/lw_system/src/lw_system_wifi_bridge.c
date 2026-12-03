@@ -4,10 +4,24 @@
 #include <string.h>
 
 #include "lw_net_esp.h"
+#include "lw_wifi_store.h"
 
 void lw_system_wifi_bridge_init(lw_system_wifi_bridge_t *bridge)
 {
     memset(bridge, 0, sizeof(*bridge));
+}
+
+/* Remembers a join only after the link says CONNECTED, and erases it when the
+ * user forgets the network. The store owns the flash details; this layer owns
+ * the timing. */
+static void remember_if_joined(lw_system_wifi_bridge_t *bridge, const lw_net_status_t *snapshot,
+                               lw_wifi_status_t state)
+{
+    if (!bridge->join_pending || state != LW_WIFI_CONNECTED) return;
+    if (strcmp(snapshot->ssid, bridge->join_ssid) != 0) return;
+    if (lw_wifi_store_save(bridge->join_ssid, bridge->join_password)) {
+        bridge->join_pending = false;
+    }
 }
 
 static bool enable(void *context, bool enabled)
@@ -26,9 +40,24 @@ bool lw_system_wifi_bridge_connect(void *context, const char *ssid, const char *
            lw_services_connect(context, ssid, password, lw_services_now_ms());
 }
 
+bool lw_system_wifi_bridge_rejoin(lw_system_wifi_bridge_t *bridge, lw_services_t *services)
+{
+    if (bridge == NULL || services == NULL) return false;
+    char ssid[LW_WIFI_SSID_MAX];
+    char password[LW_WIFI_PASS_MAX];
+    if (!lw_wifi_store_load(ssid, sizeof(ssid), password, sizeof(password))) return false;
+    const uint32_t now = lw_services_now_ms();
+    if (!lw_services_wifi_enable(services, true, now)) return false;
+    if (!lw_services_connect(services, ssid, password, now)) return false;
+    strcpy(bridge->join_ssid, ssid);
+    strcpy(bridge->join_password, password);
+    bridge->join_pending = true;
+    return true;
+}
+
 bool lw_system_wifi_bridge_disconnect(void *context, bool forget)
 {
-    (void)forget;
+    if (forget) lw_wifi_store_erase();
     return context != NULL && lw_services_disconnect(context, lw_services_now_ms());
 }
 
@@ -121,6 +150,7 @@ void lw_system_wifi_bridge_sync(lw_system_wifi_bridge_t *bridge, lw_system_t *sy
     const lw_wifi_clock_t clock = wifi_clock(&snapshot);
     const char *ip = state == LW_WIFI_CONNECTED || state == LW_WIFI_SCANNING ? snapshot.ip : "";
     const char *name = state == LW_WIFI_CONNECTED || state == LW_WIFI_CONNECTING || ip[0] ? snapshot.ssid : "";
+    remember_if_joined(bridge, &snapshot, state);
     bool changed = update_scan_list(bridge, system, &snapshot);
     changed |= state != system->wifi || issue != system->wifi_issue || clock != system->wifi_clock ||
                snapshot.wifi_enabled != system->wifi_enabled || snapshot.wifi_backend != system->backend.network_available ||
