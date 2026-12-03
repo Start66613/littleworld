@@ -97,17 +97,12 @@ static struct {
     lv_obj_t *mote[ROOM_MOTES];
     int16_t mote_x[ROOM_MOTES];
     int8_t mote_dx[ROOM_MOTES];
-    /* Two breathing light pools: the lamp by the sofa and the moon through
-     * the window. They are what keeps the room alive between sprite frames. */
-    lv_obj_t *lamp_glow;
-    lv_obj_t *moon_glow;
     void (*action)(lw_v51_room_action_t);
     lw_v5_reminder_room_row_t todos[TODO_LIMIT];
     unsigned todo_count;
     char painted[6];
     lv_point_t pressed_at;
-    uint32_t pose_elapsed, pose_updated, pose_requested, dock_opened, mote_updated, scene_polled,
-        glow_updated;
+    uint32_t pose_elapsed, pose_updated, pose_requested, dock_opened, mote_updated, scene_polled;
     const lv_image_dsc_t *scene_image;
     uint8_t mote_index;
     uint32_t pair_holds;
@@ -620,33 +615,6 @@ static void paint_scene(room_variant_t variant)
     }
 }
 
-/* Two light pools breathe out of phase: the lamp warms and dims over five
- * seconds, the moon answers slower and cooler. One pool per tick, because a
- * blob costs its own area to repaint and both at once doubled the budget for
- * no visible gain. */
-static void breathe_light(void)
-{
-    if (lv_tick_elaps(room.glow_updated) < 600) return;
-    room.glow_updated = lv_tick_get();
-    const uint32_t now = room.glow_updated;
-    const bool lamp_turn = (now / 600u) % 2u == 0u;
-    const uint32_t lamp_phase = now % 5000u;
-    const uint32_t moon_phase = (now + 2600u) % 7000u;
-    const uint32_t lamp_level = lamp_phase < 2500u ? lamp_phase / 25u : (5000u - lamp_phase) / 25u;
-    const uint32_t moon_level = moon_phase < 3500u ? moon_phase / 35u : (7000u - moon_phase) / 35u;
-    const bool dark = room.variant == ROOM_DARK;
-    if (lamp_turn && room.lamp_glow != NULL) {
-        const uint32_t base = dark ? 30u : 16u;
-        lv_obj_set_style_bg_opa(room.lamp_glow,
-                                (lv_opa_t)(base + lamp_level * (dark ? 34u : 18u) / 100u), 0);
-    }
-    if (!lamp_turn && room.moon_glow != NULL) {
-        const uint32_t base = dark ? 18u : 8u;
-        lv_obj_set_style_bg_opa(room.moon_glow,
-                                (lv_opa_t)(base + moon_level * (dark ? 30u : 14u) / 100u), 0);
-    }
-}
-
 static void drift_mote(void)
 {
     if (lv_tick_elaps(room.mote_updated) < MOTE_STEP_MS / ROOM_MOTES) return;
@@ -734,7 +702,6 @@ static void motion_tick(lv_timer_t *timer)
     /* Motes drift in the moonlight too: at night they are the only thing that
      * keeps the room from looking like a screenshot. */
     drift_mote();
-    breathe_light();
 }
 
 void lw_v51_room_set_embedded(const uint8_t *background, size_t background_bytes,
@@ -763,11 +730,6 @@ bool lw_v51_room_mount(lv_obj_t *parent, const char *root, void (*action)(lw_v51
     lv_obj_add_event_cb(room.container, input, LV_EVENT_PRESS_LOST, NULL);
     lv_obj_add_event_cb(room.container, input, LV_EVENT_RELEASED, NULL);
     room.background = image(room.container, 0, 0, NULL);
-    /* Created right after the painted room and before anything else, so the
-     * glow sits on the walls and behind the couple, the frame and the clock.
-     * Only opacity is animated: a small blob repaints a small area. */
-    room.moon_glow = panel(room.container, 40, 62, 164, 164, 0x9fc4ff, 10, LV_RADIUS_CIRCLE);
-    room.lamp_glow = panel(room.container, 686, 142, 128, 128, 0xffd9a0, 22, LV_RADIUS_CIRCLE);
     for (int i = 0; i < ROOM_MOTES; ++i) {
         room.mote_x[i] = 242 + i * 33;
         room.mote_dx[i] = i % 2 ? -1 : 1;
