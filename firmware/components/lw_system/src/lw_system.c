@@ -23,7 +23,9 @@ void lw_system_init(lw_system_t *s,const lw_system_backend_t *backend)
     s->prefs=(lw_preferences_t){72,40,0,0,false,false,true};
     uint8_t bytes[LW_SYS_PREF_BYTES]; lw_preferences_t loaded;
     if (s->backend.load && s->backend.load(s->backend.context,bytes) && lw_system_decode(&loaded,bytes)) s->prefs=loaded;
-    s->wifi_enabled=true; s->wifi=s->backend.network_available ? LW_WIFI_IDLE : LW_WIFI_UNSUPPORTED; s->revision=1;
+    s->wifi_enabled = s->backend.network_available;
+    s->wifi = s->wifi_enabled ? LW_WIFI_IDLE : s->backend.wifi_enable ? LW_WIFI_OFF : LW_WIFI_UNSUPPORTED;
+    s->revision = 1;
     if (s->backend.brightness) (void)s->backend.brightness(s->backend.context,s->prefs.brightness);
     if (s->backend.volume) (void)s->backend.volume(s->backend.context,s->prefs.volume,s->prefs.muted);
 }
@@ -55,30 +57,32 @@ bool lw_system_save(lw_system_t *s)
 }
 void lw_system_wifi_enable(lw_system_t *s,bool on)
 {
-    if (!on) lw_system_wifi_disconnect(s,false);
-    if (on && !s->backend.network_available && s->backend.wifi_wake &&
-        s->backend.wifi_wake(s->backend.context)) {
-        s->backend.network_available = true;
-        s->revision++;
+    if (s->wifi_enabled == on) return;
+    if (!s->backend.simulated && (!s->backend.wifi_enable ||
+        !s->backend.wifi_enable(s->backend.context, on))) return;
+    s->wifi_enabled = on;
+    s->wifi_issue = LW_WIFI_ISSUE_NONE;
+    s->network_ms = 0;
+    s->wifi = !on ? LW_WIFI_OFF : s->backend.network_available ? LW_WIFI_IDLE : LW_WIFI_STARTING;
+    if (!on) {
+        s->ssid[0] = s->ip[0] = '\0';
+        s->network_count = 0;
     }
-    s->wifi_enabled=on; s->wifi=!on ? LW_WIFI_OFF : s->backend.network_available ? LW_WIFI_IDLE : LW_WIFI_UNSUPPORTED;
-    s->revision++;
+    ++s->revision;
 }
+
 bool lw_system_wifi_scan(lw_system_t *s)
 {
-    if (!s->wifi_enabled) return false;
-    if (!s->backend.network_available && s->backend.wifi_wake) {
-        /* First ask from the user switches the link on; the call blocks while
-         * the C6 answers, which is why it is not done during boot. */
-        if (!s->backend.wifi_wake(s->backend.context)) return false;
-        s->backend.network_available = true;
-        if (s->wifi==LW_WIFI_UNSUPPORTED || s->wifi==LW_WIFI_OFF) s->wifi=LW_WIFI_IDLE;
-        s->revision++;
-    }
-    if (!s->backend.network_available || s->wifi==LW_WIFI_CONNECTING) return false;
-    if (!s->backend.simulated && (!s->backend.wifi_scan || !s->backend.wifi_scan(s->backend.context))) return false;
-    s->wifi=LW_WIFI_SCANNING; s->network_ms=0; s->revision++; return true;
+    if (!s->wifi_enabled || s->wifi == LW_WIFI_SCANNING || s->wifi == LW_WIFI_CONNECTING) return false;
+    if (!s->backend.simulated &&
+        (!s->backend.wifi_scan || !s->backend.wifi_scan(s->backend.context))) return false;
+    if (s->wifi != LW_WIFI_STARTING) s->wifi = LW_WIFI_SCANNING;
+    s->wifi_issue = LW_WIFI_ISSUE_NONE;
+    s->network_ms = 0;
+    ++s->revision;
+    return true;
 }
+
 void lw_system_scan_result(lw_system_t *s,const lw_network_t *aps,unsigned count)
 {
     if (!s->wifi_enabled || s->wifi!=LW_WIFI_SCANNING || (!aps && count)) return;
@@ -86,18 +90,40 @@ void lw_system_scan_result(lw_system_t *s,const lw_network_t *aps,unsigned count
     for (unsigned i=0;i<s->network_count;i++) { s->networks[i]=aps[i]; s->networks[i].ssid[32]=0; }
     s->wifi=s->ssid[0] ? LW_WIFI_CONNECTED : LW_WIFI_IDLE; s->revision++;
 }
+bool lw_system_wifi_password_valid(const lw_network_t *ap, const char *password)
+{
+    if (ap == NULL || password == NULL) return false;
+    const size_t len = strlen(password);
+    if (!ap->secured) return len == 0;
+    if (len >= 8 && len <= 63) return true;
+    return len == 64 && strspn(password, "0123456789abcdefABCDEF") == len;
+}
+
 bool lw_system_wifi_connect(lw_system_t *s,unsigned index,const char *password)
 {
-    if (!s->wifi_enabled || !s->backend.network_available || index>=s->network_count || !password) return false;
-    size_t len=strlen(password); if (len>63 || (s->networks[index].secured && len<8)) return false;
-    if (!s->backend.simulated && (!s->backend.wifi_connect || !s->backend.wifi_connect(s->backend.context,s->networks[index].ssid,password))) return false;
-    strcpy(s->ssid,s->networks[index].ssid); s->mock_reject=s->backend.simulated && !strcmp(password,"wrongpass");
-    s->wifi=LW_WIFI_CONNECTING; s->network_ms=0; s->revision++; return true;
+    if (!s->wifi_enabled || !s->backend.network_available || index >= s->network_count ||
+        s->wifi == LW_WIFI_SCANNING || s->wifi == LW_WIFI_CONNECTING ||
+        !lw_system_wifi_password_valid(&s->networks[index], password)) return false;
+    if (!s->backend.simulated && (!s->backend.wifi_connect ||
+        !s->backend.wifi_connect(s->backend.context, s->networks[index].ssid, password))) return false;
+    strcpy(s->ssid, s->networks[index].ssid);
+    s->ip[0] = '\0';
+    s->mock_reject = s->backend.simulated && !strcmp(password, "wrongpass");
+    s->wifi = LW_WIFI_CONNECTING;
+    s->wifi_issue = LW_WIFI_ISSUE_NONE;
+    s->network_ms = 0;
+    ++s->revision;
+    return true;
 }
+
 void lw_system_connection_result(lw_system_t *s,bool ok)
 {
     if (s->wifi!=LW_WIFI_CONNECTING) return;
-    s->wifi=ok ? LW_WIFI_CONNECTED : LW_WIFI_FAILED; if (!ok) s->ssid[0]=0; s->revision++;
+    s->wifi = ok ? LW_WIFI_CONNECTED : LW_WIFI_FAILED;
+    s->wifi_issue = ok ? LW_WIFI_ISSUE_NONE : LW_WIFI_ISSUE_AUTH;
+    if (!ok) s->ssid[0] = 0;
+    else if (s->backend.simulated) strcpy(s->ip, "192.0.2.15");
+    ++s->revision;
 }
 void lw_system_set_network_available(lw_system_t *s,bool available)
 {
@@ -130,7 +156,11 @@ void lw_system_link_up(lw_system_t *s,const char *ssid)
 void lw_system_wifi_disconnect(lw_system_t *s,bool forget)
 {
     if (!s->backend.simulated && s->backend.wifi_disconnect) (void)s->backend.wifi_disconnect(s->backend.context,forget);
-    s->ssid[0]=0; s->network_ms=0; s->wifi=s->wifi_enabled ? LW_WIFI_IDLE : LW_WIFI_OFF; s->revision++;
+    s->ssid[0] = s->ip[0] = 0;
+    s->network_ms = 0;
+    s->wifi_issue = LW_WIFI_ISSUE_NONE;
+    s->wifi = s->wifi_enabled ? LW_WIFI_IDLE : LW_WIFI_OFF;
+    ++s->revision;
 }
 void lw_system_tick(lw_system_t *s,uint32_t ms)
 {

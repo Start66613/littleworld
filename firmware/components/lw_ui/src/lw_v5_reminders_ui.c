@@ -9,6 +9,7 @@
 #include "lw_ui_clock.h"
 #include "lw_v5.h"
 #include "lw_v5_reminders.h"
+#include "lw_v51_motion.h"
 
 #define PAPER 0xF7F2E9
 #define SHEET 0xFFFAF1
@@ -96,6 +97,7 @@ static lv_obj_t *button(lv_obj_t *parent, const char *value, int x, int y, int w
     lv_obj_t *object = box(parent, x, y, w, h, emphasis ? ROSE : SHEET, 9);
     lv_obj_add_flag(object, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_set_style_bg_color(object, lv_color_hex(emphasis ? 0x774638 : 0xE9DFD1), LV_STATE_PRESSED);
+    lw_v51_motion_press(object);
     lv_obj_t *caption = label(object, value, 0, 0, w, font, emphasis ? WHITE : INK);
     lv_obj_set_style_text_align(caption, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_center(caption);
@@ -330,7 +332,8 @@ void lw_v5_reminders_open(void)
     if (s_root == NULL || s_page != NULL) return;
     track(&s_page, box(s_root, 0, 0, 1024, 600, PAPER, 0));
     lv_obj_add_flag(s_page, LV_OBJ_FLAG_CLICKABLE);
-    label(s_page, "提醒事项", 82, 53, 440, &lw_font_28, INK);
+    lv_obj_t *heading = label(s_page, "提醒事项", 82, 53, 440, &lw_font_28, INK);
+    lw_v51_motion_enter(heading, LW_V51_MOTION_X, 16, 140);
     button(s_page, "返回", 826, 43, 116, 48, &lw_font_18, false, dismiss, &s_page);
     box(s_page, 82, 111, 860, 1, LINE, 0);
     lv_obj_t *list = box(s_page, 82, 120, 860, 362, PAPER, 0);
@@ -404,7 +407,8 @@ static void open_keyboard(lv_event_t *event)
     };
     track(&s_keyboard, box(s_editor, 0, 0, 1024, 600, PAPER, 0));
     lv_obj_add_flag(s_keyboard, LV_OBJ_FLAG_CLICKABLE);
-    label(s_keyboard, "自定义标题", 72, 41, 430, &lw_font_28, INK);
+    lv_obj_t *heading = label(s_keyboard, "自定义标题", 72, 41, 430, &lw_font_28, INK);
+    lw_v51_motion_enter(heading, LW_V51_MOTION_X, 13, 115);
     s_fields.keys_title = label(s_keyboard, s_fields.title, 72, 99, 860, lw_v5_body_font(), INK);
     lv_label_set_long_mode(s_fields.keys_title, LV_LABEL_LONG_DOT);
     box(s_keyboard, 72, 142, 880, 1, LINE, 0);
@@ -565,6 +569,7 @@ static void show_editor(uint32_t id)
     track(&s_editor, box(s_page, 0, 0, 1024, 600, PAPER, 0));
     lv_obj_add_flag(s_editor, LV_OBJ_FLAG_CLICKABLE);
     s_fields.heading = label(s_editor, "", 82, 45, 520, &lw_font_28, INK);
+    lw_v51_motion_enter(s_fields.heading, LW_V51_MOTION_X, 16, 135);
     button(s_editor, "取消", 826, 37, 116, 48, &lw_font_18, false, dismiss, &s_editor);
     box(s_editor, 82, 102, 860, 1, LINE, 0);
     s_fields.title_label = label(s_editor, "", 82, 121, 700, lw_v5_body_font(), INK);
@@ -634,6 +639,7 @@ static void sync_alert(void)
     lv_obj_add_flag(s_alert, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_set_style_bg_opa(s_alert, LV_OPA_60, 0);
     lv_obj_t *sheet = box(s_alert, 212, 142, 600, 316, SHEET, 16);
+    lw_v51_motion_enter(sheet, LW_V51_MOTION_Y, 12, 130);
     label(sheet, "提醒", 43, 35, 514, &lw_font_22, ROSE);
     lv_obj_t *title = label(sheet, active->spec.title, 43, 82, 514, lw_v5_body_font(), INK);
     lv_obj_set_height(title, 70);

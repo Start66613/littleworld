@@ -14,6 +14,7 @@
 #include "lw_v5_reminders_ui.h"
 #include "lw_v51_controls.h"
 #include "lw_v51_gift.h"
+#include "lw_v51_motion.h"
 #include "lw_v51_room.h"
 
 LV_FONT_DECLARE(lw_font_18);
@@ -304,6 +305,7 @@ static lv_obj_t *button(lv_obj_t *parent, const char *text, int x, int y, int wi
     lv_obj_t *object = box(parent, x, y, width, height, surface, 8);
     lv_obj_set_style_bg_color(object, lv_color_hex(surface == PAPER ? MAT : PETAL), LV_STATE_PRESSED);
     if (surface == DARK_PANEL || surface == ROSE) lv_obj_set_style_bg_opa(object, LV_OPA_70, LV_STATE_PRESSED);
+    if (ui.home_mode) lw_v51_motion_press(object);
     lv_obj_t *title = center_label(object, text, &lw_font_22, 0, 0, width, text_color);
     lv_obj_center(title);
     button_press(object, callback, action);
@@ -378,7 +380,8 @@ static void page_head(const char *title)
 {
     ui.controls[LW_V5_BACK] = button(ui.page, "返回", 28, 22, 96, 50,
                                     PAPER, SOFT, show_event, LW_V5_HOME);
-    label(ui.page, title, &lw_font_28, 146, 32, 600, INK);
+    lv_obj_t *heading = label(ui.page, title, &lw_font_28, 146, 32, 600, INK);
+    if (ui.home_mode) lw_v51_motion_enter(heading, LW_V51_MOTION_X, 17, 140);
     box(ui.page, 40, 86, 944, 1, LINE, 0);
 }
 
@@ -481,6 +484,10 @@ static void photo_step(int direction)
     lv_obj_clean(ui.photo);
     (void)lw_v5_photos_step(direction);
     paint_photo();
+    if (ui.home_mode && ui.caption != NULL &&
+        !lv_obj_has_flag(lv_obj_get_parent(ui.caption), LV_OBJ_FLAG_HIDDEN)) {
+        lw_v51_motion_enter(ui.caption, LW_V51_MOTION_X, direction > 0 ? 9 : -9, 105);
+    }
     ui.last_switch = lv_tick_get();
 }
 
@@ -521,6 +528,12 @@ static void viewer_visibility(bool show)
 {
     if (show) lv_obj_remove_flag(ui.viewer_bar, LV_OBJ_FLAG_HIDDEN);
     else lv_obj_add_flag(ui.viewer_bar, LV_OBJ_FLAG_HIDDEN);
+    if (ui.home_mode) {
+        /* The bar overlays the photo, so opening it never rescales the image
+         * or invalidates its entire region on every step of the animation. */
+        lw_v51_motion_enter(ui.viewer_bar, LW_V51_MOTION_Y, show ? 14 : 0, 110);
+        return;
+    }
     lv_obj_set_height(ui.photo, show ? HEIGHT - 68 : HEIGHT);
     lv_obj_clean(ui.photo);
     paint_photo();
@@ -555,7 +568,8 @@ static void open_photo_details(lv_event_t *event)
     button_press(ui.overlay, close_photo_details, 0);
     lv_obj_t *sheet = box(ui.overlay, 182, 143, 660, 314, SHEET, 12);
     lv_obj_add_flag(sheet, LV_OBJ_FLAG_CLICKABLE);
-    label(sheet, photo->title, lw_v5_body_font(), 32, 25, 458, INK);
+    lv_obj_t *heading = label(sheet, photo->title, lw_v5_body_font(), 32, 25, 458, INK);
+    lw_v51_motion_enter(heading, LW_V51_MOTION_Y, 9, 115);
     button(sheet, "关闭", 531, 15, 100, 46, PAPER, ROSE, close_photo_details, 0);
     if (lw_date_valid(photo->date)) {
         char date[32];
@@ -679,6 +693,7 @@ static void paint_fullscreen(void)
         ui.controls[LW_V5_NEXT] = button(ui.viewer_bar, "下一张", 874, 8, 121, 52, DARK_PANEL, SHEET, step_event, 1);
         (void)lw_v5_photos_load();
     }
+    if (ui.home_mode) paint_photo();
     viewer_visibility(false);
 }
 
@@ -926,10 +941,12 @@ static void update_room(bool rotate)
     if (rotate && !ui.paused && lw_v5_photos_count() > 1 &&
         (ui.current != LW_V5_NIGHT || ui.prefs.night_photo) &&
         lv_tick_elaps(ui.last_switch) >= ui.prefs.interval * 1000u) {
-        (void)lw_v5_photos_step(1);
+        lw_v5_photos_wall_request(true);
+        ui.last_switch = lv_tick_get();
+    }
+    if (lw_v5_photos_wall_take()) {
         lw_v51_room_photo(lw_v5_photos_image());
         lw_v5_photos_release();
-        ui.last_switch = lv_tick_get();
     }
     lw_ui_clock_t clock;
     const bool present = lw_ui_clock_read(&clock);
@@ -956,6 +973,7 @@ static void tick(lv_timer_t *timer)
     if (ui.home_mode) {
         update_room_music();
         lw_v51_controls_refresh();
+        if (!ui.room_mounted) (void)lw_v5_photos_wall_take();
         if (ui.blank != NULL || lw_v51_gift_active() || lw_v51_memoir_active()) return;
         update_room(!lw_v51_controls_active());
     }
@@ -990,6 +1008,7 @@ static void paint_page(lw_v5_page_t page)
     const bool previous_night = ui.page != NULL && ui.current == LW_V5_NIGHT;
     if (ui.page != NULL) {
         if (ui.room_mounted) {
+            lw_v5_photos_wall_cancel();
             lw_v51_room_unmount();
             ui.room_mounted = false;
         }
@@ -1009,19 +1028,8 @@ static void paint_page(lw_v5_page_t page)
     if (ui.home_mode && (page == LW_V5_HOME || page == LW_V5_NIGHT)) {
         ui.room_mounted = lw_v51_room_mount(ui.page, ui.resource_root, room_action);
         if (ui.room_mounted) {
-            /* The room desktop hides its entries in the scene, so there is no
-             * navigation row to fill these slots the way paint_home() used to.
-             * Point them at the room's own hotspots so the rest of the shell -
-             * and the native test that taps a control's centre - keeps working. */
-            ui.controls[LW_V5_OPEN_ALBUM] = lw_v51_room_control(LW_V51_ROOM_ALBUM);
-            ui.controls[LW_V5_OPEN_LETTER] = lw_v51_room_control(LW_V51_ROOM_LETTER);
-            ui.controls[LW_V5_OPEN_REMINDERS] = lw_v51_room_control(LW_V51_ROOM_REMINDERS);
-            ui.controls[LW_V5_OPEN_SETTINGS] = lw_v51_room_control(LW_V51_ROOM_SETTINGS);
-            ui.controls[LW_V5_OPEN_NIGHT] = lw_v51_room_control(LW_V51_ROOM_NIGHT);
             if ((page != LW_V5_NIGHT || ui.prefs.night_photo) && lw_v5_photos_count() != 0) {
-                (void)lw_v5_photos_load();
-                lw_v51_room_photo(lw_v5_photos_image());
-                lw_v5_photos_release();
+                lw_v5_photos_wall_request(false);
             }
             update_room(false);
         }
@@ -1292,7 +1300,8 @@ static void open_editor(lv_event_t *event)
     lv_obj_add_flag(ui.overlay, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_t *panel = box(ui.overlay, 105, 58, 814, 484, SHEET, 8);
     const char *const titles[] = {"设置本地时间", "设置纪念日", "照片轮播", "夜间模式"};
-    label(panel, titles[edit.kind], &lw_font_28, 34, 26, 720, INK);
+    lv_obj_t *heading = label(panel, titles[edit.kind], &lw_font_28, 34, 26, 720, INK);
+    if (ui.home_mode) lw_v51_motion_enter(heading, LW_V51_MOTION_Y, 10, 120);
     if (edit.kind == EDIT_TIME) {
         label(panel, "断电后请重新确认时间。", &lw_font_18, 35, 68, 710, SOFT);
     }
@@ -1364,6 +1373,7 @@ void lw_v5_stop(void)
     if (ui.home_mode) {
         lw_v51_controls_close();
         lw_v51_gift_stop();
+        lw_v5_photos_wall_cancel();
         lw_v51_room_shutdown();
         if (ui.music_playing && ui.services.music != NULL) (void)ui.services.music(false);
         if (ui.blank != NULL && ui.services.screen != NULL) ui.services.screen(false);
@@ -1383,7 +1393,16 @@ lv_obj_t *lw_v5_root(void) { return ui.root; }
 lw_v5_page_t lw_v5_page(void) { return ui.current; }
 lv_obj_t *lw_v5_control(lw_v5_control_t control)
 {
-    return control >= 0 && control < LW_V5_CONTROL_COUNT ? ui.controls[control] : NULL;
+    if (control < 0 || control >= LW_V5_CONTROL_COUNT) return NULL;
+    if (!ui.room_mounted) return ui.controls[control];
+    switch (control) {
+    case LW_V5_OPEN_ALBUM: return lw_v51_room_control(LW_V51_ROOM_ALBUM);
+    case LW_V5_OPEN_LETTER: return lw_v51_room_control(LW_V51_ROOM_LETTER);
+    case LW_V5_OPEN_REMINDERS: return lw_v51_room_control(LW_V51_ROOM_REMINDERS);
+    case LW_V5_OPEN_SETTINGS: return lw_v51_room_control(LW_V51_ROOM_SETTINGS);
+    case LW_V5_OPEN_NIGHT: return lw_v51_room_control(LW_V51_ROOM_NIGHT);
+    default: return ui.controls[control];
+    }
 }
 lv_obj_t *lw_v5_letter_scroll(void) { return ui.letter_scroll; }
 unsigned lw_v5_photo_index(void) { return lw_v5_photos_index(); }

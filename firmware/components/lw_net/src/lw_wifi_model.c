@@ -350,7 +350,7 @@ void lw_wifi_on_scan_done(lw_wifi_t *wifi, uint32_t generation, const lw_wifi_ap
             add_ap(wifi, &aps[i]);
         }
     }
-    wifi->state = wifi->enabled ? LW_WIFI_ST_IDLE : LW_WIFI_ST_OFF;
+    wifi->state = !wifi->enabled ? LW_WIFI_ST_OFF : wifi->ip[0] ? LW_WIFI_ST_CONNECTED : LW_WIFI_ST_IDLE;
     wifi->error = ok ? LW_WIFI_ERR_NONE : LW_WIFI_ERR_SCAN_FAILED;
     {
         lw_wifi_event_t event;
@@ -439,9 +439,7 @@ void lw_wifi_on_connect_failed(lw_wifi_t *wifi, uint32_t generation, lw_wifi_err
     wifi->attempts++;
     set_failed(wifi, error);
     /* A failed attempt must not leave the password in RAM. */
-    if (!wifi->enabled) {
-        wipe_password(wifi);
-    }
+    wipe_password(wifi);
 }
 
 void lw_wifi_on_disconnected(lw_wifi_t *wifi, uint32_t generation, lw_wifi_error_t error, uint32_t now_ms)
@@ -450,9 +448,8 @@ void lw_wifi_on_disconnected(lw_wifi_t *wifi, uint32_t generation, lw_wifi_error
     if (generation != wifi->generation) {
         return;
     }
-    if (wifi->state != LW_WIFI_ST_CONNECTED && wifi->state != LW_WIFI_ST_CONNECTING) {
-        return;
-    }
+    const bool scan_running = wifi->state == LW_WIFI_ST_SCANNING && wifi->ip[0] != 0;
+    if (!scan_running && wifi->state != LW_WIFI_ST_CONNECTED && wifi->state != LW_WIFI_ST_CONNECTING) return;
     wifi->ip[0] = '\0';
     if (!wifi->enabled) {
         wifi->state = LW_WIFI_ST_OFF;
@@ -463,7 +460,7 @@ void lw_wifi_on_disconnected(lw_wifi_t *wifi, uint32_t generation, lw_wifi_error
     /* The link dropped after being up. The reconnect policy is bounded: while
      * the radio is on, credentials are still in RAM and the budget is not spent,
      * schedule one more attempt; otherwise stop and report it. */
-    wifi->state = LW_WIFI_ST_IDLE;
+    if (!scan_running) wifi->state = LW_WIFI_ST_IDLE;
     wifi->error = error == LW_WIFI_ERR_NONE ? LW_WIFI_ERR_LINK_LOST : error;
     emit_simple(wifi, LW_WIFI_EV_DISCONNECTED, wifi->error);
     if (!wifi->enabled || !wifi->credentials_held) {

@@ -2,6 +2,16 @@
 #include "lw_sprite.h"
 #include <string.h>
 
+enum { CLIP_FRAMES_MAX = 32, READ_AHEAD_MAX = 4 };
+
+typedef struct {
+    const lw_asset_spec_t *spec;
+    lw_asset_draw_t frames[CLIP_FRAMES_MAX];
+    lw_asset_draw_t applied;
+    uint32_t cached;
+    bool is_applied;
+} frame_bounds_t;
+
 struct lw_sprite {
     lv_obj_t *image;
     lv_timer_t *timer;
@@ -13,7 +23,9 @@ struct lw_sprite {
     /* V4.5: how far the object origin sits from the anchor, which depends on the
      * asset's content box and is therefore no longer "anchor * scale / 256". */
     int anchor_dx, anchor_dy;
-    uint16_t scale, frame;
+    uint16_t scale, frame, prefetch_index;
+    uint8_t read_ahead;
+    frame_bounds_t *bounds;
     bool enabled, paused, finished, external;
     struct lw_sprite *prev, *next;
 };
@@ -69,7 +81,7 @@ void lw_sprite_stats(unsigned *live, unsigned *running)
 static uint32_t clip_length(const lw_clip_t *clip)
 {
     const lw_asset_spec_t *spec=clip ? lw_assets_find(clip->asset_id) : NULL;
-    if (!spec || !clip->sequence || !clip->duration_ms || !clip->count || clip->count>32) return 0;
+    if (!spec || !clip->sequence || !clip->duration_ms || !clip->count || clip->count>CLIP_FRAMES_MAX) return 0;
     uint32_t total=0;
     for (uint16_t i=0;i<clip->count;i++) {
         if (clip->sequence[i]>=spec->frames || clip->duration_ms[i]<20 || clip->duration_ms[i]>2000) return 0;
@@ -113,6 +125,67 @@ static void apply_geometry(lw_sprite_t *s, const lw_asset_spec_t *spec)
     s->anchor_dy = g.anchor_dy;
 }
 
+/* Scan only the nonempty edges of each alpha row. Cache the result by frame
+ * for the current clip. No pixels move and the native anchor stays fixed. */
+static lw_asset_draw_t tight_geometry(const lw_asset_spec_t *spec, const uint8_t *pixels)
+{
+    lw_asset_spec_t cropped = *spec;
+    unsigned left = spec->width, top = spec->height, right = 0, bottom = 0;
+    const uint8_t *row = pixels + (size_t)spec->width * spec->height * 2u;
+    for (unsigned y = 0; y < spec->height; ++y, row += spec->width) {
+        unsigned first = 0;
+        while (first < spec->width && row[first] == 0) ++first;
+        if (first == spec->width) continue;
+        unsigned last = spec->width;
+        while (last > first && row[last - 1] == 0) --last;
+        if (first < left) left = first;
+        if (last > right) right = last;
+        if (y < top) top = y;
+        bottom = y + 1;
+    }
+    if (bottom != 0) {
+        cropped.bbox_x = left;
+        cropped.bbox_y = top;
+        cropped.bbox_w = right - left;
+        cropped.bbox_h = bottom - top;
+    } else {
+        cropped.bbox_w = cropped.bbox_h = 1;
+    }
+    lw_asset_draw_t draw;
+    lw_asset_draw_geometry(&cropped, LV_SCALE_NONE, &draw);
+    return draw;
+}
+
+static void apply_frame_bounds(lw_sprite_t *s, const lw_asset_spec_t *spec,
+                               const lw_asset_lease_t *lease, uint16_t frame)
+{
+    frame_bounds_t *bounds = s->bounds;
+    if (bounds->spec != spec) {
+        bounds->spec = spec;
+        bounds->cached = 0;
+    }
+    const uint32_t bit = UINT32_C(1) << frame;
+    if (!(bounds->cached & bit)) {
+        lw_asset_draw_geometry(spec, s->scale, &bounds->frames[frame]);
+        if (s->scale == LV_SCALE_NONE && spec->format == LV_COLOR_FORMAT_RGB565A8 && !has_geometry(spec)) {
+            bounds->frames[frame] = tight_geometry(spec, lw_asset_pixels(lease));
+        }
+        bounds->cached |= bit;
+    }
+    const lw_asset_draw_t *draw = &bounds->frames[frame];
+    if (bounds->is_applied && memcmp(&bounds->applied, draw, sizeof(*draw)) == 0) return;
+    bounds->applied = *draw;
+    bounds->is_applied = true;
+    lv_obj_set_size(s->image, draw->obj_w, draw->obj_h);
+    lv_image_set_pivot(s->image, 0, 0);
+    lv_image_set_scale(s->image, draw->scale);
+    lv_image_set_offset_x(s->image, draw->offset_x);
+    lv_image_set_offset_y(s->image, draw->offset_y);
+    s->anchor_dx = draw->anchor_dx;
+    s->anchor_dy = draw->anchor_dy;
+    lv_obj_set_pos(s->image, s->anchor_x - s->anchor_dx, s->anchor_y - s->anchor_dy);
+}
+
 static bool present(lw_sprite_t *s, const lw_clip_t *clip, uint16_t frame)
 {
     if (s->lease && s->frame==frame && !strcmp(s->shown_id,clip->asset_id)) return true;
@@ -122,19 +195,37 @@ static bool present(lw_sprite_t *s, const lw_clip_t *clip, uint16_t frame)
      * stutter - a 196 KB buffer churned 8-16 times per second per actor. */
     if (s->lease && !strcmp(s->shown_id,clip->asset_id) && lw_asset_refill(s->lease,frame)) {
         s->frame=frame;
+        if (s->bounds) apply_frame_bounds(s, lw_assets_find(s->shown_id), s->lease, frame);
         lv_obj_invalidate(s->image);
         return true;
     }
+    if (s->read_ahead && s->lease && !strcmp(s->shown_id,clip->asset_id)) return false;
     lw_asset_lease_t *next=lw_asset_acquire(clip->asset_id,frame);
     if (!next) return false; /* Keep the previous frame alive, including its decoder source. */
     const lw_asset_spec_t *spec=lw_assets_find(clip->asset_id);
     if (!spec) { lw_asset_release(next); return false; }
     lv_image_set_src(s->image,lw_asset_image(next));
-    apply_geometry(s,spec);
-    lv_obj_set_pos(s->image, s->anchor_x - s->anchor_dx, s->anchor_y - s->anchor_dy);
+    if (s->bounds) {
+        s->bounds->is_applied = false;
+        apply_frame_bounds(s, spec, next, frame);
+    } else {
+        apply_geometry(s,spec);
+        lv_obj_set_pos(s->image, s->anchor_x - s->anchor_dx, s->anchor_y - s->anchor_dy);
+    }
     lv_obj_remove_flag(s->image,LV_OBJ_FLAG_HIDDEN);
     lw_asset_release(s->lease); s->lease=next; s->shown_id=spec->id; s->frame=frame;
     return true;
+}
+
+static void prefetch_window(const lw_clip_t *clip, uint16_t index, uint8_t frames)
+{
+    const lw_asset_spec_t *spec = lw_assets_find(clip->asset_id);
+    if (spec == NULL || spec->prefetch == NULL) return;
+    for (unsigned i = 0; i < frames && i < clip->count; ++i) {
+        unsigned next = index + i;
+        if (next >= clip->count && !clip->loop) break;
+        spec->prefetch(spec->context, clip->sequence[next % clip->count]);
+    }
 }
 
 bool lw_sprite_seek(lw_sprite_t *s, uint32_t elapsed)
@@ -147,6 +238,10 @@ bool lw_sprite_seek(lw_sprite_t *s, uint32_t elapsed)
     uint16_t index=0;
     while (index+1<s->clip->count && time>=s->clip->duration_ms[index]) {
         time-=s->clip->duration_ms[index++];
+    }
+    if (s->read_ahead && s->prefetch_index != index) {
+        prefetch_window(s->clip, index, s->read_ahead);
+        s->prefetch_index = index;
     }
     if (!present(s,s->clip,s->clip->sequence[index])) return false;
     s->elapsed=elapsed; s->epoch=lv_tick_get()-elapsed; s->finished=finished;
@@ -171,6 +266,7 @@ static void deleted(lv_event_t *event)
     lv_image_set_src(s->image,NULL);
     lw_asset_release(s->lease);
     unlink_sprite(s);
+    lv_free(s->bounds);
     lv_free(s);
 }
 
@@ -216,7 +312,10 @@ bool lw_sprite_prefetch_clip(const lw_clip_t *clip)
 bool lw_sprite_play(lw_sprite_t *s, const lw_clip_t *clip)
 {
     uint32_t total=clip_length(clip);
-    if (!s || !total || !present(s,clip,clip->sequence[0])) return false;
+    if (!s || !total) return false;
+    if (s->read_ahead) prefetch_window(clip, 0, s->read_ahead);
+    if (!present(s,clip,clip->sequence[0])) return false;
+    s->prefetch_index = 0;
     s->clip=clip; s->total=total; s->elapsed=0; s->epoch=lv_tick_get(); s->finished=false; s->paused=false;
     /* Queue the rest of the clip for background read-ahead. Walking needs a new
      * frame every 50 ms, and a demand read of one frame from the card measured
@@ -226,7 +325,7 @@ bool lw_sprite_play(lw_sprite_t *s, const lw_clip_t *clip)
      * and reverted: it measured the same average and a worse tail on the RPG
      * page, and it starved the pet page (whose clips advance every 125 ms) down
      * to roughly one tick per 600 ms. */
-    if (clip->count > 1) {
+    if (!s->read_ahead && clip->count > 1) {
         const lw_asset_spec_t *spec=lw_assets_find(clip->asset_id);
         if (spec && spec->prefetch) {
             for (unsigned i=1;i<clip->count;i++) spec->prefetch(spec->context,clip->sequence[i]);
@@ -259,6 +358,19 @@ void lw_sprite_set_enabled(lw_sprite_t *s, bool enabled)
 }
 bool lw_sprite_set_pixel_mode(lw_sprite_t *s)
 { if (!s) return false; lv_image_set_antialias(s->image,false); return true; }
+bool lw_sprite_set_tight_bounds(lw_sprite_t *s)
+{
+    if (s == NULL || s->lease != NULL) return false;
+    if (s->bounds == NULL) s->bounds = lv_malloc_zeroed(sizeof(*s->bounds));
+    return s->bounds != NULL;
+}
+void lw_sprite_set_read_ahead(lw_sprite_t *s, uint8_t frames)
+{
+    if (s == NULL) return;
+    s->read_ahead = frames <= READ_AHEAD_MAX ? frames : READ_AHEAD_MAX;
+    s->prefetch_index = UINT16_MAX;
+}
+uint32_t lw_sprite_duration(const lw_sprite_t *s) { return s ? s->total : 0; }
 void lw_sprite_set_anchor(lw_sprite_t *s,int x,int y)
 {
     if (!s) return;

@@ -1,5 +1,6 @@
 /* First-opening gift and scrapbook. SPDX-License-Identifier: MIT */
 #include "lw_v51_gift.h"
+#include "lw_v51_motion.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -141,7 +142,9 @@ static lv_obj_t *button(lv_obj_t *parent, const char *text, int x, int y, int wi
 {
     lv_obj_t *object = box(parent, x, y, width, height, color, 8);
     lv_obj_add_flag(object, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_set_style_opa(object, LV_OPA_70, LV_STATE_PRESSED);
+    lv_obj_set_style_bg_color(object, lv_color_mix(lv_color_hex(ink), lv_color_hex(color), LV_OPA_10),
+                              LV_STATE_PRESSED);
+    lw_v51_motion_press(object);
     lv_obj_t *caption = label(object, text, &lw_font_22, 0, 0, width, ink);
     lv_obj_set_style_text_align(caption, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_center(caption);
@@ -214,32 +217,8 @@ static void show_date(lv_obj_t *parent, lw_date_t date, int x, int y, int width,
     label(parent, buffer, &lw_font_18, x, y, width, color);
 }
 
-static void paint_gift(bool fade);
-static void paint_memoir(void);
-
-static void remove_veil(lv_anim_t *animation)
-{
-    lv_obj_delete(lv_anim_get_user_data(animation));
-}
-
-static void animate_veil(void *object, int32_t opacity)
-{
-    lv_obj_set_style_bg_opa(object, (lv_opa_t)opacity, 0);
-}
-
-static void fade_reveal(lv_obj_t *parent, uint32_t color)
-{
-    lv_obj_t *veil = box(parent, 0, 0, WIDTH, HEIGHT, color, 0);
-    lv_anim_t anim;
-    lv_anim_init(&anim);
-    lv_anim_set_var(&anim, veil);
-    lv_anim_set_user_data(&anim, veil);
-    lv_anim_set_values(&anim, LV_OPA_COVER, LV_OPA_TRANSP);
-    lv_anim_set_duration(&anim, 380);
-    lv_anim_set_exec_cb(&anim, animate_veil);
-    lv_anim_set_completed_cb(&anim, remove_veil);
-    if (lv_anim_start(&anim) == NULL) lv_obj_delete(veil);
-}
+static void paint_gift(int direction);
+static void paint_memoir(int direction);
 
 static void leave_gift(lv_event_t *event)
 {
@@ -264,7 +243,6 @@ static void leave_gift(lv_event_t *event)
     close_view();
     ui.replay = false;
     if (ui.enter_home != NULL) ui.enter_home();
-    fade_reveal(ui.root, PAPER);
 }
 
 static void enter_letter(void)
@@ -302,7 +280,7 @@ static void move_gift(int direction)
     case COMPLETE:
         return;
     }
-    paint_gift(false);
+    paint_gift(direction);
 }
 
 static void gift_move(lv_event_t *event)
@@ -395,7 +373,7 @@ static void toggle_gift_music(lv_event_t *event)
     lw_v51_gift_audio_refresh();
 }
 
-static void paint_gift(bool fade)
+static void paint_gift(int direction)
 {
     const lw_content_t *data = lw_content_get();
     gift_stage_t stage = ui.progress.stage;
@@ -422,7 +400,7 @@ static void paint_gift(bool fade)
                               "这是一个只属于我们的小世界。";
         text_area(view, welcome, 172, 241, 680, 142, DARK, PALE, true);
         button(view, "打开礼物", 410, 427, 204, 58, ROSE, SHEET, gift_move, (void *)(intptr_t)1);
-        if (fade) fade_reveal(view, DARK);
+        lw_v51_motion_enter(heading, LW_V51_MOTION_Y, 15, 190);
     } else if (stage == PHOTOS) {
         if (ui.progress.photo >= data->gift_photo_count) set_progress(PHOTOS, data->gift_photo_count - 1u);
         const unsigned index = data->gift_photo_indices[ui.progress.photo];
@@ -435,6 +413,7 @@ static void paint_gift(bool fade)
             lv_obj_t *title = label(view, photo->title, lw_v5_body_font(), 659, 192, 311, INK);
             lv_obj_set_height(title, 68);
             lv_label_set_long_mode(title, LV_LABEL_LONG_DOT);
+            lw_v51_motion_enter(title, LW_V51_MOTION_X, direction < 0 ? -18 : 18, 145);
             text_area(view, photo->description, 659, 270, 311, 169, PAPER, MUTED, false);
         }
         char number[24];
@@ -446,6 +425,7 @@ static void paint_gift(bool fade)
     } else if (stage == ENVELOPE) {
         lv_obj_t *heading = label(view, "一封信", &lw_font_28, 221, 81, 582, INK);
         lv_obj_set_style_text_align(heading, LV_TEXT_ALIGN_CENTER, 0);
+        lw_v51_motion_enter(heading, LW_V51_MOTION_Y, 13, 140);
         lv_obj_t *paper = make_envelope(view, true);
         button(view, "返回", 49, 501, 114, 52, SHEET, INK, gift_move, (void *)(intptr_t)-1);
         button(view, "拆开信封", 415, 459, 194, 57, ROSE, SHEET, unseal, paper);
@@ -455,6 +435,7 @@ static void paint_gift(bool fade)
         lv_obj_t *heading = label(view, "我们的小家", &lw_font_28, 172, 197, 680, INK);
         lv_obj_set_style_text_align(heading, LV_TEXT_ALIGN_CENTER, 0);
         box(view, 469, 260, 86, 1, LINE, 0);
+        lw_v51_motion_enter(heading, LW_V51_MOTION_Y, 13, 150);
         button(view, "进入我们的小家", 385, 334, 254, 60, ROSE, SHEET, leave_gift, NULL);
     }
     if (ui.view != NULL) {
@@ -476,7 +457,7 @@ static void memoir_move(lv_event_t *event)
     const bool backwards = (intptr_t)lv_event_get_user_data(event) < 0;
     if (backwards && ui.memoir_index > 0) --ui.memoir_index;
     else if (!backwards && ui.memoir_index + 1u < lw_content_get()->memory_count) ++ui.memoir_index;
-    paint_memoir();
+    paint_memoir(backwards ? -1 : 1);
 }
 
 static void memoir_letter(lv_event_t *event)
@@ -491,14 +472,15 @@ static void memoir_replay(lv_event_t *event)
     ui.replay = true;
     ui.save_failed = false;
     set_progress(WELCOME, 0);
-    paint_gift(true);
+    paint_gift(0);
 }
 
-static void paint_memoir(void)
+static void paint_memoir(int direction)
 {
     lv_obj_t *view = open_view(MEMOIR, PAPER);
     const lw_content_t *data = lw_content_get();
-    label(view, "回忆录", &lw_font_28, 49, 40, 260, INK);
+    lv_obj_t *heading = label(view, "回忆录", &lw_font_28, 49, 40, 260, INK);
+    if (direction == 0) lw_v51_motion_enter(heading, LW_V51_MOTION_X, 16, 145);
     button(view, "返回", 862, 29, 114, 50, SHEET, INK, dismiss_memoir, NULL);
     box(view, 48, 96, 928, 1, LINE, 0);
 
@@ -526,6 +508,7 @@ static void paint_memoir(void)
         lv_obj_t *title = label(book, entry->title, lw_v5_body_font(), 496, 81, 398, INK);
         lv_obj_set_height(title, 57);
         lv_label_set_long_mode(title, LV_LABEL_LONG_DOT);
+        if (direction != 0) lw_v51_motion_enter(title, LW_V51_MOTION_X, direction * 18, 145);
         box(book, 496, 146, 396, 1, LINE, 0);
         text_area(book, entry->body, 496, 168, 410, 170, SHEET, MUTED, false);
         if (ui.memoir_index > 0) button(view, "上一页", 49, 515, 106, 51, SHEET, INK, memoir_move, (void *)(intptr_t)-1);
@@ -548,7 +531,7 @@ bool lw_v51_gift_start(lv_obj_t *root, const char *resource_root,
     ui.enter_home = enter_home;
     load_progress();
     if (!lw_content_get()->gift_enabled || ui.progress.stage == COMPLETE) return false;
-    paint_gift(ui.progress.stage == WELCOME);
+    paint_gift(0);
     return lw_v51_gift_active();
 }
 
@@ -576,8 +559,8 @@ bool lw_v51_gift_return_from_letter(void)
     if (ui.enter_home != NULL) ui.enter_home();
     if (from == GIFT) {
         set_progress(ENTER, 0);
-        paint_gift(false);
-    } else paint_memoir();
+        paint_gift(0);
+    } else paint_memoir(0);
     return true;
 }
 
@@ -585,5 +568,5 @@ void lw_v51_memoir_open(void)
 {
     if (ui.root == NULL || lw_v51_gift_active() || ui.view_kind != CLOSED) return;
     ui.memoir_index = 0;
-    paint_memoir();
+    paint_memoir(0);
 }

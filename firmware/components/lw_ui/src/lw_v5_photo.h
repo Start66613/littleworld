@@ -16,3 +16,9 @@ bool lw_v5_photos_load(void);
  * caller-owned descriptor. Delete its LVGL image before discarding it. */
 bool lw_v5_photo_decode(const char *relative, lv_image_dsc_t *output);
 void lw_v5_photo_dispose(lv_image_dsc_t *image);
+
+/* Wall slideshow only. The device reads the large photo off the LVGL thread.
+ * take() publishes a ready result through the shared photo descriptor. */
+void lw_v5_photos_wall_request(bool advance);
+bool lw_v5_photos_wall_take(void);
+void lw_v5_photos_wall_cancel(void);

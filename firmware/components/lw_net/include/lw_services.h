@@ -43,6 +43,10 @@ typedef struct {
     lw_wifi_error_t wifi_error;
     bool wifi_enabled;
     bool wifi_backend;
+    bool wifi_starting;
+    bool wifi_start_failed;
+    uint32_t scan_generation;
+    lw_wifi_ap_t aps[LW_WIFI_MAX_APS];
     char ssid[LW_WIFI_SSID_MAX];
     char ip[16];
     int8_t rssi;
@@ -105,6 +109,13 @@ typedef struct lw_services {
     lw_audio_t audio;
     lw_services_caps_t caps;
     bool started;
+    bool radio_wanted;
+    bool radio_start_requested;
+    bool radio_starting;
+    bool radio_start_failed;
+    bool scan_after_start;
+    bool time_request;
+    uint32_t radio_started_ms;
     uint32_t last_poll_ms;
     uint32_t sync_retry_at_ms;
     /* The hosted slave can finish its association long after boot, without any

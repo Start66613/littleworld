@@ -16,6 +16,10 @@
 /* The bridge fixture may supply a fake ready radio. Every other suite sees
  * the normal offline capability unless it explicitly opts in. */
 bool lw_net_esp_stub_wifi_present;
+bool lw_net_esp_stub_wifi_compiled;
+bool lw_net_esp_stub_wifi_starting;
+int lw_net_esp_stub_start_calls;
+int lw_net_esp_stub_suspend_calls;
 
 bool lw_net_esp_wifi_available(void) { return lw_net_esp_stub_wifi_present; }
 void lw_net_esp_wifi_probe_connected(void) { }
@@ -35,13 +39,15 @@ int lw_net_esp_stub_stop_calls;
 char lw_net_esp_stub_last_ssid[33];
 char lw_net_esp_stub_last_password[65];
 
-bool lw_net_esp_wifi_start_scan(void)
+bool lw_net_esp_wifi_start_scan(uint32_t generation)
 {
+    (void)generation;
     lw_net_esp_stub_scan_calls++;
     return true;
 }
-bool lw_net_esp_wifi_start_connect(const char *ssid, const char *password)
+bool lw_net_esp_wifi_start_connect(const char *ssid, const char *password, uint32_t generation)
 {
+    (void)generation;
     lw_net_esp_stub_connect_calls++;
     snprintf(lw_net_esp_stub_last_ssid, sizeof(lw_net_esp_stub_last_ssid), "%s", ssid ? ssid : "");
     snprintf(lw_net_esp_stub_last_password, sizeof(lw_net_esp_stub_last_password), "%s",
@@ -50,6 +56,11 @@ bool lw_net_esp_wifi_start_connect(const char *ssid, const char *password)
 }
 
 void lw_net_esp_wifi_stop(void) { lw_net_esp_stub_stop_calls++; }
+void lw_net_esp_wifi_suspend(void)
+{
+    ++lw_net_esp_stub_suspend_calls;
+    lw_net_esp_stub_wifi_present = false;
+}
 void lw_net_esp_time_request(void) {}
 
 void lw_net_esp_wifi_describe(char *buf, size_t len)
@@ -69,12 +80,15 @@ bool lw_net_esp_wifi_coprocessor_version(char *buf, size_t len)
 
 /* The live capability probe agrees with the configured fixture. The stub has
  * no background startup and the simulated radio is already ready when built. */
-bool lw_net_esp_wifi_built(void) { return lw_net_esp_stub_wifi_present; }
+bool lw_net_esp_wifi_built(void) { return lw_net_esp_stub_wifi_present || lw_net_esp_stub_wifi_compiled; }
+bool lw_net_esp_wifi_start_pending(void) { return lw_net_esp_stub_wifi_starting; }
 
 bool lw_net_esp_wifi_start_async(uint32_t settle_ms)
 {
     (void)settle_ms;
-    return false;
+    ++lw_net_esp_stub_start_calls;
+    lw_net_esp_stub_wifi_starting = true;
+    return true;
 }
 
 bool lw_net_esp_wifi_wait(uint32_t timeout_ms)

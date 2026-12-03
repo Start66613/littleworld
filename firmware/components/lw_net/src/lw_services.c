@@ -3,7 +3,7 @@
  * Threading: every mutation of the models happens either inside the service
  * lock (requests) or inside lw_services_poll() (events + ticking). Adapter
  * callbacks never touch the models: they push a lw_net_event_t into a small
- * lock-free ring that the poll drains, so a late ESP event can never rewrite a
+ * locked ring that the poll drains, so a late ESP event can never rewrite a
  * request that is already being retried.
  *
  * SPDX-License-Identifier: MIT */
@@ -14,10 +14,11 @@
 #include "lw_net_esp.h"
 
 #define TIME_SYNC_RETRY_MS 30000u
+#define WIFI_START_TIMEOUT_MS 10000u
 /* How often the poll re-asks the adapter whether a link came up on its own.
  * One second is cheap (a single esp_wifi_sta_get_ap_info call) and matches the
  * UI refresh, so an association that completes late is visible immediately. */
-#define TIME_PROBE_INTERVAL_MS 1000u
+#define TIME_PROBE_INTERVAL_MS 10000u
 
 #if defined(ESP_PLATFORM)
 #include "freertos/FreeRTOS.h"
@@ -91,7 +92,10 @@ bool lw_services_push_event(lw_services_t *services, const lw_net_event_t *event
     if (services == NULL || event == NULL) {
         return false;
     }
-    return ring_push(&services->events, event);
+    LW_SERVICES_LOCK();
+    const bool queued = ring_push(&services->events, event);
+    LW_SERVICES_UNLOCK();
+    return queued;
 }
 
 static lw_net_event_t make_event(lw_net_event_kind_t kind, uint32_t generation, uint32_t scan_generation)
@@ -200,6 +204,7 @@ unsigned lw_services_drain(lw_services_t *services, uint32_t now_ms)
             lw_time_service_on_network_lost(&services->time, now_ms);
             break;
         case LW_NET_EV_TIME_SYNC:
+            if (lw_time_state(&services->time) != LW_TIME_SYNCING || services->wifi.ip[0] == 0) break;
             if (event.ok) {
                 lw_time_service_on_sync_ok(&services->time, event.utc_seconds, now_ms);
             } else {
@@ -218,6 +223,7 @@ unsigned lw_services_drain(lw_services_t *services, uint32_t now_ms)
 
 typedef struct {
     lw_wifi_action_t action;
+    uint32_t generation;
     char ssid[LW_WIFI_SSID_MAX];
     /* Passwords run to LW_WIFI_PASS_MAX (64), not the SSID length: this
      * buffer used to be LW_WIFI_SSID_MAX (33), which silently truncated
@@ -233,37 +239,27 @@ static pending_action_t take_action(lw_services_t *services)
     memset(&pending, 0, sizeof(pending));
     const char *password = NULL;
     pending.action = lw_wifi_take_action(&services->wifi, pending.ssid, &password);
+    pending.generation = pending.action == LW_WIFI_ACTION_SCAN ?
+        lw_wifi_scan_generation(&services->wifi) : lw_wifi_generation(&services->wifi);
     if (pending.action == LW_WIFI_ACTION_CONNECT && password != NULL) {
         copy_str(pending.password, sizeof(pending.password), password);
     }
     return pending;
 }
 
-static pending_action_t take_action_empty(void)
-{
-    pending_action_t pending;
-    memset(&pending, 0, sizeof(pending));
-    pending.action = LW_WIFI_ACTION_NONE;
-    return pending;
-}
-/* Runs the adapter call. Never called with the lock held: the ESP-IDF side may
- * block for tens of milliseconds. */
-static void run_action(pending_action_t *pending)
+/* Hosted commands run from the service worker, outside the shared lock. */
+static void run_action(lw_services_t *services, pending_action_t *pending, uint32_t now_ms)
 {
     switch (pending->action) {
     case LW_WIFI_ACTION_SCAN:
-        /* Scanning is the first thing the user asks for, so it is also the
-         * moment the radio is worth switching on. Doing it here rather than in
-         * the boot path keeps the C6's SDIO DMA from competing with the console
-         * and the first logs, which at least once made newlib abort on a failed
-         * lock allocation (reboot). wlan_start is idempotent. */
-        if (!lw_net_esp_wifi_available()) {
-            (void)lw_net_esp_wifi_start_async(0);
+        if (!lw_net_esp_wifi_start_scan(pending->generation)) {
+            (void)lw_services_wifi_report_scan(services, pending->generation, NULL, 0, false);
         }
-        lw_net_esp_wifi_start_scan();
         break;
     case LW_WIFI_ACTION_CONNECT:
-        lw_net_esp_wifi_start_connect(pending->ssid, pending->password[0] != '\0' ? pending->password : NULL);
+        if (!lw_net_esp_wifi_start_connect(pending->ssid, pending->password, pending->generation)) {
+            (void)lw_services_wifi_report_failed(services, pending->generation, LW_WIFI_ERR_INTERNAL, now_ms);
+        }
         break;
     case LW_WIFI_ACTION_DISCONNECT:
         lw_net_esp_wifi_stop();
@@ -271,7 +267,8 @@ static void run_action(pending_action_t *pending)
     case LW_WIFI_ACTION_NONE:
         break;
     }
-    memset(pending->password, 0, sizeof(pending->password));
+    volatile char *password = pending->password;
+    for (unsigned i = 0; i < sizeof(pending->password); ++i) password[i] = 0;
 }
 
 void lw_services_init(lw_services_t *services)
@@ -301,7 +298,7 @@ void lw_services_start(lw_services_t *services, uint32_t now_ms)
     }
     services->started = true;
     services->last_poll_ms = now_ms;
-    s_now_ms = now_ms;
+    LW_AT_STORE(&s_now_ms, now_ms);
     /* Gate on "was an adapter compiled in", not on availability: availability is
      * what attaching proves, so gating on it would never let the radio start. */
     if (lw_net_esp_wifi_built()) {
@@ -313,6 +310,7 @@ void lw_services_start(lw_services_t *services, uint32_t now_ms)
         services->caps.wifi_backend = lw_net_esp_wifi_available();
         lw_wifi_set_supported(&services->wifi, services->caps.wifi_backend);
         if (services->caps.wifi_backend) {
+            services->radio_wanted = true;
             lw_wifi_enable(&services->wifi, true, now_ms);
             /* A hosted slave can come up already associated with the network of
              * a previous boot. Recording that link now means the first poll
@@ -325,17 +323,54 @@ void lw_services_start(lw_services_t *services, uint32_t now_ms)
     }
 }
 
+/* Reconcile the one deferred startup and the scan it may precede. */
+static bool update_radio(lw_services_t *services, uint32_t now_ms, bool *suspend)
+{
+    if (!lw_net_esp_wifi_built()) return false;
+    const bool available = lw_net_esp_wifi_available();
+    if (services->caps.wifi_backend != available) {
+        services->caps.wifi_backend = available;
+        lw_wifi_set_supported(&services->wifi, available);
+    }
+    if (available) {
+        *suspend = !services->radio_wanted;
+        services->radio_start_requested = false;
+        services->radio_starting = false;
+        services->radio_start_failed = false;
+        (void)lw_wifi_enable(&services->wifi, services->radio_wanted, now_ms);
+        if (services->scan_after_start) {
+            services->scan_after_start = false;
+            (void)lw_wifi_scan(&services->wifi, now_ms);
+        }
+    } else if (services->radio_start_requested) {
+        services->radio_start_requested = false;
+        services->radio_started_ms = now_ms;
+        return true;
+    } else if (services->radio_starting &&
+               (!lw_net_esp_wifi_start_pending() || now_ms - services->radio_started_ms >= WIFI_START_TIMEOUT_MS)) {
+        services->radio_starting = false;
+        services->radio_start_failed = true;
+        services->radio_wanted = false;
+        services->scan_after_start = false;
+    }
+    return false;
+}
+
 void lw_services_poll(lw_services_t *services, uint32_t now_ms)
 {
     pending_action_t pending;
-    bool want_time_request = false;
+    bool want_time_request;
     bool want_probe = false;
 
-    s_now_ms = now_ms;
+    LW_AT_STORE(&s_now_ms, now_ms);
 
     LW_SERVICES_LOCK();
     services->last_poll_ms = now_ms;
     lw_services_drain(services, now_ms);
+    bool suspend = false;
+    const bool start_radio = update_radio(services, now_ms, &suspend);
+    want_time_request = services->time_request;
+    services->time_request = false;
     lw_wifi_tick(&services->wifi, now_ms);
     pending = take_action(services);
 
@@ -354,7 +389,7 @@ void lw_services_poll(lw_services_t *services, uint32_t now_ms)
     }
 
     /* Once the link is up, ask for the wall clock; retry while it is missing. */
-    bool connected = lw_wifi_state(&services->wifi) == LW_WIFI_ST_CONNECTED;
+    bool connected = services->wifi.enabled && services->wifi.ip[0] != 0;
     if (connected && services->caps.time_backend) {
         lw_time_state_t state = lw_time_state(&services->time);
         if (state == LW_TIME_DEMO || state == LW_TIME_FAILED || state == LW_TIME_STALE) {
@@ -374,7 +409,13 @@ void lw_services_poll(lw_services_t *services, uint32_t now_ms)
     services->snapshot_valid = true;
     LW_SERVICES_UNLOCK();
 
-    run_action(&pending);
+    if (start_radio) (void)lw_net_esp_wifi_start_async(0);
+    if (suspend) lw_net_esp_wifi_suspend();
+    else run_action(services, &pending, now_ms);
+    if (suspend) {
+        /* The disable action is already consumed by the station stop. */
+        memset(&pending, 0, sizeof(pending));
+    }
     if (want_probe) {
         lw_net_esp_wifi_probe_connected();
     }
@@ -387,10 +428,14 @@ static void build_status(const lw_services_t *services, uint32_t now_ms, lw_net_
 {
     memset(out, 0, sizeof(*out));
     out->wifi_backend = services->caps.wifi_backend;
-    out->wifi_enabled = services->wifi.enabled;
+    out->wifi_enabled = services->radio_wanted;
+    out->wifi_starting = services->radio_starting;
+    out->wifi_start_failed = services->radio_start_failed;
+    out->scan_generation = lw_wifi_scan_generation(&services->wifi);
     out->wifi_state = lw_wifi_state(&services->wifi);
     out->wifi_error = lw_wifi_error(&services->wifi);
     out->ap_count = lw_wifi_scan_count(&services->wifi);
+    memcpy(out->aps, services->wifi.aps, out->ap_count * sizeof(out->aps[0]));
     copy_str(out->ssid, sizeof(out->ssid), lw_wifi_target(&services->wifi));
     copy_str(out->ip, sizeof(out->ip), lw_wifi_ip(&services->wifi));
     if (out->ap_count > 0) {
@@ -416,139 +461,77 @@ void lw_services_status(const lw_services_t *services, uint32_t now_ms, lw_net_s
     if (out == NULL) {
         return;
     }
-    if (services->snapshot_valid) {
-        *out = services->snapshot;
-        return;
-    }
-    /* Before the first poll (boot ordering) nobody else touches the models. */
-    build_status(services, now_ms, out);
+    LW_SERVICES_LOCK();
+    if (services->snapshot_valid) *out = services->snapshot;
+    else build_status(services, now_ms, out);
+    LW_SERVICES_UNLOCK();
 }
 
 /* ------------------------------------------------------------------ requests */
 
 bool lw_services_wifi_enable(lw_services_t *services, bool enabled, uint32_t now_ms)
 {
-    if (enabled) {
-        /* Turning the radio on is the user's first Wi-Fi interaction, and the
-         * model was created during boot as UNSUPPORTED because the link is
-         * deliberately down then. Without this the very first "Wi-Fi on" tap is
-         * refused and nothing retries - only a scan used to recover it. */
-        const bool avail = lw_net_esp_wifi_built() && lw_net_esp_wifi_available();
-        if (!avail) {
-            (void)lw_net_esp_wifi_start_async(4000);
-            (void)lw_net_esp_wifi_wait(6000);
-        }
-        const bool now = lw_net_esp_wifi_built() && lw_net_esp_wifi_available();
-        LW_SERVICES_LOCK();
-        if (services->caps.wifi_backend != now) {
-            services->caps.wifi_backend = now;
-            lw_wifi_init(&services->wifi, now);
-        }
-        LW_SERVICES_UNLOCK();
-    }
+    if (!lw_net_esp_wifi_built()) return false;
     LW_SERVICES_LOCK();
-    bool ok = lw_wifi_enable(&services->wifi, enabled, now_ms);
-    pending_action_t pending = ok ? take_action(services) : take_action_empty();
-    LW_SERVICES_UNLOCK();
-    if (ok) {
-        run_action(&pending);
+    services->radio_wanted = enabled;
+    services->radio_start_failed = false;
+    if (!enabled) {
+        services->radio_start_requested = false;
+        services->radio_starting = false;
+        services->scan_after_start = false;
+    } else if (!services->caps.wifi_backend && !services->radio_starting) {
+        services->radio_starting = true;
+        services->radio_start_requested = true;
     }
-    return ok;
+    if (services->caps.wifi_backend) (void)lw_wifi_enable(&services->wifi, enabled, now_ms);
+    services->snapshot_valid = false;
+    LW_SERVICES_UNLOCK();
+    return true;
 }
 
 bool lw_services_scan(lw_services_t *services, uint32_t now_ms)
 {
-    /* First scan is what switches the radio on. Doing it here - on the user's
-     * first tap - costs one visible pause but keeps the boot deterministic; it
-     * used to run during the boot screen and newlib aborted on a failed lock
-     * allocation whenever the C6's SDIO DMA won the race for internal RAM. */
-    if (!lw_net_esp_wifi_available() && lw_net_esp_wifi_built()) {
-        /* No ESP_LOG here on purpose: this file does not include esp_log.h,
-         * and the printf path is what caused trouble in the first place. */
-        (void)lw_net_esp_wifi_start_async(4000);
-        /* The first scan is what switches the radio on, so this call has to wait
-         * for it: without the wait the capability below is read before the C6
-         * has answered, the model is initialised as UNSUPPORTED, and the scan is
-         * refused for the rest of the session - the page then says "no networks"
-         * while the link is fine. The wait is bounded and the UI is showing the
-         * "opening wireless" state at this point. */
-        (void)lw_net_esp_wifi_wait(6000);
-        LW_SERVICES_LOCK();
-        services->caps.wifi_backend = lw_net_esp_wifi_available();
-        lw_wifi_init(&services->wifi, services->caps.wifi_backend);
-        LW_SERVICES_UNLOCK();
-    }
-    /* The model is created during boot, when the radio is deliberately still
-     * off, so it starts life as UNSUPPORTED. The link may have come up since -
-     * on the previous attempt, or through the wake hook - and re-initialising
-     * only inside the "not available" branch above left it refusing scans for
-     * the rest of the session. Track the capability on every request. */
-    {
-        const bool avail = lw_net_esp_wifi_built() && lw_net_esp_wifi_available();
-        if (services->caps.wifi_backend != avail) {
-            LW_SERVICES_LOCK();
-            services->caps.wifi_backend = avail;
-            lw_wifi_init(&services->wifi, avail);
-            LW_SERVICES_UNLOCK();
+    bool ok = false;
+    LW_SERVICES_LOCK();
+    if (services->radio_wanted) {
+        if (services->radio_starting) {
+            services->scan_after_start = true;
+            ok = true;
+        } else if (services->caps.wifi_backend) {
+            ok = lw_wifi_scan(&services->wifi, now_ms);
         }
     }
-
-    /* The first scan is also the first time the user has asked for Wi-Fi at
-     * all, so the model has to be told the radio is on before it will scan;
-     * otherwise it sits in OFF and refuses, and the page reports "no networks"
-     * over a perfectly healthy link. */
-    (void)lw_services_wifi_enable(services, true, now_ms);
-
-    LW_SERVICES_LOCK();
-    bool ok = lw_wifi_scan(&services->wifi, now_ms);
-    pending_action_t pending = ok ? take_action(services) : take_action_empty();
+    services->snapshot_valid = false;
     LW_SERVICES_UNLOCK();
-    if (ok) {
-        run_action(&pending);
-    }
     return ok;
 }
 
 bool lw_services_connect(lw_services_t *services, const char *ssid, const char *password, uint32_t now_ms)
 {
     LW_SERVICES_LOCK();
-    bool ok = lw_wifi_connect(&services->wifi, ssid, password, now_ms);
-    pending_action_t pending = ok ? take_action(services) : take_action_empty();
+    const bool ok = lw_wifi_connect(&services->wifi, ssid, password, now_ms);
+    services->snapshot_valid = false;
     LW_SERVICES_UNLOCK();
-    if (ok) {
-        run_action(&pending);
-    }
     return ok;
 }
 
 bool lw_services_disconnect(lw_services_t *services, uint32_t now_ms)
 {
     LW_SERVICES_LOCK();
-    bool ok = lw_wifi_disconnect(&services->wifi, now_ms);
-    pending_action_t pending = ok ? take_action(services) : take_action_empty();
+    const bool ok = lw_wifi_disconnect(&services->wifi, now_ms);
+    services->snapshot_valid = false;
     LW_SERVICES_UNLOCK();
-    if (ok) {
-        run_action(&pending);
-    }
     return ok;
 }
 
 bool lw_services_request_time_sync(lw_services_t *services, uint32_t now_ms)
 {
-    if (!services->caps.time_backend) {
-        /* No SNTP in this build: say so instead of queueing a sync that can
-         * never complete. The UI shows the reason from the snapshot. */
-        LW_SERVICES_LOCK();
-        lw_time_service_on_sync_failed(&services->time, LW_TIME_ERR_NOT_SUPPORTED, now_ms);
-        LW_SERVICES_UNLOCK();
-        return false;
-    }
     LW_SERVICES_LOCK();
-    bool ok = lw_time_service_request_sync(&services->time, now_ms);
+    const bool connected = services->wifi.enabled && services->wifi.ip[0] != 0;
+    const bool ok = services->caps.time_backend && connected && lw_time_service_request_sync(&services->time, now_ms);
+    if (ok) services->time_request = true;
+    services->snapshot_valid = false;
     LW_SERVICES_UNLOCK();
-    if (ok) {
-        lw_net_esp_time_request();
-    }
     return ok;
 }
 
@@ -561,15 +544,23 @@ void lw_services_set_zone(lw_services_t *services, int32_t zone_minutes)
 
 uint32_t lw_services_wifi_generation(const lw_services_t *services)
 {
-    return services != NULL ? lw_wifi_generation(&services->wifi) : 0u;
+    if (services == NULL) return 0;
+    LW_SERVICES_LOCK();
+    const uint32_t generation = lw_wifi_generation(&services->wifi);
+    LW_SERVICES_UNLOCK();
+    return generation;
 }
 
 uint32_t lw_services_scan_generation(const lw_services_t *services)
 {
-    return services != NULL ? lw_wifi_scan_generation(&services->wifi) : 0u;
+    if (services == NULL) return 0;
+    LW_SERVICES_LOCK();
+    const uint32_t generation = lw_wifi_scan_generation(&services->wifi);
+    LW_SERVICES_UNLOCK();
+    return generation;
 }
 
 uint32_t lw_services_now_ms(void)
 {
-    return s_now_ms;
+    return LW_AT_LOAD(&s_now_ms);
 }

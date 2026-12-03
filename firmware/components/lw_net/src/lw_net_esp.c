@@ -51,18 +51,24 @@
 
 static const char *TAG = "lw_net_wifi";
 static struct lw_services *s_services;
-static bool s_started;
+static atomic_bool s_started;
+static atomic_bool s_starting;
+static bool s_initialized;
+static esp_netif_t *s_station;
 /* esp_wifi_start() returns before the station is really up; a scan issued in
  * that gap is accepted and then never answered, which looked exactly like a
  * dead radio on the Wi-Fi page. */
 static SemaphoreHandle_t s_sta_ready;
+static SemaphoreHandle_t s_sta_down;
 /* Event handlers must not run before attach() hands them a services pointer. */
 static bool s_handlers;
 /* Generation captured when the request was issued. The event handler returns
  * it with the result so the model can drop results of a superseded request. */
-static uint32_t s_request_generation;
-static uint32_t s_scan_generation;
+static atomic_uint s_request_generation;
+static atomic_uint s_scan_generation;
+static atomic_uint s_link_epoch;
 static atomic_bool s_link_up;
+static atomic_bool s_associated;
 
 static uint32_t now_ms_from_timer(void)
 {
@@ -96,43 +102,50 @@ static void wifi_event_handler(void *arg, esp_event_base_t base, int32_t id, voi
         return;
     }
     if (base == WIFI_EVENT && id == WIFI_EVENT_SCAN_DONE) {
+        const wifi_event_sta_scan_done_t *info = data;
         uint16_t count = 0;
-        esp_wifi_scan_get_ap_num(&count);
+        if (esp_wifi_scan_get_ap_num(&count) != ESP_OK || (info != NULL && info->status != 0)) {
+            (void)lw_services_wifi_report_scan(s_services, s_scan_generation, NULL, 0, false);
+            return;
+        }
         ESP_LOGI(TAG, "scan done: %u access point(s), generation %u", (unsigned)count,
                  (unsigned)s_scan_generation);
-        if (count > LW_WIFI_MAX_APS) {
-            count = LW_WIFI_MAX_APS;
-        }
+        if (count > LW_WIFI_MAX_APS) count = LW_WIFI_MAX_APS;
         wifi_ap_record_t records[LW_WIFI_MAX_APS];
-        if (count > 0 && esp_wifi_scan_get_ap_records(&count, records) == ESP_OK) {
-            lw_wifi_ap_t aps[LW_WIFI_MAX_APS];
-            memset(aps, 0, sizeof(aps));
+        lw_wifi_ap_t aps[LW_WIFI_MAX_APS] = {0};
+        const bool read = count == 0 || esp_wifi_scan_get_ap_records(&count, records) == ESP_OK;
+        if (read) {
             for (uint16_t i = 0; i < count; i++) {
-                strncpy(aps[i].ssid, (const char *)records[i].ssid, LW_WIFI_SSID_MAX - 1);
+                memcpy(aps[i].ssid, records[i].ssid, LW_WIFI_SSID_MAX - 1);
                 aps[i].rssi = records[i].rssi;
                 aps[i].secured = records[i].authmode != WIFI_AUTH_OPEN;
             }
-            lw_services_wifi_report_scan(s_services, s_scan_generation, aps, count, true);
-        } else {
-            lw_services_wifi_report_scan(s_services, s_scan_generation, NULL, 0, false);
         }
+        (void)lw_services_wifi_report_scan(s_services, s_scan_generation, aps, count, read);
+    } else if (base == WIFI_EVENT && id == WIFI_EVENT_STA_CONNECTED) {
+        s_associated = true;
     } else if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) {
-        const wifi_event_sta_disconnected_t *info = (const wifi_event_sta_disconnected_t *)data;
-        const bool was_up = s_link_up;
-        s_link_up = false;
+        const wifi_event_sta_disconnected_t *info = data;
+        const bool was_up = atomic_exchange(&s_link_up, false);
+        const uint32_t generation = s_request_generation;
+        ++s_link_epoch;
+        s_associated = false;
+        if (s_sta_down != NULL) xSemaphoreGive(s_sta_down);
+        if (!generation) return;
         const uint32_t now = now_ms_from_timer();
         if (was_up) {
-            /* The association was established: this is a link loss, not a failed attempt. */
-            lw_services_wifi_report_lost(s_services, s_request_generation, now);
+            (void)lw_services_wifi_report_lost(s_services, generation, now);
         } else {
-            lw_services_wifi_report_failed(s_services, s_request_generation, map_reason(info->reason), now);
+            const lw_wifi_error_t reason = info != NULL ? map_reason(info->reason) : LW_WIFI_ERR_INTERNAL;
+            (void)lw_services_wifi_report_failed(s_services, generation, reason, now);
         }
     } else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
-        const ip_event_got_ip_t *info = (const ip_event_got_ip_t *)data;
+        const ip_event_got_ip_t *info = data;
+        if (info == NULL || !s_associated) return;
         char ip[16];
         snprintf(ip, sizeof(ip), IPSTR, IP2STR(&info->ip_info.ip));
-        s_link_up = true;
-        lw_services_wifi_report_connected(s_services, s_request_generation, ip, now_ms_from_timer());
+        if (!atomic_exchange(&s_link_up, true)) ++s_link_epoch;
+        (void)lw_services_wifi_report_connected(s_services, s_request_generation, ip, now_ms_from_timer());
     }
 }
 
@@ -158,137 +171,101 @@ static void log_transport(void)
     ESP_LOGI(TAG, "transport: %s", line);
 }
 
-/* Netif, event loop, station and start. Split out of attach() so it can run
- * before the UI claims the internal RAM: the SDIO master needs DMA-capable
- * internal buffers, and after the art/UI build there are only a few KB left
- * ("sdmmc_allocate_aligned_buf: not enough mem"), which fails the card init and
- * then faults. Doing it early costs the same RAM but takes it while it is free. */
+/* The startup worker acquires the guard before creation. There is one netif
+ * and no second esp_wifi_init while the first station is still starting. */
 static bool wifi_bring_up(void)
 {
-    /* Serialised: the on-demand wake and the connectivity model can both ask
-     * for the link at the same moment. Two concurrent runs created the default
-     * station netif twice, and the second one asserted on a duplicate if_key. */
-    static SemaphoreHandle_t bring_up_lock;
-    static bool netif_created;
-    if (bring_up_lock == NULL) {
-        bring_up_lock = xSemaphoreCreateMutex();
-    }
-    if (bring_up_lock != NULL) {
-        (void)xSemaphoreTake(bring_up_lock, portMAX_DELAY);
-    }
-    if (s_started) {
-        if (bring_up_lock != NULL) (void)xSemaphoreGive(bring_up_lock);
-        return true;
-    }
-    if (esp_netif_init() != ESP_OK) {
-        ESP_LOGE(TAG, "esp_netif_init failed");
+    esp_err_t err = esp_netif_init();
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "netif init: %s", esp_err_to_name(err));
         return false;
     }
-    esp_err_t err = esp_event_loop_create_default();
+    err = esp_event_loop_create_default();
     if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) {
         ESP_LOGE(TAG, "event loop: %s", esp_err_to_name(err));
-        if (bring_up_lock != NULL) (void)xSemaphoreGive(bring_up_lock);
+        return false;
+    }
+    if (s_sta_ready == NULL) s_sta_ready = xSemaphoreCreateBinary();
+    if (s_sta_down == NULL) s_sta_down = xSemaphoreCreateBinary();
+    if (s_sta_ready == NULL || s_sta_down == NULL) return false;
+    if (s_station == NULL) s_station = esp_netif_create_default_wifi_sta();
+    if (s_station == NULL) {
+        ESP_LOGE(TAG, "station netif create failed");
         return false;
     }
     if (!s_handlers) {
-        s_handlers = true;
-        esp_event_handler_instance_register(WIFI_EVENT, ESP_EVENT_ANY_ID, wifi_event_handler, NULL, NULL);
-        esp_event_handler_instance_register(IP_EVENT, IP_EVENT_STA_GOT_IP, wifi_event_handler, NULL, NULL);
-        ESP_LOGI(TAG, "event handlers registered");
-    }
-    if (!netif_created) {
-        if (esp_netif_create_default_wifi_sta() == NULL) {
-            ESP_LOGE(TAG, "netif station create failed");
-            if (bring_up_lock != NULL) (void)xSemaphoreGive(bring_up_lock);
+        esp_event_handler_instance_t wifi_events;
+        err = esp_event_handler_instance_register(WIFI_EVENT, ESP_EVENT_ANY_ID, wifi_event_handler, NULL, &wifi_events);
+        if (err != ESP_OK) return false;
+        err = esp_event_handler_instance_register(IP_EVENT, IP_EVENT_STA_GOT_IP, wifi_event_handler, NULL, NULL);
+        if (err != ESP_OK) {
+            (void)esp_event_handler_instance_unregister(WIFI_EVENT, ESP_EVENT_ANY_ID, wifi_events);
             return false;
         }
-        netif_created = true;
+        s_handlers = true;
     }
-    wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
     const uint32_t mark_init = esp_log_timestamp();
-    if (esp_wifi_init(&cfg) != ESP_OK) {
-        ESP_LOGE(TAG, "esp_wifi_init failed (no ESP32-C6 responder on SDIO?)");
-        if (bring_up_lock != NULL) (void)xSemaphoreGive(bring_up_lock);
-        return false;
+    if (!s_initialized) {
+        wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
+        err = esp_wifi_init(&cfg);
+        if (err != ESP_OK) {
+            ESP_LOGE(TAG, "wifi init: %s", esp_err_to_name(err));
+            return false;
+        }
+        s_initialized = true;
     }
     const uint32_t mark_start = esp_log_timestamp();
-    if (!s_sta_ready) {
-        s_sta_ready = xSemaphoreCreateBinary();
-    }
-    if (esp_wifi_set_mode(WIFI_MODE_STA) != ESP_OK || esp_wifi_start() != ESP_OK) {
-        ESP_LOGE(TAG, "station start failed");
-        if (bring_up_lock != NULL) (void)xSemaphoreGive(bring_up_lock);
+    (void)xSemaphoreTake(s_sta_ready, 0);
+    err = esp_wifi_set_storage(WIFI_STORAGE_RAM);
+    if (err == ESP_OK) err = esp_wifi_set_mode(WIFI_MODE_STA);
+    if (err == ESP_OK) err = esp_wifi_start();
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "station start: %s", esp_err_to_name(err));
         return false;
     }
-    /* Which of the two calls waits on the C6 decides whether the link can come
-     * up behind the boot animation instead of in front of the UI build. */
-    if (bring_up_lock != NULL) (void)xSemaphoreGive(bring_up_lock);
     ESP_LOGI(TAG, "bring-up: wifi_init %u ms, wifi_start %u ms",
              (unsigned)(mark_start - mark_init), (unsigned)(esp_log_timestamp() - mark_start));
-    if (s_sta_ready && xSemaphoreTake(s_sta_ready, pdMS_TO_TICKS(5000)) != pdTRUE) {
-        ESP_LOGW(TAG, "the station did not report itself up; scans may be dropped");
+    if (xSemaphoreTake(s_sta_ready, pdMS_TO_TICKS(4000)) != pdTRUE) {
+        ESP_LOGW(TAG, "station start event timed out");
+        (void)esp_wifi_stop();
+        return false;
     }
     s_started = true;
     ESP_LOGI(TAG, "station ready");
     return true;
 }
 
-/* Called from app_main before the UI is built. Idempotent and safe to skip: a
- * board without a C6 simply logs the failure and the UI stays Unsupported. */
-void lw_net_esp_wifi_preinit(void)
-{
-    if (s_started) {
-        return;
-    }
-    log_transport();
-    (void)wifi_bring_up();
-}
-
-static SemaphoreHandle_t s_link_done;
-
 static void wifi_task(void *arg)
 {
     (void)arg;
+    log_transport();
     (void)wifi_bring_up();
-    if (s_link_done != NULL) {
-        xSemaphoreGive(s_link_done);
-    }
+    s_starting = false;
     vTaskDeleteWithCaps(NULL);
 }
 
-/* Bring the link up behind the boot instead of in front of it.
- *
- * esp_wifi_init() is where the C6 handshake happens, and it blocks for about
- * 2.2 s - measured, wifi_start adds only 99 ms. Waiting for it inline pushed
- * the whole boot from 2.6 s to 3.9 s, which the user sees as a slower device.
- *
- * So the handshake runs on its own task and the boot only waits for the part it
- * actually needs: hosted takes its SDIO DMA out of the internal pool early in
- * esp_wifi_init, and the UI build wants that same pool afterwards. settle_ms is
- * how long we give the task to claim it; the rest of the handshake overlaps the
- * boot animation and the page build. Pass 0 to fire and forget. */
+bool lw_net_esp_wifi_start_pending(void)
+{
+    return s_starting;
+}
+
 bool lw_net_esp_wifi_start_async(uint32_t settle_ms)
 {
-    if (s_started) {
-        return true;
-    }
-    if (s_link_done == NULL) {
-        s_link_done = xSemaphoreCreateBinary();
-    }
-    log_transport();
-    if (s_link_done == NULL ||
+    if (s_started) return true;
+    bool idle = false;
+    if (atomic_compare_exchange_strong(&s_starting, &idle, true) &&
         xTaskCreateWithCaps(wifi_task, "lw_wifi", 4096, NULL, 5, NULL,
                             MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) != pdPASS) {
-        /* No PSRAM stack to run on: the blocking path is still correct, just
-         * slower. */
-        ESP_LOGW(TAG, "no task for the link; bringing it up inline");
-        (void)wifi_bring_up();
-        return s_started;
+        s_starting = false;
+        ESP_LOGW(TAG, "cannot start the Wi-Fi worker");
+        return false;
     }
-    if (settle_ms > 0) {
-        (void)xSemaphoreTake(s_link_done, pdMS_TO_TICKS(settle_ms));
-    }
-    return s_started;
+    return settle_ms > 0 ? lw_net_esp_wifi_wait(settle_ms) : true;
+}
+
+void lw_net_esp_wifi_preinit(void)
+{
+    (void)lw_net_esp_wifi_start_async(6000);
 }
 
 /* Recover a link that has stopped answering.
@@ -305,7 +282,7 @@ void lw_net_esp_wifi_recover(void)
     ESP_LOGW(TAG, "recovering the link: resetting the coprocessor");
     s_started = false;
     s_link_up = false;
-    s_handlers = false;
+    s_initialized = false;
     (void)esp_hosted_slave_reset();
     /* Only the slave reset is safe here. esp_hosted_reinit() looks like the
      * obvious follow-up, but calling it at run time rebooted the board ("boot 2,
@@ -319,15 +296,11 @@ void lw_net_esp_wifi_recover(void)
 #endif
 }
 
-/* Waits for the link after the UI is up, so callers can publish the capability
- * once it is actually true. */
 bool lw_net_esp_wifi_wait(uint32_t timeout_ms)
 {
-    if (s_started) {
-        return true;
-    }
-    if (s_link_done != NULL && timeout_ms > 0) {
-        (void)xSemaphoreTake(s_link_done, pdMS_TO_TICKS(timeout_ms));
+    const uint32_t started = now_ms_from_timer();
+    while (s_starting && now_ms_from_timer() - started < timeout_ms) {
+        vTaskDelay(pdMS_TO_TICKS(25) + 1);
     }
     return s_started;
 }
@@ -335,34 +308,6 @@ bool lw_net_esp_wifi_wait(uint32_t timeout_ms)
 void lw_net_esp_wifi_attach(struct lw_services *services)
 {
     s_services = services;
-    /* Attaching must not power the radio: this runs while the boot is still
-     * publishing capabilities, and the C6 link takes the SDMMC host and its DMA
-     * buffers with it. If it starts here, the TF card mount a few hundred
-     * milliseconds later fails ("allocate_dma_buf: not enough mem") and the
-     * device loses every art pack. lw_net_esp_wifi_preinit(), called once the
-     * card is mounted, is the only place that brings the link up. */
-    if (!s_started) {
-        ESP_LOGI(TAG, "adapter attached; the link starts after the card is mounted");
-    }
-    if (!s_handlers) {
-        /* Registration lives in wifi_bring_up(): doing it here ran before the
-         * default event loop existed, so every call failed and s_handlers then
-         * blocked the retry - which is why no WIFI_EVENT was ever delivered. */
-        ESP_LOGW(TAG, "attach: event handlers are registered once the link comes up");
-    }
-#if CONFIG_ESP_HOSTED_ENABLED
-    /* Report the slave firmware instead of assuming it matches the host stack.
-     * A mismatch is the most common cause of "Wi-Fi compiles but never scans",
-     * and it must never be papered over by updating the C6 from here. */
-    {
-        char ver[24];
-        if (lw_net_esp_wifi_coprocessor_version(ver, sizeof(ver))) {
-            ESP_LOGI(TAG, "coprocessor esp32c6 firmware %s (host stack esp_hosted 1.4.x)", ver);
-        } else {
-            ESP_LOGW(TAG, "coprocessor firmware version unavailable (RPC did not answer)");
-        }
-    }
-#endif
 }
 
 /* The station can already be associated right here, without waiting for the
@@ -398,7 +343,9 @@ void lw_net_esp_wifi_probe_connected(void)
         if (netif != NULL && esp_netif_get_ip_info(netif, &info) == ESP_OK && info.ip.addr != 0) {
             snprintf(ip, sizeof(ip), IPSTR, IP2STR(&info.ip));
         }
-        s_link_up = true;
+        s_associated = true;
+        if (!atomic_exchange(&s_link_up, true)) ++s_link_epoch;
+        s_request_generation = lw_services_wifi_generation(s_services);
         /* LINK_UP, not CONNECTED: this association belongs to a previous boot, so
          * there is no request generation of ours to match. Reporting it as a
          * completed request would be dropped by the model's generation check. */
@@ -466,46 +413,65 @@ bool lw_net_esp_wifi_coprocessor_version(char *buf, size_t len)
 #endif
 }
 
-bool lw_net_esp_wifi_start_scan(void)
+bool lw_net_esp_wifi_start_scan(uint32_t generation)
 {
-    if (!s_started) {
-        return false;
-    }
-    s_scan_generation = lw_services_scan_generation(s_services);
+    if (!s_started) return false;
+    s_scan_generation = generation;
     wifi_scan_config_t scan = {0};
     const esp_err_t err = esp_wifi_scan_start(&scan, false);
     if (err != ESP_OK) {
         ESP_LOGW(TAG, "scan start refused: %s", esp_err_to_name(err));
         return false;
     }
-    ESP_LOGI(TAG, "scan started (generation %u)", (unsigned)s_scan_generation);
+    ESP_LOGI(TAG, "scan started (generation %u)", (unsigned)generation);
     return true;
 }
 
-bool lw_net_esp_wifi_start_connect(const char *ssid, const char *password)
+static void disconnect_station(void)
 {
-    if (!s_started || ssid == NULL) {
-        return false;
-    }
-    wifi_config_t config;
-    memset(&config, 0, sizeof(config));
-    strncpy((char *)config.sta.ssid, ssid, sizeof(config.sta.ssid) - 1);
-    if (password != NULL) {
-        strncpy((char *)config.sta.password, password, sizeof(config.sta.password) - 1);
-    }
-    if (esp_wifi_set_config(WIFI_IF_STA, &config) != ESP_OK) {
-        return false;
-    }
-    s_request_generation = lw_services_wifi_generation(s_services);
+    s_request_generation = 0;
+    ++s_link_epoch;
     s_link_up = false;
+    (void)xSemaphoreTake(s_sta_down, 0);
+    const bool was_associated = atomic_exchange(&s_associated, false);
+    if (esp_wifi_disconnect() == ESP_OK && was_associated) {
+        (void)xSemaphoreTake(s_sta_down, pdMS_TO_TICKS(750));
+    }
+}
+
+bool lw_net_esp_wifi_start_connect(const char *ssid, const char *password, uint32_t generation)
+{
+    if (!s_started || ssid == NULL) return false;
+    if (s_associated) disconnect_station();
+    wifi_config_t config = {0};
+    const size_t ssid_len = strlen(ssid);
+    const size_t password_len = password != NULL ? strlen(password) : 0;
+    if (ssid_len == 0 || ssid_len > sizeof(config.sta.ssid) || password_len > sizeof(config.sta.password)) {
+        return false;
+    }
+    memcpy(config.sta.ssid, ssid, ssid_len);
+    if (password_len) memcpy(config.sta.password, password, password_len);
+    const esp_err_t err = esp_wifi_set_config(WIFI_IF_STA, &config);
+    volatile uint8_t *secret = config.sta.password;
+    for (size_t i = 0; i < sizeof(config.sta.password); ++i) secret[i] = 0;
+    if (err != ESP_OK) return false;
+    s_request_generation = generation;
     return esp_wifi_connect() == ESP_OK;
 }
 
 void lw_net_esp_wifi_stop(void)
 {
-    if (s_started) {
-        esp_wifi_disconnect();
-    }
+    if (!s_started) return;
+    (void)esp_wifi_scan_stop();
+    disconnect_station();
+}
+
+void lw_net_esp_wifi_suspend(void)
+{
+    if (!s_started) return;
+    lw_net_esp_wifi_stop();
+    const esp_err_t err = esp_wifi_stop();
+    if (err == ESP_OK || err == ESP_ERR_WIFI_NOT_STARTED) s_started = false;
 }
 
 #else /* no Wi-Fi stack */
@@ -543,19 +509,25 @@ void lw_net_esp_wifi_preinit(void)
 {
 }
 
-bool lw_net_esp_wifi_start_scan(void)
+bool lw_net_esp_wifi_start_scan(uint32_t generation)
 {
+    (void)generation;
     return false;
 }
 
-bool lw_net_esp_wifi_start_connect(const char *ssid, const char *password)
+bool lw_net_esp_wifi_start_connect(const char *ssid, const char *password, uint32_t generation)
 {
+    (void)generation;
     (void)ssid;
     (void)password;
     return false;
 }
 
 void lw_net_esp_wifi_stop(void)
+{
+}
+
+void lw_net_esp_wifi_suspend(void)
 {
 }
 
@@ -570,6 +542,8 @@ bool lw_net_esp_wifi_start_async(uint32_t settle_ms)
     (void)settle_ms;
     return false;
 }
+
+bool lw_net_esp_wifi_start_pending(void) { return false; }
 
 bool lw_net_esp_wifi_wait(uint32_t timeout_ms)
 {
@@ -601,7 +575,6 @@ bool lw_net_esp_wifi_built(void)
 
 static const char *TAG_SNTP = "lw_net_sntp";
 static struct lw_services *s_time_services;
-static bool s_time_started;
 static atomic_flag s_time_waiting = ATOMIC_FLAG_INIT;
 
 bool lw_net_esp_time_available(void)
@@ -616,24 +589,27 @@ void lw_net_esp_time_attach(struct lw_services *services)
     s_time_services = services;
 }
 
-static bool sntp_start(void)
+static int64_t sync_from_server(const char *server, unsigned epoch)
 {
-    if (!s_time_started) {
-        esp_sntp_config_t config = ESP_NETIF_SNTP_DEFAULT_CONFIG("pool.ntp.org");
-        config.start = false;
-        esp_err_t err = esp_netif_sntp_init(&config);
-        if (err != ESP_OK) {
-            ESP_LOGW(TAG_SNTP, "SNTP init failed: %s", esp_err_to_name(err));
-            return false;
+    esp_sntp_config_t config = ESP_NETIF_SNTP_DEFAULT_CONFIG(server);
+    const esp_err_t started = esp_netif_sntp_init(&config);
+    if (started != ESP_OK) {
+        ESP_LOGW(TAG_SNTP, "SNTP init: %s", esp_err_to_name(started));
+        return 0;
+    }
+    /* A separate wait for each host ensures that an unreachable first route
+     * does not spend the full service deadline before we try the other. */
+    enum { WAIT_SLICE_MS = 200, SERVER_TIMEOUT_MS = 7200 };
+    int64_t utc = 0;
+    for (unsigned waited = 0; waited < SERVER_TIMEOUT_MS && s_link_up && s_link_epoch == epoch;
+         waited += WAIT_SLICE_MS) {
+        if (esp_netif_sntp_sync_wait(pdMS_TO_TICKS(WAIT_SLICE_MS)) == ESP_OK) {
+            utc = (int64_t)time(NULL);
+            break;
         }
-        s_time_started = true;
     }
-    esp_err_t err = esp_netif_sntp_start();
-    if (err != ESP_OK) {
-        ESP_LOGW(TAG_SNTP, "SNTP start failed: %s", esp_err_to_name(err));
-        return false;
-    }
-    return true;
+    esp_netif_sntp_deinit();
+    return utc;
 }
 
 static void sntp_report(int64_t utc, bool ok)
@@ -647,18 +623,16 @@ static void sntp_report(int64_t utc, bool ok)
 static void sntp_wait_task(void *arg)
 {
     (void)arg;
+    const unsigned epoch = s_link_epoch;
+    const char *const servers[] = {"ntp.aliyun.com", "pool.ntp.org"};
     int64_t utc = 0;
-    if (s_link_up && sntp_start()) {
-        esp_err_t err = esp_netif_sntp_sync_wait(pdMS_TO_TICKS(LW_NET_SNTP_TIMEOUT_MS));
-        if (err == ESP_OK) {
-            time_t now = 0;
-            time(&now);
-            utc = (int64_t)now;
-        } else {
-            ESP_LOGW(TAG_SNTP, "SNTP wait failed: %s", esp_err_to_name(err));
-        }
+    for (unsigned i = 0; i < sizeof(servers) / sizeof(servers[0]) &&
+                         s_link_up && s_link_epoch == epoch && utc <= 1700000000LL; ++i) {
+        utc = sync_from_server(servers[i], epoch);
     }
-    sntp_report(utc, s_link_up && utc > 1700000000LL);
+    const bool same_link = s_link_up && s_link_epoch == epoch;
+    if (same_link && utc <= 1700000000LL) ESP_LOGW(TAG_SNTP, "no time response before the deadline");
+    if (same_link) sntp_report(utc, utc > 1700000000LL);
     atomic_flag_clear(&s_time_waiting);
     vTaskDelete(NULL);
 }

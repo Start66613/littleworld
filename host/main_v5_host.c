@@ -25,7 +25,7 @@ static lw_day_t s_day;
 static lw_system_t s_system;
 static uint32_t s_test_tick;
 static unsigned s_chimes;
-static bool s_test;
+static bool s_test, s_perf_trace;
 static bool s_home_mode, s_had_prefs;
 
 static uint32_t test_tick(void)
@@ -72,8 +72,9 @@ void v5_host_test_clock(lw_date_t date, unsigned hour, unsigned minute, bool tru
 
 void v5_host_test_advance(unsigned elapsed)
 {
+    const unsigned quantum = s_perf_trace ? 4u : 25u;
     while (elapsed != 0) {
-        unsigned step = elapsed < 25 ? elapsed : 25;
+        unsigned step = elapsed < quantum ? elapsed : quantum;
         s_test_tick += step;
         lv_timer_handler();
         elapsed -= step;
@@ -160,8 +161,9 @@ int main(int argc, char **argv)
     bool render_only = false;
     bool capture_real = false;
     bool home_test = argc == 4 && !strcmp(argv[1], "--home-test");
-    s_home_mode = home_test || argc == 1 || (argc >= 2 && !strcmp(argv[1], "--window"));
-    if (argc == 4 && (home_test || !strcmp(argv[1], "--test") || !strcmp(argv[1], "--render"))) {
+    s_perf_trace = argc == 4 && !strcmp(argv[1], "--home-perf");
+    s_home_mode = s_perf_trace || home_test || argc == 1 || (argc >= 2 && !strcmp(argv[1], "--window"));
+    if (argc == 4 && (s_perf_trace || home_test || !strcmp(argv[1], "--test") || !strcmp(argv[1], "--render"))) {
         s_test = true;
         render_only = !strcmp(argv[1], "--render");
         root = argv[2];
@@ -175,7 +177,7 @@ int main(int argc, char **argv)
             root = argv[2];
         }
     } else if (argc != 1) {
-        fputs("Usage: LittleWorldAnniversary --window [content-root] | --home-test ROOT|- OUT | --capture ROOT|- OUT | --render ROOT|- OUT | --test ROOT|- OUT\n", stderr);
+        fputs("Usage: LittleWorldAnniversary --window [content-root] | --home-test ROOT|- OUT | --home-perf ROOT|- OUT | --capture ROOT|- OUT | --render ROOT|- OUT | --test ROOT|- OUT\n", stderr);
         return 2;
     }
 
@@ -240,6 +242,8 @@ int main(int argc, char **argv)
             printf("Host local clock %04d-%02u-%02u %02u:%02u\n",
                    clock.year, clock.month, clock.day, clock.hour, clock.minute);
         }
+    } else if (s_perf_trace) {
+        result = v51_host_perf();
     } else if (home_test) {
         result = v51_host_test(root, out, &s_system);
     } else {

@@ -164,7 +164,8 @@ static bool load_key(lw_file_cache_t *c,cache_key_t key,void *dst)
     else { c->stats.resident_bytes-=e->key.bytes; free(e->data); memset(e,0,sizeof(*e)); }
     unlock(c); return ok;
 }
-const uint8_t *lw_file_cache_borrow(lw_file_cache_t *c,const char *relative,uint64_t offset,size_t bytes)
+static const uint8_t *borrow(lw_file_cache_t *c, const char *relative, uint64_t offset,
+                             size_t bytes, bool allow_read)
 {
     if (!c) return NULL;
     cache_key_t key;
@@ -182,7 +183,8 @@ const uint8_t *lw_file_cache_borrow(lw_file_cache_t *c,const char *relative,uint
      * entirely borrowed returns NULL here and the caller copies through
      * lw_file_cache_read as before. */
     c->stats.misses++; c->stats.borrow_misses++;
-    entry_t *e=reserve(c,&key); unlock(c);
+    entry_t *e=allow_read ? reserve(c,&key) : NULL;
+    unlock(c);
     if (!e) return NULL;
     bool ok=read_file(c,&key,e->data);
     lock(c); c->stats.loading--;
@@ -193,13 +195,30 @@ const uint8_t *lw_file_cache_borrow(lw_file_cache_t *c,const char *relative,uint
     c->stats.resident_bytes-=e->key.bytes; free(e->data); memset(e,0,sizeof(*e));
     unlock(c); return NULL;
 }
+const uint8_t *lw_file_cache_borrow(lw_file_cache_t *c, const char *relative, uint64_t offset, size_t bytes)
+{
+    return borrow(c, relative, offset, bytes, true);
+}
+const uint8_t *lw_file_cache_borrow_ready(lw_file_cache_t *c, const char *relative, uint64_t offset, size_t bytes)
+{
+    return borrow(c, relative, offset, bytes, false);
+}
 void lw_file_cache_unborrow(lw_file_cache_t *c,const void *data)
 {
     if (!c || !data) return;
     lock(c);
     for (unsigned i=0;i<ENTRIES;i++) {
         entry_t *e=&c->entries[i];
-        if (e->data==data) { if (e->pins) e->pins--; break; }
+        if (e->data != data) continue;
+        if (e->pins) e->pins--;
+        /* Invalidation discards the key immediately but preserves the bytes
+         * already loaned to a live draw until its last pin is released. */
+        if (!e->pins && e->key.generation != c->generation) {
+            c->stats.resident_bytes -= e->key.bytes;
+            free(e->data);
+            memset(e, 0, sizeof(*e));
+        }
+        break;
     }
     unlock(c);
 }
@@ -285,7 +304,13 @@ void lw_file_cache_invalidate(lw_file_cache_t *c)
 {
     if (!c) return;
     lock(c); c->generation++; c->head=c->count=0;
-    for (unsigned i=0;i<ENTRIES;i++) if (c->entries[i].state==2) { c->stats.resident_bytes-=c->entries[i].key.bytes; free(c->entries[i].data); memset(&c->entries[i],0,sizeof(entry_t)); }
+    for (unsigned i = 0; i < ENTRIES; ++i) {
+        entry_t *e = &c->entries[i];
+        if (e->state != 2 || e->pins) continue;
+        c->stats.resident_bytes -= e->key.bytes;
+        free(e->data);
+        memset(e, 0, sizeof(*e));
+    }
     unlock(c);
 }
 lw_file_cache_stats_t lw_file_cache_stats(lw_file_cache_t *c)

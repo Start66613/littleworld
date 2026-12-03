@@ -23,6 +23,8 @@ bool lw_file_cache_read(lw_file_cache_t *,const char *relative,uint64_t offset,v
  * from the hot path entirely. Returns NULL when the frame is not resident and no
  * slot may be taken, in which case the caller falls back to lw_file_cache_read. */
 const uint8_t *lw_file_cache_borrow(lw_file_cache_t *,const char *relative,uint64_t offset,size_t bytes);
+/* Pin a resident frame without allocating a slot or performing file I/O. */
+const uint8_t *lw_file_cache_borrow_ready(lw_file_cache_t *,const char *relative,uint64_t offset,size_t bytes);
 void lw_file_cache_unborrow(lw_file_cache_t *,const void *data);
 bool lw_file_cache_prefetch(lw_file_cache_t *,const char *relative,uint64_t offset,size_t bytes);
 /* Invalidates READY data immediately; in-flight old-generation results are discarded. */

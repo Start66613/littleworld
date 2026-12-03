@@ -52,6 +52,7 @@
 #include "lw_v5.h"
 #include "lw_v51_room.h"
 #include "lw_v5_reminders_ui.h"
+#include "lw_v51_controls.h"
 #endif
 
 static const char *TAG = "littleworld";
@@ -252,61 +253,18 @@ static void rpg_reward(void *context, uint32_t id)
 static lw_system_t s_system;
 static lw_services_t s_services;
 static lw_system_wifi_bridge_t s_wifi_bridge;
-static esp_timer_handle_t s_net_timer;
+static TaskHandle_t s_net_worker;
 
-/* Connectivity poll: runs off the LVGL thread so a slow scan can never stall a
- * frame. The models are lock-free by construction (the UI only reads a
- * snapshot), so this stays a plain timer callback. */
-static void net_poll(void *arg)
+/* Hosted commands and clock polling can wait on SDIO or lwIP. Keep those
+ * waits off LVGL and out of the shared ESP timer dispatch task. */
+static void net_worker(void *arg)
 {
     (void)arg;
-    uint32_t now_ms = (uint32_t)(esp_timer_get_time() / 1000);
-    lw_services_poll(&s_services, now_ms);
+    for (;;) {
+        lw_services_poll(&s_services, lw_time_boot_now_ms());
+        vTaskDelay(pdMS_TO_TICKS(120));
+    }
 }
-
-/* Bring-up self test for the C6 link: turn the radio on, connect to the
- * strongest open access point, then ask SNTP for the time. It exists because
- * the shipping V5 boot mode has no console and the room screen can only be
- * tapped by a person - without this, nothing verifies the radio end to end on
- * a bench. Built only when LW_V51_WIFI_AUTOTEST is defined. */
-#ifdef LW_V51_WIFI_AUTOTEST
-static void wifi_autotest(void *arg)
-{
-    (void)arg;
-    vTaskDelay(pdMS_TO_TICKS(5000));
-    const char *ssid = "XTU-STUDENT";
-    if (!lw_services_wifi_enable(&s_services, true, (uint32_t)(esp_timer_get_time() / 1000))) {
-        ESP_LOGW(TAG, "autotest: the radio refused to start");
-        vTaskDelete(NULL);
-        return;
-    }
-    ESP_LOGI(TAG, "autotest: joining \"%s\"", ssid);
-    (void)lw_services_connect(&s_services, ssid, "", (uint32_t)(esp_timer_get_time() / 1000));
-    lw_net_status_t status;
-    memset(&status, 0, sizeof(status));
-    for (int attempt = 0; attempt < 40; attempt++) {
-        vTaskDelay(pdMS_TO_TICKS(500));
-        lw_services_status(&s_services, (uint32_t)(esp_timer_get_time() / 1000), &status);
-        if (status.wifi_state == LW_WIFI_ST_CONNECTED) break;
-    }
-    ESP_LOGI(TAG, "autotest: state %d ip \"%s\" ssid \"%s\" rssi %d", (int)status.wifi_state,
-             status.ip, status.ssid, (int)status.rssi);
-    if (status.wifi_state != LW_WIFI_ST_CONNECTED) {
-        vTaskDelete(NULL);
-        return;
-    }
-    (void)lw_services_request_time_sync(&s_services, (uint32_t)(esp_timer_get_time() / 1000));
-    for (int attempt = 0; attempt < 40; attempt++) {
-        vTaskDelay(pdMS_TO_TICKS(500));
-        lw_services_status(&s_services, (uint32_t)(esp_timer_get_time() / 1000), &status);
-        if (status.time_state == LW_TIME_SYNCED) break;
-    }
-    ESP_LOGI(TAG, "autotest: time %s clock \"%s\" date \"%s\" utc %lld",
-             lw_time_state_name(status.time_state), status.clock, status.date_label,
-             (long long)status.utc_seconds);
-    vTaskDelete(NULL);
-}
-#endif
 
 static void start_connectivity(uint32_t now_ms, bool codec)
 {
@@ -314,30 +272,12 @@ static void start_connectivity(uint32_t now_ms, bool codec)
     lw_services_start(&s_services, now_ms);
     lw_services_set_audio_backend(&s_services, codec);
 
-    lw_net_status_t status;
-    lw_services_status(&s_services, now_ms, &status);
-    ESP_LOGI(TAG, "connectivity: wifi=%s time=%s audio=%s",
-             status.wifi_backend ? "backend" : "no-backend",
-             lw_time_state_name(status.time_state),
-             status.audio_backend ? "codec" : "no-codec");
-
-    if (s_net_timer != NULL) {
-        return;
+    if (!lw_net_esp_wifi_built()) return;
+    if (s_net_worker == NULL &&
+        xTaskCreateWithCaps(net_worker, "lw_connectivity", 4608, NULL, 4, &s_net_worker,
+                            MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) != pdPASS) {
+        ESP_LOGW(TAG, "connectivity task could not start");
     }
-    const esp_timer_create_args_t args = {
-        .callback = net_poll,
-        .name = "lw_net_poll",
-    };
-    if (esp_timer_create(&args, &s_net_timer) == ESP_OK) {
-        esp_timer_start_periodic(s_net_timer, 500000);
-    }
-
-#ifdef LW_V51_WIFI_AUTOTEST
-    /* Its stack lives in PSRAM: the internal pool is what the SDIO link and the
-     * I2S descriptors are fighting over, and this task only formats log lines. */
-    (void)xTaskCreateWithCaps(wifi_autotest, "lw_wifi_test", 6144, NULL, 3, NULL,
-                              MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-#endif
 }
 
 /* ------------------------------------------------- UI capability bridge -- */
@@ -356,7 +296,7 @@ static lw_os_capabilities_t build_capabilities(void)
     lw_os_capabilities_t caps;
     caps.brightness = s_hw_caps.brightness ? LW_SERVICE_READY : LW_SERVICE_UNAVAILABLE;
     caps.volume = s_hw_caps.audio ? LW_SERVICE_READY : LW_SERVICE_UNAVAILABLE;
-    caps.wifi = s_services.caps.wifi_backend ? LW_SERVICE_READY : LW_SERVICE_UNAVAILABLE;
+    caps.wifi = s_system.backend.network_available ? LW_SERVICE_READY : LW_SERVICE_UNAVAILABLE;
     /* audio means "there is a PCM path out of the speaker", which is now true:
      * lw_bgm streams a WAV blob through the ES8311. It used to be hardcoded
      * unavailable from the round where nothing could decode audio at all. */
@@ -371,24 +311,6 @@ static bool caps_differ(const lw_os_capabilities_t *a, const lw_os_capabilities_
 }
 
 #endif
-
-/* LVGL task boundary: the timer below is the only place that publishes a change
- * after the UI is running. */
-/* The radio is switched on by the first Wi-Fi interaction, not by boot: hosted
- * takes its SDIO DMA out of the internal pool and that once cost us a newlib
- * abort during start-up. Blocking here is fine - the user just tapped. */
-static bool wifi_wake_hook(void *context)
-{
-    (void)context;
-    if (lw_net_esp_wifi_available()) {
-        return true;
-    }
-    if (!lw_net_esp_wifi_start_async(4000)) {
-        ESP_LOGW(TAG, "wifi: link did not answer within 4 s");
-        return false;
-    }
-    return lw_net_esp_wifi_available();
-}
 
 #if CONFIG_LW_BOOT_MODE_OS_V2
 static void publish_capabilities(void)
@@ -429,19 +351,14 @@ static void publish_wifi(void)
 static void caps_timer_cb(lv_timer_t *timer)
 {
     (void)timer;
-    /* The link comes up on its own task a couple of seconds after the first
-     * screen, so the capability has to be picked up here rather than assumed at
-     * boot: until this flips, the control centre honestly shows Wi-Fi as
-     * unavailable and the tile stays inert. */
-    if (!s_services.caps.wifi_backend && lw_net_esp_wifi_available()) {
-        s_services.caps.wifi_backend = true;
-        ESP_LOGI(TAG, "wifi: link is up; reporting the radio as ready");
-    }
+    publish_wifi();
 #if CONFIG_LW_BOOT_MODE_OS_V2
     publish_capabilities();
 #endif
     publish_time();
-    publish_wifi();
+#if CONFIG_LW_BOOT_MODE_V5
+    lw_v51_controls_refresh();
+#endif
 }
 static bool hw_brightness(void *context, unsigned value)
 {
@@ -516,7 +433,6 @@ static void start_desktop(void)
     lw_system_backend_t backend = {0};
     backend.simulated = false;
     backend.network_available = caps.wifi;
-    backend.wifi_wake = lw_net_esp_wifi_built() ? wifi_wake_hook : NULL;
     backend.brightness = caps.brightness ? hw_brightness : NULL;
     backend.volume = caps.audio ? hw_volume : NULL;
     backend.load = prefs_load;
@@ -577,7 +493,7 @@ static void start_desktop(void)
         return;
     }
     boot_ram_report("anniversary");
-    lv_timer_create(caps_timer_cb, 1000, NULL);
+    lv_timer_create(caps_timer_cb, 160, NULL);
 #else
     /* The OS keeps a pointer to this descriptor for the lifetime of the
      * session, so it must not live on the stack. */

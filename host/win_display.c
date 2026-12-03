@@ -22,8 +22,9 @@ void lw_host_window_present(const lv_area_t *area, const uint16_t *src)
     uint8_t *dst = (uint8_t *)s_bitmap_bits;
     for (int y = area->y1; y <= area->y2; y++) {
         uint8_t *row = dst + (size_t)y * LW_HOST_WIDTH * 4;
+        const uint16_t *pixels = src + (size_t)y * LW_HOST_WIDTH + area->x1;
         for (int x = area->x1; x <= area->x2; x++) {
-            uint16_t pixel = *src++;
+            uint16_t pixel = *pixels++;
             row[x * 4 + 0] = (uint8_t)((pixel & 0x1F) * 255 / 31);          /* B */
             row[x * 4 + 1] = (uint8_t)(((pixel >> 5) & 0x3F) * 255 / 63);   /* G */
             row[x * 4 + 2] = (uint8_t)(((pixel >> 11) & 0x1F) * 255 / 31);  /* R */

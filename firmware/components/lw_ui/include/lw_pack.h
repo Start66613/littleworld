@@ -158,6 +158,10 @@ bool lw_pack_registry_reset(void);
 lw_pack_status_t lw_pack_registry_add(const char *root, const char *file, const char *actor_name,
                                       lw_file_cache_t *cache, lw_pack_t *out);
 
+/* Call after adding the clip and before registering. The file worker loads
+ * missing frames and sprite playback retains its pinned frame until ready. */
+bool lw_pack_clip_read_ahead_only(const lw_clip_t *clip);
+
 /* Publish everything added so far to lw_assets. Call once, after all packs. */
 bool lw_pack_registry_register(size_t budget);
 

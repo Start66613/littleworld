@@ -59,7 +59,10 @@ void lw_net_esp_wifi_preinit(void);
  * its SDIO DMA out of the internal pool - that is the only part the UI build
  * competes for - and the rest finishes in the background. Returns true if the
  * link was already up when the call returned. */
+/* Returns whether startup was scheduled for a zero wait, or ready for a
+ * nonzero wait. The running state is available without blocking. */
 bool lw_net_esp_wifi_start_async(uint32_t settle_ms);
+bool lw_net_esp_wifi_start_pending(void);
 
 /* Waits for the background bring-up, so the caller can publish "wifi ready"
  * once it is actually true instead of guessing at boot. */
@@ -77,9 +80,10 @@ void lw_net_esp_wifi_recover(void);
 void lw_net_esp_wifi_probe_connected(void);
 void lw_net_esp_time_attach(struct lw_services *services);
 
-bool lw_net_esp_wifi_start_scan(void);
-bool lw_net_esp_wifi_start_connect(const char *ssid, const char *password);
+bool lw_net_esp_wifi_start_scan(uint32_t generation);
+bool lw_net_esp_wifi_start_connect(const char *ssid, const char *password, uint32_t generation);
 void lw_net_esp_wifi_stop(void);
+void lw_net_esp_wifi_suspend(void);
 void lw_net_esp_time_request(void);
 
 #ifdef __cplusplus

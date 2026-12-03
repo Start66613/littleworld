@@ -3,6 +3,7 @@
 #include "host_runtime.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 static uint16_t s_frame[LW_HOST_WIDTH * LW_HOST_HEIGHT];
@@ -11,7 +12,8 @@ static lw_host_pointer_t s_pointer;
 static void flush_cb(lv_display_t *disp, const lv_area_t *area, uint8_t *px_map)
 {
 #ifdef _WIN32
-    lw_host_window_present(area, (const uint16_t *)px_map);
+    (void)px_map;
+    lw_host_window_present(area, s_frame);
 #else
     (void)area;
     (void)px_map;
@@ -39,7 +41,12 @@ lv_display_t *lw_host_display_init(void)
 
     lv_display_t *disp = lv_display_create(LW_HOST_WIDTH, LW_HOST_HEIGHT);
     lv_display_set_flush_cb(disp, flush_cb);
-    lv_display_set_buffers(disp, s_frame, NULL, sizeof(s_frame), LV_DISPLAY_RENDER_MODE_FULL);
+    /* DIRECT keeps the same full framebuffer for BMPs and Win32, but redraws
+     * only the dirty area. FULL is useful for reproducing the previous baseline. */
+    const char *full = getenv("LW_HOST_FULL_REFR");
+    lv_display_set_buffers(disp, s_frame, NULL, sizeof(s_frame),
+                           full && strcmp(full, "1") == 0 ? LV_DISPLAY_RENDER_MODE_FULL :
+                                                          LV_DISPLAY_RENDER_MODE_DIRECT);
     lv_display_set_default(disp);
 
     lv_theme_default_init(disp, lv_palette_main(LV_PALETTE_PINK), lv_palette_main(LV_PALETTE_PURPLE), false,

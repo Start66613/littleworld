@@ -32,7 +32,7 @@ bool lw_assets_register(const lw_asset_spec_t *specs, size_t count, size_t budge
     if (s_stats.live_leases || count > MAX_ASSETS || (count && !specs) || !budget || budget > 2u*1024u*1024u) return false;
     for (size_t i=0; i<count; i++) {
         size_t bytes = lw_asset_frame_bytes(&specs[i]);
-        if (!specs[i].id || !specs[i].id[0] || !specs[i].read || !bytes || bytes>MAX_FRAME_BYTES ||
+        if (!specs[i].id || !specs[i].id[0] || (!specs[i].read && !specs[i].borrow) || !bytes || bytes>MAX_FRAME_BYTES ||
             !specs[i].frames || specs[i].frames>32 || specs[i].anchor_x<0 || specs[i].anchor_y<0 ||
             specs[i].anchor_x>specs[i].width || specs[i].anchor_y>specs[i].height) return false;
         for (size_t j=0; j<i; j++) if (!strcmp(specs[i].id,specs[j].id)) return false;
@@ -170,61 +170,67 @@ void lw_asset_draw_geometry(const lw_asset_spec_t *spec, uint16_t scale, lw_asse
     out->anchor_dy = scale_px(spec->anchor_y, use) - content_dy;
 }
 
+/* A ready-only provider may leave read() unset. Its current frame stays
+ * pinned until a replacement was acquired, including on a cold-cache miss. */
+static bool load_frame(lw_asset_lease_t *lease, uint16_t frame, size_t bytes)
+{
+    const lw_asset_spec_t *spec = lease->spec;
+    const uint8_t *next = spec->borrow ? spec->borrow(spec->context, frame, bytes) : NULL;
+    if (next == NULL) {
+        if (spec->read == NULL) return false;
+        if (lease->pixels == NULL) lease->pixels = lv_malloc(bytes);
+        if (lease->pixels == NULL || !spec->read(spec->context, frame, lease->pixels, bytes)) return false;
+    }
+    if (lease->borrowed && spec->unborrow) spec->unborrow(spec->context, lease->borrowed);
+    lease->borrowed = next;
+    lease->image.data = next != NULL ? next : lease->pixels;
+    return true;
+}
+
 lw_asset_lease_t *lw_asset_acquire(const char *id, uint16_t frame)
 {
-    const lw_asset_spec_t *spec=lw_assets_find(id);
-    size_t bytes=lw_asset_frame_bytes(spec);
-    if (!spec || frame>=spec->frames || bytes>s_stats.budget_bytes-s_stats.live_bytes) { s_stats.failures++; return NULL; }
-    /* Injected lease refusal. Counted like any other acquire failure, and the
-     * registry must still be intact afterwards - that is the property under
-     * test, not the NULL itself. */
-    if (lw_fault_should_fail(LW_FAULT_ASSET_ACQUIRE)) { s_stats.failures++; return NULL; }
-    lw_asset_lease_t *lease=lv_malloc_zeroed(sizeof(*lease));
-    if (!lease) { s_stats.failures++; return NULL; }
-    lease->pixels=lv_malloc(bytes);
-    if (!lease->pixels) { lv_free(lease); s_stats.failures++; return NULL; }
-    if (!spec->read(spec->context,frame,lease->pixels,bytes)) {
-        lv_free(lease->pixels); lv_free(lease); s_stats.failures++; return NULL;
+    const lw_asset_spec_t *spec = lw_assets_find(id);
+    const size_t bytes = lw_asset_frame_bytes(spec);
+    if (!spec || frame >= spec->frames || bytes > s_stats.budget_bytes - s_stats.live_bytes ||
+        lw_fault_should_fail(LW_FAULT_ASSET_ACQUIRE)) {
+        s_stats.failures++;
+        return NULL;
     }
-    lease->image.header.magic=LV_IMAGE_HEADER_MAGIC;
-    lease->image.header.cf=spec->format;
-    lease->image.header.w=spec->width; lease->image.header.h=spec->height;
-    lease->image.header.stride=spec->width*2;
-    lease->image.data_size=(uint32_t)bytes; lease->image.data=lease->pixels;
-    lease->spec=spec;
-    s_stats.live_bytes+=bytes; s_stats.live_leases++; s_stats.loaded_frames++;
-    if (s_stats.live_bytes>s_stats.peak_bytes) s_stats.peak_bytes=s_stats.live_bytes;
+    lw_asset_lease_t *lease = lv_malloc_zeroed(sizeof(*lease));
+    if (lease == NULL) {
+        s_stats.failures++;
+        return NULL;
+    }
+    lease->spec = spec;
+    if (!load_frame(lease, frame, bytes)) {
+        lv_free(lease->pixels);
+        lv_free(lease);
+        s_stats.failures++;
+        return NULL;
+    }
+    lease->image.header.magic = LV_IMAGE_HEADER_MAGIC;
+    lease->image.header.cf = spec->format;
+    lease->image.header.w = spec->width;
+    lease->image.header.h = spec->height;
+    lease->image.header.stride = spec->width * 2;
+    lease->image.data_size = (uint32_t)bytes;
+    s_stats.live_bytes += bytes;
+    s_stats.live_leases++;
+    s_stats.loaded_frames++;
+    if (s_stats.live_bytes > s_stats.peak_bytes) s_stats.peak_bytes = s_stats.live_bytes;
     return lease;
 }
 
 bool lw_asset_refill(lw_asset_lease_t *lease, uint16_t frame)
 {
-    if (!lease || !lease->spec || frame>=lease->spec->frames) { s_stats.failures++; return false; }
-    if (lw_fault_should_fail(LW_FAULT_ASSET_ACQUIRE)) { s_stats.failures++; return false; }
-    size_t bytes=lease->image.data_size;
-    /* Drop the previous borrow before asking for the next one: two frames of the
-     * same pack can be pinned at once without that costing extra slots, but the
-     * old pin must not outlive the frame that is about to disappear. */
-    if (lease->borrowed) {
-        if (lease->spec->unborrow) lease->spec->unborrow(lease->spec->context,lease->borrowed);
-        lease->borrowed=NULL;
+    if (!lease || frame >= lease->spec->frames || lw_fault_should_fail(LW_FAULT_ASSET_ACQUIRE) ||
+        !load_frame(lease, frame, lease->image.data_size)) {
+        s_stats.failures++;
+        return false;
     }
-    if (lease->spec->borrow) {
-        const uint8_t *pixels=lease->spec->borrow(lease->spec->context,frame,bytes);
-        if (pixels) {
-            /* Zero-copy: the draw reads the cache buffer in place. Nothing is
-             * copied, so a frame that is already resident costs an invalidate. */
-            lease->borrowed=pixels;
-            lease->image.data=(void *)pixels;
-            s_stats.loaded_frames++;
-            s_refill_calls++; s_refill_borrowed++;
-            return true;
-        }
-    }
-    if (!lease->spec->read(lease->spec->context,frame,lease->pixels,bytes)) { s_stats.failures++; return false; }
-    lease->image.data=lease->pixels;
     s_stats.loaded_frames++;
     s_refill_calls++;
+    if (lease->borrowed) s_refill_borrowed++;
     return true;
 }
 

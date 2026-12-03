@@ -19,6 +19,10 @@
 
 /* Recorded by tests/host/lw_net_esp_stub.c. */
 extern bool lw_net_esp_stub_wifi_present;
+extern bool lw_net_esp_stub_wifi_compiled;
+extern bool lw_net_esp_stub_wifi_starting;
+extern int lw_net_esp_stub_start_calls;
+extern int lw_net_esp_stub_suspend_calls;
 extern int lw_net_esp_stub_scan_calls;
 extern int lw_net_esp_stub_connect_calls;
 extern int lw_net_esp_stub_stop_calls;
@@ -55,37 +59,25 @@ typedef struct {
     lw_system_wifi_bridge_t bridge;
 } fixture_t;
 
-static void report_radio_ready(fixture_t *f, uint32_t now_ms)
-{
-    lw_net_esp_stub_wifi_present = false;
-    lw_services_init(&f->svc);
-    lw_services_start(&f->svc, now_ms);
-    lw_net_esp_stub_wifi_present = true;
-    lw_wifi_set_supported(&f->svc.wifi, true);
-    f->svc.caps.wifi_backend = true;
-}
-
-/* Same wiring as start_os() in lw_boot.c, with a supported model
- * standing in for the C6 backend the host does not have: the facade
- * is born with network_available=false (the hardware caps never
- * claim a radio), the services report the backend, and the first
- * sync upgrades the facade and reconciles its default-on switch
- * into the radio - the fixture deliberately does not enable the
- * model by hand. */
-static void fixture_init(fixture_t *f, uint32_t now_ms)
+static void fixture_start(fixture_t *f, uint32_t now_ms, bool compiled, bool ready)
 {
     memset(f, 0, sizeof(*f));
-    report_radio_ready(f, now_ms);
-
+    lw_net_esp_stub_wifi_compiled = compiled;
+    lw_net_esp_stub_wifi_present = ready;
+    lw_net_esp_stub_wifi_starting = false;
+    lw_services_init(&f->svc);
+    lw_services_start(&f->svc, now_ms);
     lw_system_backend_t backend = {0};
-    backend.simulated = false;
-    backend.network_available = false; /* as on the board; sync upgrades it */
     lw_system_wifi_bridge_init(&f->bridge);
     lw_system_wifi_bridge_install(&backend, &f->svc);
     lw_system_init(&f->sys, &backend);
-
-    lw_services_poll(&f->svc, now_ms); /* sets the clock the callbacks read */
+    lw_services_poll(&f->svc, now_ms);
     lw_system_wifi_bridge_sync(&f->bridge, &f->sys, &f->svc, now_ms);
+}
+
+static void fixture_init(fixture_t *f, uint32_t now_ms)
+{
+    fixture_start(f, now_ms, true, true);
 }
 
 static void poll(fixture_t *f, uint32_t now_ms) { lw_services_poll(&f->svc, now_ms); }
@@ -102,7 +94,9 @@ static void scan_two_aps(fixture_t *f, uint32_t now_ms)
     poll(f, now_ms);
     check(lw_system_wifi_scan(&f->sys), "facade scan accepted");
     check(f->sys.wifi == LW_WIFI_SCANNING, "facade scanning");
-    check(lw_net_esp_stub_scan_calls == scans_before + 1, "adapter asked to scan once");
+    check(lw_net_esp_stub_scan_calls == scans_before, "UI scan callback never enters the adapter");
+    poll(f, now_ms + 5);
+    check(lw_net_esp_stub_scan_calls == scans_before + 1, "the worker asks the adapter to scan once");
 
     lw_wifi_ap_t aps[2];
     memset(aps, 0, sizeof(aps));
@@ -135,39 +129,70 @@ static void test_availability(void)
 {
     begin("bridge/availability");
     fixture_t f;
-    memset(&f, 0, sizeof(f));
-    report_radio_ready(&f, 1000);
+    const int starts_before = lw_net_esp_stub_start_calls;
+    fixture_start(&f, 1000, true, false);
+    check(f.sys.wifi == LW_WIFI_OFF, "deferred radio is off after boot");
+    check(lw_net_esp_stub_start_calls == starts_before, "boot and the first UI sync do not start the radio");
+    check(!lw_system_wifi_scan(&f.sys), "scan refused while the radio is disabled");
 
-    lw_system_backend_t backend = {0};
-    backend.simulated = false;
-    backend.network_available = false; /* the board's facade is born this way */
-    lw_system_wifi_bridge_init(&f.bridge);
-    lw_system_wifi_bridge_install(&backend, &f.svc);
-    lw_system_init(&f.sys, &backend);
-    check(f.sys.wifi == LW_WIFI_UNSUPPORTED, "facade unsupported before the first sync");
-    check(!lw_system_wifi_scan(&f.sys), "scan refused while unsupported");
+    fixture_start(&f, 1000, false, false);
+    check(f.sys.wifi == LW_WIFI_UNSUPPORTED, "offline facade stays unsupported");
+    check(!lw_system_wifi_scan(&f.sys), "offline facade refuses a scan");
+}
 
-    lw_services_poll(&f.svc, 1000);
-    sync(&f, 1000);
-    check(f.sys.wifi == LW_WIFI_IDLE, "sync upgrades the facade once services report a radio");
+static void test_deferred_startup(void)
+{
+    begin("bridge/deferred-startup");
+    fixture_t f;
+    fixture_start(&f, 1000, true, false);
+    const int starts_before = lw_net_esp_stub_start_calls;
+    const int scans_before = lw_net_esp_stub_scan_calls;
+    lw_system_wifi_enable(&f.sys, true);
+    check(f.sys.wifi == LW_WIFI_STARTING, "UI enters starting immediately");
+    check(lw_system_wifi_scan(&f.sys), "queue a scan behind the startup");
+    check(lw_net_esp_stub_start_calls == starts_before && lw_net_esp_stub_scan_calls == scans_before,
+          "radio enable and scan return without adapter calls");
+    poll(&f, 1100);
+    sync(&f, 1100);
+    check(lw_net_esp_stub_start_calls == starts_before + 1, "the worker schedules one startup");
+    poll(&f, 1200);
+    sync(&f, 1200);
+    check(f.sys.wifi == LW_WIFI_STARTING && lw_net_esp_stub_scan_calls == scans_before,
+          "pending startup keeps the UI honest and defers the scan");
+    lw_net_esp_stub_wifi_present = true;
+    lw_net_esp_stub_wifi_starting = false;
+    poll(&f, 1300);
+    sync(&f, 1300);
+    check(f.sys.wifi == LW_WIFI_SCANNING && lw_net_esp_stub_scan_calls == scans_before + 1,
+          "station ready starts the queued scan once");
+    const uint32_t gen = lw_services_scan_generation(&f.svc);
+    check(lw_services_wifi_report_scan(&f.svc, gen, NULL, 0, true), "zero APs is a successful empty result");
+    poll(&f, 1400);
+    sync(&f, 1400);
+    check(f.sys.wifi == LW_WIFI_IDLE && f.sys.network_count == 0 && f.sys.wifi_issue == LW_WIFI_ISSUE_NONE,
+          "empty discovery settles without a false scan error");
 
-    /* The offline build: no backend ever reports in, and the facade
-     * must stay unsupported rather than pretend. */
-    fixture_t g;
-    memset(&g, 0, sizeof(g));
-    lw_net_esp_stub_wifi_present = false;
-    lw_services_init(&g.svc);
-    lw_services_start(&g.svc, 1000);
-    lw_system_backend_t gbackend = {0};
-    gbackend.simulated = false;
-    gbackend.network_available = false;
-    lw_system_wifi_bridge_init(&g.bridge);
-    lw_system_wifi_bridge_install(&gbackend, &g.svc);
-    lw_system_init(&g.sys, &gbackend);
-    lw_services_poll(&g.svc, 1000);
-    sync(&g, 1000);
-    check(g.sys.wifi == LW_WIFI_UNSUPPORTED, "no backend, facade stays unsupported");
-    check(!lw_system_wifi_scan(&g.sys), "scan still refused without a backend");
+    fixture_start(&f, 2000, true, false);
+    lw_system_wifi_enable(&f.sys, true);
+    (void)lw_system_wifi_scan(&f.sys);
+    poll(&f, 2100);
+    lw_net_esp_stub_wifi_starting = false;
+    poll(&f, 2200);
+    sync(&f, 2200);
+    check(f.sys.wifi == LW_WIFI_FAILED && !f.sys.wifi_enabled && f.sys.wifi_issue == LW_WIFI_ISSUE_START,
+          "startup failure enables an explicit retry");
+    const int retries_before = lw_net_esp_stub_start_calls;
+    lw_system_wifi_enable(&f.sys, true);
+    poll(&f, 2300);
+    check(lw_net_esp_stub_start_calls == retries_before + 1, "retry schedules a new startup");
+    lw_system_wifi_enable(&f.sys, false);
+    lw_net_esp_stub_wifi_starting = false;
+    lw_net_esp_stub_wifi_present = true;
+    const int suspends_before = lw_net_esp_stub_suspend_calls;
+    poll(&f, 2400);
+    sync(&f, 2400);
+    check(f.sys.wifi == LW_WIFI_OFF && lw_net_esp_stub_suspend_calls == suspends_before + 1,
+          "a late driver result after cancellation is powered back down");
 }
 
 static void test_scan_connect_linkloss_reconnect(void)
@@ -186,7 +211,9 @@ static void test_scan_connect_linkloss_reconnect(void)
     poll(&f, 2000);
     check(lw_system_wifi_connect(&f.sys, 0, LONG_PASSWORD), "facade connect accepted");
     check(f.sys.wifi == LW_WIFI_CONNECTING, "facade connecting");
-    check(lw_net_esp_stub_connect_calls == 1, "adapter asked to connect once");
+    check(lw_net_esp_stub_connect_calls == 0, "UI connect callback never enters the adapter");
+    poll(&f, 2050);
+    check(lw_net_esp_stub_connect_calls == 1, "adapter asked to connect once by worker");
     check_str(lw_net_esp_stub_last_ssid, "HomeNet", "adapter got the ssid");
     check_str(lw_net_esp_stub_last_password, LONG_PASSWORD, "password reaches adapter intact");
 
@@ -207,14 +234,13 @@ static void test_scan_connect_linkloss_reconnect(void)
 
     /* The model's backoff expires inside the poll: a fresh connect
      * action goes to the adapter with the stored credentials, but the
-     * facade stays IDLE - only the outcome is mirrored, not the
-     * attempt. */
+     * facade reflects the fresh attempt right away. */
     poll(&f, 5000 + LW_WIFI_BACKOFF_MS);
     check(lw_wifi_state(&f.svc.wifi) == LW_WIFI_ST_CONNECTING, "model reconnecting");
     check(lw_net_esp_stub_connect_calls == 2, "adapter asked to reconnect");
     check_str(lw_net_esp_stub_last_password, LONG_PASSWORD, "reconnect reuses the password");
     sync(&f, 5000 + LW_WIFI_BACKOFF_MS);
-    check(f.sys.wifi == LW_WIFI_IDLE, "facade does not flap during the retry");
+    check(f.sys.wifi == LW_WIFI_CONNECTING, "facade displays the retry in flight");
 
     uint32_t gen2 = lw_services_wifi_generation(&f.svc);
     check(lw_services_wifi_report_connected(&f.svc, gen2, "192.168.1.9", 7200), "reconnect result queued");
@@ -241,6 +267,8 @@ static void test_connect_failure(void)
     check(lw_wifi_state(&f.svc.wifi) == LW_WIFI_ST_FAILED, "model failed");
     sync(&f, 2100);
     check(f.sys.wifi == LW_WIFI_FAILED, "facade shows the failure");
+    check(f.sys.wifi_issue == LW_WIFI_ISSUE_AUTH, "authentication failure is distinguished from a missing AP");
+    check(!lw_wifi_credentials_held(&f.svc.wifi), "terminal authentication failure discards the secret");
     check(f.sys.ssid[0] == '\0', "facade ssid cleared on failure");
 }
 
@@ -267,24 +295,34 @@ static void test_enable_switch(void)
     fixture_t f;
     fixture_init(&f, 1000);
 
+    const int stops_before = lw_net_esp_stub_suspend_calls;
     lw_system_wifi_enable(&f.sys, false);
     check(f.sys.wifi == LW_WIFI_OFF, "facade off");
-    check(lw_net_esp_stub_stop_calls >= 1, "disconnect reached the adapter");
+    check(lw_net_esp_stub_suspend_calls == stops_before, "off callback never enters the adapter");
+    poll(&f, 1100);
     sync(&f, 1100);
-    check(!f.svc.wifi.enabled, "radio disabled by sync");
+    check(lw_net_esp_stub_suspend_calls == stops_before + 1, "worker powers down the station");
+    check(!f.svc.wifi.enabled, "radio disabled");
     check(lw_wifi_state(&f.svc.wifi) == LW_WIFI_ST_OFF, "model off");
 
+    poll(&f, 1150);
+    sync(&f, 1150);
     lw_system_wifi_enable(&f.sys, true);
-    sync(&f, 1200);
-    check(f.svc.wifi.enabled, "radio re-enabled by sync");
-    check(lw_wifi_state(&f.svc.wifi) == LW_WIFI_ST_IDLE, "model idle again");
+    check(f.sys.wifi == LW_WIFI_STARTING, "restart is asynchronous");
+    poll(&f, 1200);
+    lw_net_esp_stub_wifi_present = true;
+    lw_net_esp_stub_wifi_starting = false;
     poll(&f, 1300);
+    sync(&f, 1300);
+    check(f.svc.wifi.enabled, "radio re-enabled after startup");
+    check(lw_wifi_state(&f.svc.wifi) == LW_WIFI_ST_IDLE, "model idle again");
     check(lw_system_wifi_scan(&f.sys), "scan works after re-enable");
 }
 
 int main(void)
 {
     test_availability();
+    test_deferred_startup();
     test_scan_connect_linkloss_reconnect();
     test_connect_failure();
     test_probe_link_up();

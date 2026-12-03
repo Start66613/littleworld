@@ -69,6 +69,7 @@ typedef struct {
      * file name from different roots, and a wrong binding reads the wrong art
      * with no error. */
     lw_file_cache_t *cache;
+    bool read_ahead_only;
     /* Standard-C raw-frame provider, self-contained so lw_asset_read_raw_file
      * can take its address: it must outlive every lease made from this spec. */
     lw_asset_raw_file_t raw;
@@ -179,6 +180,15 @@ static size_t lwp_inflate(void *dst, size_t dst_len, const void *src, size_t src
 
 /* One frame of one clip. Runs on the LVGL thread only, because lw_asset_acquire
  * is called from lw_sprite_seek. */
+static const uint8_t *borrow_block(lw_pack_source_t *source, uint16_t frame, size_t bytes)
+{
+    const uint64_t offset = (uint64_t)source->offset + (uint64_t)frame * bytes;
+    if (!source->read_ahead_only) return lw_file_cache_borrow(source->cache, source->file, offset, bytes);
+    const uint8_t *data = lw_file_cache_borrow_ready(source->cache, source->file, offset, bytes);
+    if (data == NULL) (void)lw_file_cache_prefetch(source->cache, source->file, offset, bytes);
+    return data;
+}
+
 static bool read_frame(void *context, uint16_t frame, uint8_t *pixels, size_t bytes)
 {
     lw_pack_source_t *source = context;
@@ -202,9 +212,7 @@ static bool read_frame(void *context, uint16_t frame, uint8_t *pixels, size_t by
          * the decoder a pinned pointer, so a decompressed frame costs no copy
          * out of the cache, only the inflate. */
         if (!cache) return false;
-        uint64_t offset = (uint64_t)source->offset + (uint64_t)frame * source->stored_bytes;
-        const uint8_t *block =
-            lw_file_cache_borrow(cache, source->file, offset, source->stored_bytes);
+        const uint8_t *block = borrow_block(source, frame, source->stored_bytes);
         if (!block) return false;
         size_t got = lwp_inflate(pixels, bytes, block, source->stored_bytes);
         lw_file_cache_unborrow(cache, block);
@@ -215,6 +223,9 @@ static bool read_frame(void *context, uint16_t frame, uint8_t *pixels, size_t by
                                      source->stored_bytes);
         return true;
     }
+    /* Read-ahead-only raw frames are presented through borrow_frame(). No
+     * late frame may enter the blocking copy path. */
+    if (source->read_ahead_only) return false;
     uint64_t offset = (uint64_t)source->offset + (uint64_t)frame * source->frame_bytes;
     if (cache) {
         bool ok = lw_file_cache_read(cache, source->file, offset, pixels, bytes);
@@ -250,9 +261,7 @@ static const uint8_t *borrow_frame(void *context, uint16_t frame, size_t bytes)
 {
     lw_pack_source_t *source = context;
     if (!source || !source->cache || !bytes || source->stored_bytes) return NULL;
-    return lw_file_cache_borrow(source->cache, source->file,
-                                (uint64_t)source->offset + (uint64_t)frame * source->frame_bytes,
-                                bytes);
+    return borrow_block(source, frame, bytes);
 }
 
 static void unborrow_frame(void *context, const uint8_t *pixels)
@@ -501,6 +510,7 @@ static lw_pack_status_t parse(const char *root, const char *file, const char *ac
         s_sources[spec].memory = NULL;
         s_sources[spec].frames = (uint16_t)frames;
         s_sources[spec].cache = cache;
+        s_sources[spec].read_ahead_only = false;
         s_sources[spec].raw = (lw_asset_raw_file_t){
             s_file_paths[file_slot], offset, (uint32_t)file_stride, (uint16_t)frames};
         s_specs[spec] = (lw_asset_spec_t){s_sources[spec].id, (uint16_t)width,
@@ -658,6 +668,7 @@ lw_pack_status_t lw_pack_registry_add_embedded(const uint8_t *data, size_t size,
     s_sources[spec].memory = data + offset;
     s_sources[spec].frames = (uint16_t)frames;
     s_sources[spec].cache = NULL;
+    s_sources[spec].read_ahead_only = false;
     s_sources[spec].raw = (lw_asset_raw_file_t){NULL, 0, 0, 0};
     s_specs[spec] = (lw_asset_spec_t){s_sources[spec].id, (uint16_t)width, (uint16_t)height,
                                       (uint16_t)frames, (int16_t)anchor_x, (int16_t)anchor_y,
@@ -695,6 +706,19 @@ lw_pack_status_t lw_pack_registry_add_embedded(const uint8_t *data, size_t size,
         out->named_count = existing + 1u;
     }
     return LW_PACK_OK;
+}
+
+bool lw_pack_clip_read_ahead_only(const lw_clip_t *clip)
+{
+    if (clip == NULL) return false;
+    for (unsigned i = 0; i < s_spec_count; ++i) {
+        if (s_sources[i].id != clip->asset_id || s_sources[i].cache == NULL) continue;
+        s_sources[i].read_ahead_only = true;
+        /* A raw frame has no copy fallback in read-ahead mode. */
+        if (s_sources[i].stored_bytes == 0) s_specs[i].read = NULL;
+        return true;
+    }
+    return false;
 }
 
 bool lw_pack_registry_register(size_t budget)

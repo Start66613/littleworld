@@ -33,9 +33,9 @@ bool lw_v51_room_has_pair(void);
 bool lw_v51_room_has_full_scene(void);
 bool lw_v51_room_is_waving(void);
 unsigned lw_v51_room_pair_frame(void);
+uint32_t lw_v51_room_pair_holds(void);
 
 /* Geometry of one room entry, for callers that need a real widget to point at
  * (the native test taps a control's centre). The returned object is invisible
- * and not clickable: touches still land on the room itself. Asking for
- * LW_V51_ROOM_SETTINGS reveals the dock, because that is where it lives. */
+ * and not clickable: touches still land on the room itself. */
 lv_obj_t *lw_v51_room_control(lw_v51_room_action_t action);

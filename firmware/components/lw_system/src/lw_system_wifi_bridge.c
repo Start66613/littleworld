@@ -1,137 +1,137 @@
 /* SPDX-License-Identifier: MIT */
 #include "lw_system_wifi_bridge.h"
 
-#include <stdio.h>
 #include <string.h>
+
+#include "lw_net_esp.h"
 
 void lw_system_wifi_bridge_init(lw_system_wifi_bridge_t *bridge)
 {
     memset(bridge, 0, sizeof(*bridge));
 }
 
+static bool enable(void *context, bool enabled)
+{
+    return lw_services_wifi_enable(context, enabled, lw_services_now_ms());
+}
+
 bool lw_system_wifi_bridge_scan(void *context)
 {
-    if (!context) {
-        return false;
-    }
-    return lw_services_scan((lw_services_t *)context, lw_services_now_ms());
+    return context != NULL && lw_services_scan(context, lw_services_now_ms());
 }
 
 bool lw_system_wifi_bridge_connect(void *context, const char *ssid, const char *password)
 {
-    if (!context || !ssid) {
-        return false;
-    }
-    return lw_services_connect((lw_services_t *)context, ssid, password, lw_services_now_ms());
+    return context != NULL && ssid != NULL &&
+           lw_services_connect(context, ssid, password, lw_services_now_ms());
 }
 
 bool lw_system_wifi_bridge_disconnect(void *context, bool forget)
 {
-    (void)forget; /* credentials are RAM-only in the model; nothing stored to erase */
-    if (!context) {
-        return false;
-    }
-    return lw_services_disconnect((lw_services_t *)context, lw_services_now_ms());
+    (void)forget;
+    return context != NULL && lw_services_disconnect(context, lw_services_now_ms());
 }
 
 void lw_system_wifi_bridge_install(lw_system_backend_t *backend, lw_services_t *services)
 {
     backend->context = services;
+    if (!lw_net_esp_wifi_built()) return;
+    backend->network_available = lw_net_esp_wifi_available();
+    backend->wifi_enable = enable;
     backend->wifi_scan = lw_system_wifi_bridge_scan;
     backend->wifi_connect = lw_system_wifi_bridge_connect;
     backend->wifi_disconnect = lw_system_wifi_bridge_disconnect;
 }
 
+static lw_wifi_status_t wifi_status(const lw_system_t *system, const lw_net_status_t *snapshot)
+{
+    if (system->backend.wifi_enable == NULL && !snapshot->wifi_backend) return LW_WIFI_UNSUPPORTED;
+    if (snapshot->wifi_start_failed) return LW_WIFI_FAILED;
+    if (snapshot->wifi_starting) return LW_WIFI_STARTING;
+    if (!snapshot->wifi_enabled) return LW_WIFI_OFF;
+    switch (snapshot->wifi_state) {
+    case LW_WIFI_ST_SCANNING: return LW_WIFI_SCANNING;
+    case LW_WIFI_ST_CONNECTING: return LW_WIFI_CONNECTING;
+    case LW_WIFI_ST_CONNECTED: return LW_WIFI_CONNECTED;
+    case LW_WIFI_ST_FAILED: return LW_WIFI_FAILED;
+    default: return LW_WIFI_IDLE;
+    }
+}
+
+static lw_wifi_issue_t wifi_issue(const lw_net_status_t *snapshot)
+{
+    if (snapshot->wifi_start_failed) return LW_WIFI_ISSUE_START;
+    switch (snapshot->wifi_error) {
+    case LW_WIFI_ERR_SCAN_FAILED: return LW_WIFI_ISSUE_SCAN;
+    case LW_WIFI_ERR_AUTH_FAILED: return LW_WIFI_ISSUE_AUTH;
+    case LW_WIFI_ERR_NO_AP: return LW_WIFI_ISSUE_NO_AP;
+    case LW_WIFI_ERR_DHCP_FAILED:
+    case LW_WIFI_ERR_TIMEOUT: return LW_WIFI_ISSUE_TIMEOUT;
+    case LW_WIFI_ERR_LINK_LOST: return LW_WIFI_ISSUE_LOST;
+    case LW_WIFI_ERR_RETRIES_EXHAUSTED:
+    case LW_WIFI_ERR_INTERNAL: return LW_WIFI_ISSUE_CONNECTION;
+    default: return LW_WIFI_ISSUE_NONE;
+    }
+}
+
+static lw_wifi_clock_t wifi_clock(const lw_net_status_t *snapshot)
+{
+    switch (snapshot->time_state) {
+    case LW_TIME_SYNCING: return LW_WIFI_CLOCK_SYNCING;
+    case LW_TIME_SYNCED: return LW_WIFI_CLOCK_SYNCED;
+    case LW_TIME_STALE: return LW_WIFI_CLOCK_STALE;
+    case LW_TIME_FAILED: return LW_WIFI_CLOCK_FAILED;
+    default: return LW_WIFI_CLOCK_UNKNOWN;
+    }
+}
+
+static bool update_scan_list(lw_system_wifi_bridge_t *bridge, lw_system_t *system,
+                             const lw_net_status_t *snapshot)
+{
+    if (!snapshot->wifi_enabled) {
+        bridge->scan_generation = snapshot->scan_generation;
+        const bool changed = system->network_count != 0;
+        system->network_count = 0;
+        return changed;
+    }
+    if (snapshot->wifi_state == LW_WIFI_ST_SCANNING ||
+        snapshot->scan_generation == bridge->scan_generation) return false;
+    bridge->scan_generation = snapshot->scan_generation;
+    if (snapshot->wifi_error == LW_WIFI_ERR_SCAN_FAILED) return false;
+    system->network_count = snapshot->ap_count;
+    for (unsigned i = 0; i < system->network_count; ++i) {
+        const lw_wifi_ap_t *source = &snapshot->aps[i];
+        lw_network_t *destination = &system->networks[i];
+        memcpy(destination->ssid, source->ssid, sizeof(destination->ssid));
+        destination->rssi = source->rssi;
+        destination->secured = source->secured;
+    }
+    return true;
+}
+
 void lw_system_wifi_bridge_sync(lw_system_wifi_bridge_t *bridge, lw_system_t *system,
                                 lw_services_t *services, uint32_t now_ms)
 {
-    if (!bridge || !system || !services) {
-        return;
-    }
+    if (bridge == NULL || system == NULL || services == NULL) return;
+    lw_net_status_t snapshot;
+    lw_services_status(services, now_ms, &snapshot);
 
-    /* Availability first: the facade is created before the services
-     * start, so it is born UNSUPPORTED; upgrade (or downgrade) it the
-     * moment the services' answer differs. */
-    if (system->backend.network_available != services->caps.wifi_backend) {
-        lw_system_set_network_available(system, services->caps.wifi_backend);
-    }
-
-    /* The facade owns the user's on/off switch; the radio lives in the
-     * services. Push the switch across whenever it differs. */
-    if (!bridge->enabled_valid || bridge->enabled != system->wifi_enabled) {
-        bridge->enabled = system->wifi_enabled;
-        bridge->enabled_valid = true;
-        (void)lw_services_wifi_enable(services, system->wifi_enabled, now_ms);
-    }
-
-    const lw_wifi_state_t model = lw_wifi_state(&services->wifi);
-
-    /* Scan results: deliver a finished scan exactly once per scan
-     * generation, and only while the facade is still waiting for it.
-     * Generations that finish while nobody waits are marked delivered
-     * so a later scan request cannot pick up a stale list. */
-    if (system->wifi == LW_WIFI_SCANNING) {
-        if (model != LW_WIFI_ST_SCANNING &&
-            services->wifi.scan_generation != bridge->scan_generation) {
-            bridge->scan_generation = services->wifi.scan_generation;
-            lw_network_t nets[8];
-            unsigned count = services->wifi.ap_count;
-            if (count > 8) {
-                count = 8;
-            }
-            for (unsigned i = 0; i < count; i++) {
-                memset(&nets[i], 0, sizeof(nets[i]));
-                const char *ssid = services->wifi.aps[i].ssid;
-                size_t len = strlen(ssid);
-                if (len >= sizeof(nets[i].ssid)) {
-                    len = sizeof(nets[i].ssid) - 1;
-                }
-                memcpy(nets[i].ssid, ssid, len);
-                nets[i].rssi = services->wifi.aps[i].rssi;
-                nets[i].secured = services->wifi.aps[i].secured;
-            }
-            lw_system_scan_result(system, nets, count);
-        }
-    } else if (model != LW_WIFI_ST_SCANNING) {
-        bridge->scan_generation = services->wifi.scan_generation;
-    }
-
-    /* Connect outcome: the model retries internally (backoff, bounded
-     * attempts) and only settles in CONNECTED or FAILED, so mirror
-     * exactly those two terminal states. */
-    if (system->wifi == LW_WIFI_CONNECTING) {
-        if (model == LW_WIFI_ST_CONNECTED) {
-            lw_system_connection_result(system, true);
-        } else if (model == LW_WIFI_ST_FAILED) {
-            lw_system_connection_result(system, false);
-        }
-    }
-
-    /* A link the facade believes is up, but the radio dropped: mirror
-     * the loss. The model may already be reconnecting; if it lands,
-     * the link_up mirror below brings the facade back. */
-    if (system->wifi == LW_WIFI_CONNECTED && model != LW_WIFI_ST_CONNECTED) {
-        lw_system_link_lost(system);
-    }
-
-    /* A link that came up without a facade request: the C6 kept the
-     * association across a P4 reboot (the services probe finds it), or
-     * an automatic reconnect succeeded after link_lost above. */
-    if (system->wifi == LW_WIFI_IDLE && model == LW_WIFI_ST_CONNECTED &&
-        services->wifi.target[0]) {
-        lw_system_link_up(system, services->wifi.target);
-    }
-
-    /* Mirror the lease. It shows up one event later than the association,
-     * so this cannot hang off lw_system_connection_result(). */
-    if (system->wifi == LW_WIFI_CONNECTED) {
-        const char *ip = services->wifi.ip;
-        if (ip[0] && strncmp(system->ip, ip, sizeof(system->ip) - 1) != 0) {
-            snprintf(system->ip, sizeof(system->ip), "%s", ip);
-            system->revision++;
-        }
-    } else if (system->ip[0]) {
-        system->ip[0] = 0;
-        system->revision++;
-    }
+    const lw_wifi_status_t state = wifi_status(system, &snapshot);
+    const lw_wifi_issue_t issue = wifi_issue(&snapshot);
+    const lw_wifi_clock_t clock = wifi_clock(&snapshot);
+    const char *ip = state == LW_WIFI_CONNECTED || state == LW_WIFI_SCANNING ? snapshot.ip : "";
+    const char *name = state == LW_WIFI_CONNECTED || state == LW_WIFI_CONNECTING || ip[0] ? snapshot.ssid : "";
+    bool changed = update_scan_list(bridge, system, &snapshot);
+    changed |= state != system->wifi || issue != system->wifi_issue || clock != system->wifi_clock ||
+               snapshot.wifi_enabled != system->wifi_enabled || snapshot.wifi_backend != system->backend.network_available ||
+               strcmp(name, system->ssid) != 0 || strcmp(ip, system->ip) != 0;
+    if (!changed) return;
+    system->wifi = state;
+    system->wifi_issue = issue;
+    system->wifi_clock = clock;
+    system->wifi_enabled = snapshot.wifi_enabled;
+    system->backend.network_available = snapshot.wifi_backend;
+    strcpy(system->ssid, name);
+    strcpy(system->ip, ip);
+    ++system->revision;
 }

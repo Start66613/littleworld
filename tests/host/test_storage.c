@@ -78,6 +78,22 @@ int main(int argc,char **argv)
     reads=lw_file_cache_stats(c).reads; CHECK("recent frame survived eviction",lw_file_cache_read(c,"frames.dat",FRAME,data,FRAME) && lw_file_cache_stats(c).reads==reads);
     CHECK("larger-than-budget bypass still reads",lw_file_cache_read(c,"frames.dat",0,large,sizeof(large)) && pattern(large,0));
     CHECK("memory cap includes in-flight buffers",lw_file_cache_stats(c).peak_bytes<=3*FRAME);
+    reads=lw_file_cache_stats(c).reads;
+    CHECK("nonresident borrow stays on the fast path",
+          lw_file_cache_borrow_ready(c,"frames.dat",7*FRAME,FRAME)==NULL &&
+          lw_file_cache_stats(c).reads==reads);
+    CHECK("requested frame loads on the worker",lw_file_cache_prefetch(c,"frames.dat",7*FRAME,FRAME) && idle(c));
+    reads=lw_file_cache_stats(c).reads;
+    const uint8_t *ready=lw_file_cache_borrow_ready(c,"frames.dat",7*FRAME,FRAME);
+    CHECK("resident borrow pins exact bytes without I/O",ready && pattern(ready,7) &&
+          lw_file_cache_stats(c).reads==reads);
+    lw_file_cache_invalidate(c);
+    CHECK("invalidated pinned data remains valid for the renderer",ready && pattern(ready,7) &&
+          lw_file_cache_stats(c).resident_bytes==FRAME &&
+          lw_file_cache_borrow_ready(c,"frames.dat",7*FRAME,FRAME)==NULL);
+    lw_file_cache_unborrow(c,ready);
+    CHECK("last pin frees invalidated resident bytes",lw_file_cache_stats(c).resident_bytes==0);
+
     CHECK("missing file returns failure",!lw_file_cache_read(c,"missing.dat",0,data,FRAME));
     CHECK("truncated frame fails",!lw_file_cache_read(c,"frames.dat",16*FRAME-4,data,FRAME));
     CHECK("32bit offset overflow rejected",!lw_file_cache_read(c,"frames.dat",UINT64_MAX,data,FRAME));

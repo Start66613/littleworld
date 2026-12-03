@@ -41,13 +41,15 @@ endif()
 
 set(LW_COMPONENTS "../firmware/components")
 add_executable(LittleWorldAnniversary
-    main_v5_host.c v5_host_test.c host_display.c host_platform.c
+    main_v5_host.c v5_host_test.c v51_host_perf.c host_display.c host_platform.c
     ${LW_COMPONENTS}/lw_ui/src/lw_assets.c
     ${LW_COMPONENTS}/lw_ui/src/lw_pack.c
     ${LW_COMPONENTS}/lw_ui/src/lw_sprite.c
     ${LW_COMPONENTS}/lw_ui/src/lw_v51_controls.c
     ${LW_COMPONENTS}/lw_ui/src/lw_v51_gift.c
     ${LW_COMPONENTS}/lw_ui/src/lw_v51_glass.c
+    ${LW_COMPONENTS}/lw_ui/src/lw_v51_motion.c
+    ${LW_COMPONENTS}/lw_ui/src/lw_v51_perf.c
     ${LW_COMPONENTS}/lw_ui/src/lw_v51_room.c
     ${LW_COMPONENTS}/lw_ui/src/lw_v5.c
     ${LW_COMPONENTS}/lw_ui/src/lw_v5_photo.c
@@ -206,6 +208,8 @@ if(BUILD_TESTING)
     add_test(NAME our-little-home-empty COMMAND LittleWorldAnniversary --home-test -
         "${CMAKE_CURRENT_BINARY_DIR}/home-empty")
     if(EXISTS "${LW_V51_SAMPLE_ROOT}/content.lwcx")
+        add_test(NAME our-little-home-performance COMMAND LittleWorldAnniversary --home-perf
+            "${LW_V51_SAMPLE_ROOT}" "${CMAKE_CURRENT_BINARY_DIR}/home-performance")
         add_test(NAME our-little-home-gift COMMAND LittleWorldAnniversary --home-test "${LW_V51_SAMPLE_ROOT}"
             "${CMAKE_CURRENT_BINARY_DIR}/home-gift")
     endif()

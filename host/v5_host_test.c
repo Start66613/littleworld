@@ -12,6 +12,7 @@
 #include "lw_v5.h"
 #include "lw_v51_controls.h"
 #include "lw_v51_gift.h"
+#include "lw_v51_motion.h"
 #include "lw_v51_room.h"
 #include "lw_v5_reminders_ui.h"
 
@@ -336,8 +337,49 @@ static void set_home_time(unsigned hour, unsigned minute)
     v5_host_test_advance(1100);
 }
 
+static void motion_feedback(void)
+{
+    lv_obj_t *obj = lv_obj_create(lw_v5_root());
+    lv_obj_remove_style_all(obj);
+    lv_obj_set_size(obj, 56, 26);
+    lv_obj_set_pos(obj, 48, 42);
+    const lv_color_t normal = lv_color_hex(0xc09580);
+    const lv_color_t pressed = lv_color_hex(0x754b3e);
+    lv_obj_set_style_bg_opa(obj, LV_OPA_COVER, 0);
+    lv_obj_set_style_bg_color(obj, normal, 0);
+    lv_obj_set_style_bg_color(obj, pressed, LV_STATE_PRESSED);
+    lw_v51_motion_press(obj);
+
+    lw_v51_motion_enter(obj, LW_V51_MOTION_X, 18, 140);
+    expect(lv_obj_get_style_translate_x(obj, 0) == 18, "entrance starts at its intended offset");
+    v5_host_test_advance(55);
+    const int32_t offset = lv_obj_get_style_translate_x(obj, 0);
+    expect(offset > 0 && offset < 18, "entrance passes through an eased intermediate position");
+    lw_v51_motion_enter(obj, LW_V51_MOTION_X, -8, 100);
+    expect(lv_obj_get_style_translate_x(obj, 0) == -8, "replacing a running entrance works");
+    v5_host_test_advance(140);
+    expect(lv_obj_get_style_translate_x(obj, 0) == 0 && lv_anim_get(obj, NULL) == NULL,
+           "entrance settles without a running animation");
+
+    lv_refr_now(NULL);
+    lv_obj_add_state(obj, LV_STATE_PRESSED);
+    v5_host_test_advance(100);
+    expect(lv_color_eq(lv_obj_get_style_bg_color(obj, 0), pressed), "pressed feedback reaches its styled color");
+    lv_obj_remove_state(obj, LV_STATE_PRESSED);
+    v5_host_test_advance(100);
+    expect(lv_color_eq(lv_obj_get_style_bg_color(obj, 0), normal), "released feedback restores its baseline");
+    lw_v51_motion_enter(obj, LW_V51_MOTION_Y, 10, 120);
+    lw_v51_motion_enter(obj, LW_V51_MOTION_Y, 0, 0);
+    expect(lv_obj_get_style_translate_y(obj, 0) == 0 && lv_anim_get(obj, NULL) == NULL,
+           "hidden or interrupted controls can reset their position immediately");
+    lw_v51_motion_enter(obj, LW_V51_MOTION_Y, 10, 120);
+    lv_obj_delete(obj);
+    v5_host_test_advance(140);
+}
+
 int v51_host_test(const char *root, const char *out, lw_system_t *system)
 {
+    motion_feedback();
     const lw_content_t *data = lw_content_get();
     bool walkthrough = data->gift_enabled && data->gift_photo_count >= 2 && data->letter_count;
     if (walkthrough) {
@@ -452,7 +494,11 @@ int v51_host_test(const char *root, const char *out, lw_system_t *system)
                "album opens decoded full screen photo");
         screenshot(out, "13-fullscreen-album");
         swipe(500, 290, -220, 0);
+        lv_obj_t *photo = lw_v5_control(LW_V5_PHOTO);
+        lv_obj_t *image = photo != NULL ? lv_obj_get_child(photo, 0) : NULL;
         control(LW_V5_PHOTO);
+        expect(photo != NULL && image != NULL && lv_obj_get_child(photo, 0) == image &&
+               lv_obj_get_height(photo) == LW_HOST_HEIGHT, "viewer controls keep the full-size photo in place");
         tap(260, 560);
         expect(has_label(lw_v5_root(), data->photos[lw_v5_photo_index()].description),
                "full-screen caption opens the complete photo note");

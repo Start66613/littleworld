@@ -443,6 +443,8 @@ static void test_services_events(void)
     lw_services_start(&svc, 0);
 
     /* Take the stub out of the picture: the events are what is under test. */
+    svc.caps.wifi_backend = true;
+    svc.radio_wanted = true;
     lw_wifi_init(&svc.wifi, true);
     check(lw_wifi_enable(&svc.wifi, true, 0), "radio enabled");
     check(lw_services_scan(&svc, 10), "scan accepted");
@@ -654,13 +656,13 @@ static void test_services_probe_cadence(void)
     lw_wifi_enable(&svc.wifi, true, 0);
 
     lw_services_poll(&svc, 100);
-    check(svc.probe_at_ms == 100u + 1000u, "first poll schedules a probe");
+    check(svc.probe_at_ms == 100u + 10000u, "first poll schedules a probe");
     uint32_t first = svc.probe_at_ms;
 
     lw_services_poll(&svc, 500);
     check(svc.probe_at_ms == first, "no second probe inside the interval");
     lw_services_poll(&svc, first);
-    check(svc.probe_at_ms == first + 1000u, "probe repeats on the cadence");
+    check(svc.probe_at_ms == first + 10000u, "probe repeats on the cadence");
 
     /* With the radio off nothing is probed and the schedule is dropped. */
     lw_wifi_enable(&svc.wifi, false, 2000);

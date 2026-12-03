@@ -39,6 +39,11 @@ void lw_sprite_set_enabled(lw_sprite_t *sprite, bool enabled);
 /* Nearest-neighbour rendering. V4.3 explicitly permits bounded proportion
  * correction (standing 288/256, seated 282/256); source art stays untouched. */
 bool lw_sprite_set_pixel_mode(lw_sprite_t *sprite);
+/* Bound 1× redraws to the alpha extents of legacy RGB565+A8 frames. */
+bool lw_sprite_set_tight_bounds(lw_sprite_t *sprite);
+/* Limit prefetch to the next few frames from the current playhead. */
+void lw_sprite_set_read_ahead(lw_sprite_t *sprite, uint8_t frames);
+uint32_t lw_sprite_duration(const lw_sprite_t *sprite);
 void lw_sprite_set_anchor(lw_sprite_t *sprite,int x,int y);
 /* External scene clock pauses the player's timer; seek controls both actors. */
 void lw_sprite_set_external_clock(lw_sprite_t *sprite,bool external);

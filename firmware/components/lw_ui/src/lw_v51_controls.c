@@ -5,7 +5,8 @@
 #include <stdio.h>
 #include <string.h>
 
-#include "lw_ui_clock.h"
+#include "lw_content.h"
+#include "lw_v51_motion.h"
 
 LV_FONT_DECLARE(lw_font_18);
 LV_FONT_DECLARE(lw_font_22);
@@ -15,15 +16,22 @@ enum { PAPER = 0xfff8ef, SOFT = 0xece0d3, INK = 0x382b25, MUTED = 0x68594f, AMBE
 typedef enum { VIEW_CONTROLS, VIEW_WIFI, VIEW_PASSWORD } view_t;
 typedef enum {
     CLOSE, OPEN_WIFI, BACK_WIFI, BACK_CONTROLS, WIFI_SWITCH, SCAN,
-    DISCONNECT, CONNECT, MUTE, NIGHT, TIME, BLANK, MUSIC, SYNC, AP_FIRST = 32
+    DISCONNECT, CONNECT, SHOW_PASSWORD, MUTE, NIGHT, TIME, BLANK, MUSIC, SYNC, AP_FIRST = 32
 } command_t;
 
 static struct {
     lv_obj_t *overlay, *panel, *note, *summary, *password, *slider_label[2];
+    lv_obj_t *wifi_toggle, *scan_button, *disconnect_button, *sync_button, *password_toggle;
+    lv_obj_t *list_title, *rows;
+    lw_network_t drawn_networks[8];
+    unsigned drawn_count;
+    char drawn_network[33];
     lw_system_t *system;
     const lw_v51_control_hooks_t *hooks;
     view_t view;
     uint32_t revision;
+    lw_wifi_status_t drawn_wifi;
+    bool drawn_enabled;
     char selected[sizeof(((lw_network_t *)0)->ssid)];
 } c;
 
@@ -51,6 +59,7 @@ static lv_obj_t *label(lv_obj_t *parent, const char *text, const lv_font_t *font
     lv_obj_set_pos(obj, x, y);
     lv_obj_set_style_text_font(obj, font, 0);
     lv_obj_set_style_text_color(obj, lv_color_hex(color), 0);
+    lv_obj_set_height(obj, lv_font_get_line_height(font) + 4);
     lv_label_set_long_mode(obj, LV_LABEL_LONG_DOT);
     lv_label_set_text(obj, text);
     return obj;
@@ -62,26 +71,74 @@ static lv_obj_t *button(lv_obj_t *parent, const char *text, int x, int y, int w,
     lv_obj_t *obj = box(parent, x, y, w, h, selected ? AMBER : SOFT, 12);
     lv_obj_add_flag(obj, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_set_style_bg_opa(obj, LV_OPA_80, LV_STATE_PRESSED);
+    lv_obj_set_style_opa(obj, LV_OPA_50, LV_STATE_DISABLED);
     lv_obj_t *caption = label(obj, text, &lw_font_18, 0, 0, w - 10, selected ? PAPER : INK);
     lv_obj_set_style_text_align(caption, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_center(caption);
     lv_obj_add_event_cb(obj, command, LV_EVENT_CLICKED, (void *)(intptr_t)id);
+    lw_v51_motion_press(obj);
     return obj;
+}
+
+static void set_text(lv_obj_t *caption, const char *value)
+{
+    if (strcmp(lv_label_get_text(caption), value) != 0) lv_label_set_text(caption, value);
+}
+
+static void set_button(lv_obj_t *button_object, const char *value, bool enabled, bool visible)
+{
+    set_text(lv_obj_get_child(button_object, 0), value);
+    if (enabled) lv_obj_remove_state(button_object, LV_STATE_DISABLED);
+    else lv_obj_add_state(button_object, LV_STATE_DISABLED);
+    if (visible) lv_obj_remove_flag(button_object, LV_OBJ_FLAG_HIDDEN);
+    else lv_obj_add_flag(button_object, LV_OBJ_FLAG_HIDDEN);
+}
+
+static void display_ssid(char text[33], const char *ssid)
+{
+    const bool utf8 = lw_content_utf8_valid(ssid, strlen(ssid));
+    unsigned i = 0;
+    for (; i < 32 && ssid[i]; ++i) {
+        const uint8_t byte = (uint8_t)ssid[i];
+        text[i] = byte < 32 || byte == 127 || (!utf8 && byte >= 128) ? '?' : (char)byte;
+    }
+    text[i] = 0;
+}
+
+static const char *issue_text(lw_wifi_issue_t issue)
+{
+    switch (issue) {
+    case LW_WIFI_ISSUE_START: return "无线启动失败，可重新开启";
+    case LW_WIFI_ISSUE_SCAN: return "扫描失败，可重新扫描";
+    case LW_WIFI_ISSUE_AUTH: return "密码有误，请重试";
+    case LW_WIFI_ISSUE_NO_AP: return "找不到该网络，请重新扫描";
+    case LW_WIFI_ISSUE_TIMEOUT: return "连接超时，请靠近路由器";
+    case LW_WIFI_ISSUE_LOST: return "连接中断";
+    case LW_WIFI_ISSUE_CONNECTION: return "无法连接，请重新选择网络";
+    default: return "";
+    }
 }
 
 static void wifi_status(char *text, size_t capacity)
 {
     const lw_system_t *s = c.system;
     const char *plain = "";
+    char name[33];
+    display_ssid(name, s->ssid);
     switch (s->wifi) {
-    case LW_WIFI_UNSUPPORTED: plain = s->backend.wifi_wake ? "点按扫描以启动无线" : "离线构建"; break;
+    case LW_WIFI_UNSUPPORTED: plain = "离线构建"; break;
+    case LW_WIFI_STARTING: plain = "正在启动无线"; break;
     case LW_WIFI_OFF: plain = "无线已关闭"; break;
     case LW_WIFI_IDLE: plain = "等待连接"; break;
     case LW_WIFI_SCANNING: plain = "正在扫描附近网络"; break;
-    case LW_WIFI_CONNECTING: plain = "正在连接"; break;
-    case LW_WIFI_FAILED: plain = "连接失败，请检查密码"; break;
+    case LW_WIFI_CONNECTING:
+        snprintf(text, capacity, "正在连接 · %s", name);
+        return;
+    case LW_WIFI_FAILED:
+        plain = s->wifi_issue ? issue_text(s->wifi_issue) : "连接失败";
+        break;
     case LW_WIFI_CONNECTED:
-        snprintf(text, capacity, "已连接 · %s%s%s", s->ssid, s->ip[0] ? "  " : "", s->ip);
+        snprintf(text, capacity, "%s · %s", name, s->ip[0] ? s->ip : "正在获取地址");
         return;
     }
     snprintf(text, capacity, "%s", plain);
@@ -89,7 +146,7 @@ static void wifi_status(char *text, size_t capacity)
 
 static void note(const char *text)
 {
-    if (c.note) lv_label_set_text(c.note, text);
+    if (c.note) set_text(c.note, text);
 }
 
 static void slider_change(lv_event_t *event)
@@ -156,39 +213,110 @@ static void draw_controls(void)
     c.note = label(c.panel, "", &lw_font_18, 36, 461, 486, AMBER);
 }
 
+static bool update_network_rows(void)
+{
+    const lw_system_t *system = c.system;
+    const bool usable = system->wifi_enabled && system->backend.network_available;
+    const unsigned count = usable ? system->network_count : 0;
+    const bool busy = system->wifi == LW_WIFI_SCANNING || system->wifi == LW_WIFI_CONNECTING;
+    bool update = c.drawn_count != count || c.drawn_enabled != system->wifi_enabled ||
+                  c.drawn_wifi != system->wifi || strcmp(c.drawn_network, system->ssid) != 0;
+    for (unsigned i = 0; i < count && !update; ++i) {
+        const lw_network_t *left = &c.drawn_networks[i], *right = &system->networks[i];
+        update = strcmp(left->ssid, right->ssid) != 0 || left->rssi != right->rssi ||
+                 left->secured != right->secured;
+    }
+    if (!update) return false;
+    const int32_t position = lv_obj_get_scroll_y(c.rows);
+    lv_obj_clean(c.rows);
+    c.drawn_count = count;
+    c.drawn_enabled = system->wifi_enabled;
+    c.drawn_wifi = system->wifi;
+    strcpy(c.drawn_network, system->ssid);
+    for (unsigned i = 0; i < count; ++i) {
+        const lw_network_t *ap = &system->networks[i];
+        c.drawn_networks[i] = *ap;
+        char name[33], detail[48];
+        display_ssid(name, ap->ssid);
+        const bool current = system->ip[0] && !strcmp(ap->ssid, system->ssid);
+        lv_obj_t *row = button(c.rows, name, 4, (int)i * 55, 488, 48,
+                               (command_t)(AP_FIRST + i), false);
+        lv_obj_t *caption = lv_obj_get_child(row, 0);
+        lv_obj_set_style_text_align(caption, LV_TEXT_ALIGN_LEFT, 0);
+        lv_obj_align(caption, LV_ALIGN_LEFT_MID, 12, 0);
+        lv_obj_set_width(caption, 288);
+        snprintf(detail, sizeof(detail), "%s  %d dBm", current ? "已连接" : ap->secured ? "加密" : "开放",
+                 (int)ap->rssi);
+        label(row, detail, &lw_font_18, 312, 13, 166, current ? AMBER : MUTED);
+        if (busy || current) lv_obj_remove_flag(row, LV_OBJ_FLAG_CLICKABLE);
+    }
+    if (count == 0) {
+        const char *help = !usable ? (system->wifi_enabled ? "无线准备中" :
+                           system->backend.wifi_enable != NULL ? "开启无线后可查找网络" : "此固件没有无线功能")
+                           : busy ? "正在查找网络"
+                           : "未发现网络，可重新扫描";
+        lv_obj_t *message = label(c.rows, help, &lw_font_22, 16, 85, 474, MUTED);
+        lv_obj_set_style_text_align(message, LV_TEXT_ALIGN_CENTER, 0);
+    }
+    lv_obj_update_layout(c.rows);
+    lv_obj_scroll_to_y(c.rows, position, LV_ANIM_OFF);
+    return true;
+}
+
+static const char *clock_status(void)
+{
+    switch (c.system->wifi_clock) {
+    case LW_WIFI_CLOCK_SYNCING: return "正在向网络校时";
+    case LW_WIFI_CLOCK_SYNCED: return "时间已校准";
+    case LW_WIFI_CLOCK_STALE: return "时间待校准";
+    case LW_WIFI_CLOCK_FAILED: return "网络校时超时，可重试或手动设置";
+    default: return "";
+    }
+}
+
+static void refresh_wifi(void)
+{
+    char status[112], title[60];
+    const lw_system_t *system = c.system;
+    const bool supported = system->backend.simulated || system->backend.wifi_enable != NULL;
+    const bool busy = system->wifi == LW_WIFI_STARTING || system->wifi == LW_WIFI_SCANNING ||
+                      system->wifi == LW_WIFI_CONNECTING;
+    wifi_status(status, sizeof(status));
+    set_text(c.summary, status);
+    update_network_rows();
+    snprintf(title, sizeof(title), "%s  %u", system->backend.simulated ? "模拟网络" : "附近的网络",
+             c.drawn_count);
+    set_text(c.list_title, title);
+    set_button(c.wifi_toggle, system->wifi_enabled ? "关闭无线" : "开启无线", supported, true);
+    set_button(c.scan_button, system->wifi == LW_WIFI_SCANNING ? "扫描中" : "重新扫描",
+               system->wifi_enabled && !busy, true);
+    set_button(c.disconnect_button, system->wifi == LW_WIFI_CONNECTING ? "取消连接" : "断开",
+               true, system->wifi == LW_WIFI_CONNECTING || system->ip[0]);
+    set_button(c.sync_button, "网络校时", system->wifi_clock != LW_WIFI_CLOCK_SYNCING,
+               system->wifi == LW_WIFI_CONNECTED && system->ip[0] && c.hooks->sync_time != NULL);
+    if (!system->wifi_issue) note(clock_status());
+    else if (system->wifi != LW_WIFI_FAILED) note(issue_text(system->wifi_issue));
+    else note("");
+}
+
 static void draw_wifi(void)
 {
     button(c.panel, "返回", 26, 18, 88, 48, BACK_CONTROLS, false);
     label(c.panel, "Wi-Fi", &lw_font_28, 136, 27, 254, INK);
     button(c.panel, "关闭", 438, 18, 92, 48, CLOSE, false);
-    char status[80];
-    wifi_status(status, sizeof(status));
-    c.summary = label(c.panel, status, &lw_font_18, 32, 86, 499, MUTED);
-    label(c.panel, c.system->backend.simulated ? "模拟网络" : "附近的网络", &lw_font_18, 32, 122, 294, MUTED);
-    button(c.panel, c.system->wifi_enabled ? "关闭无线" : "开启无线", 398, 113, 129, 46, WIFI_SWITCH, false);
-    lv_obj_t *rows = box(c.panel, 28, 172, 506, 222, PAPER, 4);
-    lv_obj_add_flag(rows, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_set_scroll_dir(rows, LV_DIR_VER);
-    lv_obj_set_scrollbar_mode(rows, LV_SCROLLBAR_MODE_AUTO);
-    if (c.system->wifi_enabled) {
-        for (unsigned i = 0; i < c.system->network_count; ++i) {
-            const lw_network_t *ap = &c.system->networks[i];
-            lv_obj_t *row = button(rows, ap->ssid, 4, (int)i * 55, 306, 48, (command_t)(AP_FIRST + i), false);
-            lv_obj_t *name = lv_obj_get_child(row, 0);
-            lv_obj_set_style_text_align(name, LV_TEXT_ALIGN_LEFT, 0);
-            lv_obj_align(name, LV_ALIGN_LEFT_MID, 12, 0);
-            lv_obj_set_width(name, 286);
-            char detail[48];
-            snprintf(detail, sizeof(detail), "%s  %d dBm", ap->secured ? "加密" : "开放", (int)ap->rssi);
-            label(rows, detail, &lw_font_18, 352, (int)i * 55 + 12, 146, MUTED);
-        }
-    }
-    button(c.panel, "重新扫描", 34, 411, 150, 51, SCAN, true);
-    if (c.system->wifi == LW_WIFI_CONNECTED) {
-        button(c.panel, "断开", 204, 411, 150, 51, DISCONNECT, false);
-        if (c.hooks->sync_time != NULL) button(c.panel, "网络校时", 374, 411, 154, 51, SYNC, false);
-    }
+    c.summary = label(c.panel, "", &lw_font_18, 32, 86, 499, MUTED);
+    c.list_title = label(c.panel, "", &lw_font_18, 32, 122, 294, MUTED);
+    c.wifi_toggle = button(c.panel, "", 398, 113, 129, 46, WIFI_SWITCH, false);
+    c.rows = box(c.panel, 28, 172, 506, 222, PAPER, 4);
+    lv_obj_add_flag(c.rows, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_scroll_dir(c.rows, LV_DIR_VER);
+    lv_obj_set_scrollbar_mode(c.rows, LV_SCROLLBAR_MODE_AUTO);
+    c.scan_button = button(c.panel, "", 34, 411, 150, 51, SCAN, true);
+    c.disconnect_button = button(c.panel, "", 204, 411, 150, 51, DISCONNECT, false);
+    c.sync_button = button(c.panel, "", 374, 411, 154, 51, SYNC, false);
     c.note = label(c.panel, "", &lw_font_18, 36, 468, 488, AMBER);
+    c.drawn_count = 9;
+    refresh_wifi();
 }
 
 static unsigned selected_network(void)
@@ -199,35 +327,43 @@ static unsigned selected_network(void)
     return c.system->network_count;
 }
 
-static void keyboard(lv_event_t *event)
+static void connect_password(void)
 {
-    lv_event_code_t code = lv_event_get_code(event);
-    if (code == LV_EVENT_READY) {
-        unsigned index = selected_network();
-        if (index < c.system->network_count &&
-            lw_system_wifi_connect(c.system, index, lv_textarea_get_text(c.password))) {
-            lv_textarea_set_text(c.password, "");
-            render(VIEW_WIFI);
-        } else {
-            note("密码至少 8 位，或重新选择网络");
-        }
-    } else if (code == LV_EVENT_CANCEL) {
-        lv_textarea_set_text(c.password, "");
+    const unsigned index = selected_network();
+    const char *password = lv_textarea_get_text(c.password);
+    if (index >= c.system->network_count) {
+        note("网络列表已变化，请返回重选");
+    } else if (!lw_system_wifi_password_valid(&c.system->networks[index], password)) {
+        note("请输入 8 至 63 位密码，或 64 位密钥");
+    } else if (!lw_system_wifi_connect(c.system, index, password)) {
+        note("暂时无法连接，请稍后重试");
+    } else {
         render(VIEW_WIFI);
     }
+}
+
+static void keyboard(lv_event_t *event)
+{
+    const lv_event_code_t code = lv_event_get_code(event);
+    if (code == LV_EVENT_READY) connect_password();
+    else if (code == LV_EVENT_CANCEL) render(VIEW_WIFI);
 }
 
 static void draw_password(void)
 {
     button(c.panel, "返回", 26, 18, 88, 48, BACK_WIFI, false);
-    label(c.panel, c.selected, &lw_font_28, 136, 27, 286, INK);
+    char name[33];
+    display_ssid(name, c.selected);
+    label(c.panel, name, &lw_font_28, 136, 27, 286, INK);
     button(c.panel, "关闭", 438, 18, 92, 48, CLOSE, false);
     c.password = lv_textarea_create(c.panel);
     lv_obj_set_pos(c.password, 29, 86);
-    lv_obj_set_size(c.password, 502, 55);
+    lv_obj_set_size(c.password, 399, 55);
     lv_textarea_set_one_line(c.password, true);
     lv_textarea_set_password_mode(c.password, true);
-    lv_textarea_set_max_length(c.password, 63);
+    lv_textarea_set_password_show_time(c.password, 0);
+    lv_textarea_set_max_length(c.password, 64);
+    c.password_toggle = button(c.panel, "显示", 445, 89, 84, 49, SHOW_PASSWORD, false);
     lv_textarea_set_placeholder_text(c.password, "输入密码");
     lv_obj_set_style_text_font(c.password, &lw_font_22, 0);
     lv_obj_set_style_bg_color(c.password, lv_color_hex(PAPER), 0);
@@ -264,51 +400,54 @@ static void command(lv_event_t *event)
         if (index >= c.system->network_count) return;
         const lw_network_t *ap = &c.system->networks[index];
         if (ap->secured) {
-            snprintf(c.selected, sizeof(c.selected), "%s", ap->ssid);
+            strcpy(c.selected, ap->ssid);
             render(VIEW_PASSWORD);
-        } else if (!lw_system_wifi_connect(c.system, index, "")) {
-            note("连接暂不可用");
+            lw_v51_motion_enter(c.password, LW_V51_MOTION_Y, 8, 120);
         } else {
-            render(VIEW_WIFI);
+            bool started = lw_system_wifi_connect(c.system, index, "");
+            refresh_wifi();
+            if (!started) note("连接暂不可用");
         }
         return;
     }
     switch (id) {
     case CLOSE: lw_v51_controls_close(); break;
     case OPEN_WIFI:
-        render(VIEW_WIFI);
-        if (c.system->backend.simulated && c.system->wifi == LW_WIFI_IDLE && !c.system->network_count) {
+        if (c.system->wifi_enabled && c.system->wifi == LW_WIFI_IDLE && !c.system->network_count) {
             (void)lw_system_wifi_scan(c.system);
-            render(VIEW_WIFI);
         }
+        render(VIEW_WIFI);
+        lw_v51_motion_enter(c.summary, LW_V51_MOTION_X, 10, 120);
         break;
     case BACK_WIFI: render(VIEW_WIFI); break;
     case BACK_CONTROLS: render(VIEW_CONTROLS); break;
-    case WIFI_SWITCH:
-        lw_system_wifi_enable(c.system, !c.system->wifi_enabled);
-        if (c.system->wifi_enabled) (void)lw_system_wifi_scan(c.system);
-        render(VIEW_WIFI);
+    case WIFI_SWITCH: {
+        const bool was_enabled = c.system->wifi_enabled;
+        lw_system_wifi_enable(c.system, !was_enabled);
+        if (!was_enabled && c.system->wifi_enabled) (void)lw_system_wifi_scan(c.system);
+        refresh_wifi();
         break;
+    }
     case SCAN: {
         const bool ok = lw_system_wifi_scan(c.system);
-        render(VIEW_WIFI);
+        refresh_wifi();
         if (!ok) note("无线当前不可用");
         break;
     }
     case DISCONNECT:
         lw_system_wifi_disconnect(c.system, false);
-        render(VIEW_WIFI);
+        refresh_wifi();
         break;
-    case CONNECT: {
-        unsigned index = selected_network();
-        if (index < c.system->network_count &&
-            lw_system_wifi_connect(c.system, index, lv_textarea_get_text(c.password))) {
-            render(VIEW_WIFI);
-        } else {
-            note("密码至少 8 位，或重新选择网络");
+    case CONNECT:
+        if (c.password != NULL) connect_password();
+        break;
+    case SHOW_PASSWORD:
+        if (c.password != NULL) {
+            const bool show = lv_textarea_get_password_mode(c.password);
+            lv_textarea_set_password_mode(c.password, !show);
+            set_button(c.password_toggle, show ? "隐藏" : "显示", true, true);
         }
         break;
-    }
     case MUTE: {
         const bool ok = lw_system_mute(c.system, !c.system->prefs.muted);
         if (ok) (void)lw_system_save(c.system);
@@ -321,7 +460,11 @@ static void command(lv_event_t *event)
         render(VIEW_CONTROLS);
         break;
     case SYNC:
-        note(c.hooks->sync_time != NULL && c.hooks->sync_time() ? "正在校时" : "校时暂不可用");
+        if (c.hooks->sync_time != NULL && c.hooks->sync_time()) {
+            note(c.system->backend.simulated ? "模拟时间已校准" : "正在向网络校时");
+        } else {
+            note("校时暂不可用");
+        }
         break;
     case NIGHT:
     case TIME:
@@ -364,6 +507,7 @@ void lw_v51_controls_open(lv_obj_t *parent, lw_system_t *system, const lw_v51_co
     lv_obj_set_style_bg_opa(c.panel, LV_OPA_90, 0);
     lv_obj_add_flag(c.panel, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_GESTURE_BUBBLE);
     render(VIEW_CONTROLS);
+    lw_v51_motion_enter(c.panel, LW_V51_MOTION_Y, -14, 140);
 }
 
 void lw_v51_controls_refresh(void)
@@ -371,7 +515,7 @@ void lw_v51_controls_refresh(void)
     if (!c.overlay || c.revision == c.system->revision) return;
     c.revision = c.system->revision;
     if (c.view == VIEW_WIFI) {
-        render(VIEW_WIFI);
+        refresh_wifi();
     } else if (c.view == VIEW_CONTROLS && c.summary) {
         char text[80];
         wifi_status(text, sizeof(text));

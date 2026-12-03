@@ -12,22 +12,13 @@
 #include "lw_v51_controls.h"
 #include "lw_v51_gift.h"
 #include "lw_v51_glass.h"
+#include "lw_v51_motion.h"
 #include "lw_path.h"
 #include "src/misc/cache/instance/lv_image_cache.h"
 
-/* Frame accounting for the room desktop: how many frames the panel actually
- * pushes, and how long the slowest one took. Kept behind a switch because the
- * shipping boot mode has no console to read it from - the numbers go to UART. */
-#define LW_ROOM_STATS 1
-
-/* Dust in the light. Kept small and few: the point is a living room, not a
- * particle demo, and every dot is a dirty rectangle the panel has to redraw. */
-#define LW_ROOM_MOTES 3
-
 #ifdef ESP_PLATFORM
 #include "esp_heap_caps.h"
-#include "esp_lv_adapter.h"
-#include "esp_log.h"
+#include <sys/stat.h>
 #endif
 
 LV_FONT_DECLARE(lw_font_18);
@@ -42,11 +33,14 @@ LV_FONT_DECLARE(lw_font_88);
 
 enum {
     ROOM_W = 1024, ROOM_H = 600, ROOM_BYTES = ROOM_W * ROOM_H * 2,
+    ROOM_HEADER_BYTES = 16, ROOM_FILE_BYTES = ROOM_HEADER_BYTES + ROOM_BYTES,
     PAIR_W = 320, PAIR_H = 320, PAIR_BYTES = PAIR_W * PAIR_H * 3,
     PAIR_ANCHOR_X = 516, PAIR_ANCHOR_Y = 368, PAIR_SOURCE_X = 160, PAIR_SOURCE_Y = 274,
     FRAME_X = 423, FRAME_Y = 63, FRAME_W = 87, FRAME_H = 75,
     TODO_X = 749, TODO_Y = 442, TODO_W = 257, TODO_ROW_H = 31, TODO_LIMIT = 3,
-    DOCK_X = 268, DOCK_Y = 506, DOCK_W = 474, DOCK_H = 57, DOCK_ITEM_W = 92
+    DOCK_X = 268, DOCK_Y = 506, DOCK_W = 474, DOCK_H = 57, DOCK_ITEM_W = 92,
+    ROOM_MOTES = 3, ROOM_TICK_MS = 25, MOTE_STEP_MS = 75, PAIR_CACHE_FRAMES = 8,
+    WAVE_START_LIMIT_MS = 700, SCENE_POLL_MS = 100, SCENE_RETRY_MS = 3000
 };
 
 typedef enum { ROOM_DAY, ROOM_DUSK, ROOM_DARK, ROOM_VARIANTS } room_variant_t;
@@ -55,6 +49,12 @@ typedef enum { PAIR_IDLE, PAIR_WAVE, PAIR_REST } pose_t;
 typedef struct {
     lv_image_dsc_t image;
     uint8_t *allocated;
+#ifdef ESP_PLATFORM
+    const uint8_t *pin;
+    uint32_t requested_at;
+    uint8_t requests;
+    bool available;
+#endif
     bool attempted;
 } room_asset_t;
 
@@ -77,6 +77,7 @@ static struct {
     room_asset_t scenes[ROOM_VARIANTS];
     lv_image_dsc_t default_room, default_pair;
     lw_file_cache_t *pair_cache;
+    lw_file_cache_t *scene_cache;
     const lw_clip_t *clips[3];
 } assets;
 
@@ -92,19 +93,23 @@ static struct {
     /* A few motes drifting through the window light. Three 3 px dots cost a
      * handful of dirty pixels per tick, but they are what tells the eye the
      * room is alive even when the two of them are sitting still. */
-    lv_obj_t *mote[LW_ROOM_MOTES];
-    int16_t mote_x[LW_ROOM_MOTES], mote_y[LW_ROOM_MOTES];
-    int8_t mote_dx[LW_ROOM_MOTES];
+    lv_obj_t *mote[ROOM_MOTES];
+    int16_t mote_x[ROOM_MOTES];
+    int8_t mote_dx[ROOM_MOTES];
     void (*action)(lw_v51_room_action_t);
     lw_v5_reminder_room_row_t todos[TODO_LIMIT];
     unsigned todo_count;
     char painted[6];
     lv_point_t pressed_at;
-    uint32_t wave_started, idle_epoch, dock_opened;
+    uint32_t pose_elapsed, pose_updated, pose_requested, dock_opened, mote_updated, scene_polled;
+    const lv_image_dsc_t *scene_image;
+    uint8_t mote_index;
+    uint32_t pair_holds;
     room_variant_t variant;
     lw_v51_glass_style_t glass_style;
-    pose_t pose;
-    bool phase_set, tracking, glass, dock_open, using_full_scene, motion_suspended, pause;
+    pose_t pose, target_pose;
+    bool phase_set, tracking, glass, dock_open, using_full_scene, motion_suspended, pause, pose_ready;
+    bool scene_pending;
 } room;
 
 static void *pixel_alloc(size_t bytes)
@@ -133,6 +138,7 @@ static bool valid_room(const uint8_t header[16])
            header[10] + header[11] * 256u == ROOM_H;
 }
 
+#ifndef ESP_PLATFORM
 static bool read_room(const char *root, const char *name, room_asset_t *asset)
 {
     char path[LW_PACK_PATH_BYTES + 32];
@@ -168,6 +174,48 @@ static const lv_image_dsc_t *find_room(room_variant_t variant)
     return asset->image.data != NULL ? &asset->image : NULL;
 }
 
+#else
+/* Only the worker reads room pixels. Keep the embedded/tinted room on screen
+ * across a cold card read, validate the completed file, then publish it. */
+static const lv_image_dsc_t *find_room(room_variant_t variant)
+{
+    room_asset_t *asset = &assets.scenes[variant];
+    if (asset->image.data != NULL) return &asset->image;
+    if (assets.scene_cache == NULL) return NULL;
+
+    const char *name = room_files[variant];
+    if (!asset->attempted) {
+        char path[LW_PACK_PATH_BYTES + 32];
+        struct stat info;
+        asset->attempted = true;
+        asset->available = lw_path_join(path, sizeof(path), assets.root, name) &&
+                           stat(path, &info) == 0 && S_ISREG(info.st_mode) &&
+                           info.st_size == ROOM_FILE_BYTES;
+    }
+    if (!asset->available) return NULL;
+    const uint8_t *file = lw_file_cache_borrow_ready(assets.scene_cache, name, 0, ROOM_FILE_BYTES);
+    if (file != NULL) {
+        if (valid_room(file)) {
+            asset->pin = file;
+            asset->image = descriptor(file + ROOM_HEADER_BYTES, ROOM_W, ROOM_H, false);
+            return &asset->image;
+        }
+        lw_file_cache_unborrow(assets.scene_cache, file);
+        asset->available = false;
+        return NULL;
+    }
+    if (asset->requests == 0 || lv_tick_elaps(asset->requested_at) >= SCENE_RETRY_MS) {
+        if (asset->requests >= 2) {
+            asset->available = false;
+        } else if (lw_file_cache_prefetch(assets.scene_cache, name, 0, ROOM_FILE_BYTES)) {
+            asset->requested_at = lv_tick_get();
+            ++asset->requests;
+        }
+    }
+    return NULL;
+}
+#endif
+
 static const lw_clip_t *pair_clip(const char *name, const lw_pack_t *pack)
 {
     for (unsigned i = 0; i < pack->named_count; ++i) {
@@ -180,19 +228,32 @@ static bool open_pair_pack(const char *root, const char *name)
 {
     if (root == NULL || root[0] == '\0') return false;
     lw_pack_t pack;
-    lw_file_cache_t *cache = lw_file_cache_open(root, PAIR_BYTES * 6u);
+    lw_file_cache_t *cache = assets.scene_cache;
+    if (cache == NULL || strcmp(root, assets.root) != 0) {
+        cache = lw_file_cache_open(root, PAIR_BYTES * PAIR_CACHE_FRAMES);
+    }
+#ifdef ESP_PLATFORM
+    if (cache == NULL) return false;
+#endif
     if (lw_pack_registry_add(root, name, "v51", cache, &pack) == LW_PACK_OK) {
         const lw_clip_t *idle = pair_clip("couple.seated", &pack);
+        const lw_clip_t *wave = pair_clip("couple.wave", &pack);
+        const lw_clip_t *rest = pair_clip("couple.rest", &pack);
+#ifdef ESP_PLATFORM
+        (void)lw_pack_clip_read_ahead_only(idle);
+        (void)lw_pack_clip_read_ahead_only(wave);
+        (void)lw_pack_clip_read_ahead_only(rest);
+#endif
         if (idle != NULL && lw_pack_registry_register(PAIR_BYTES * 3u)) {
             assets.pair_cache = cache;
             assets.clips[PAIR_IDLE] = idle;
-            assets.clips[PAIR_WAVE] = pair_clip("couple.wave", &pack);
-            assets.clips[PAIR_REST] = pair_clip("couple.rest", &pack);
+            assets.clips[PAIR_WAVE] = wave;
+            assets.clips[PAIR_REST] = rest;
             return true;
         }
         (void)lw_pack_registry_reset();
     }
-    if (cache != NULL) lw_file_cache_close(cache);
+    if (cache != NULL && cache != assets.scene_cache) lw_file_cache_close(cache);
     return false;
 }
 
@@ -203,10 +264,13 @@ static void configure_assets(const char *root)
     if (root != NULL && strlen(root) < sizeof(assets.root)) {
         memcpy(assets.root, root, strlen(root) + 1);
     }
-    if (embedded_room != NULL && embedded_room_size == sizeof(uint8_t[16]) + ROOM_BYTES &&
-        valid_room(embedded_room)) {
-        assets.default_room = descriptor(embedded_room + 16, ROOM_W, ROOM_H, false);
+    if (embedded_room != NULL && embedded_room_size == ROOM_FILE_BYTES && valid_room(embedded_room)) {
+        assets.default_room = descriptor(embedded_room + ROOM_HEADER_BYTES, ROOM_W, ROOM_H, false);
     }
+#ifdef ESP_PLATFORM
+    assets.scene_cache = lw_file_cache_open(assets.root,
+        ROOM_VARIANTS * (size_t)ROOM_FILE_BYTES + PAIR_CACHE_FRAMES * (size_t)PAIR_BYTES);
+#endif
     if (embedded_pair != NULL && embedded_pair_size == PAIR_BYTES) {
         assets.default_pair = descriptor(embedded_pair, PAIR_W, PAIR_H, true);
     }
@@ -263,6 +327,7 @@ static lv_obj_t *image(lv_obj_t *parent, int x, int y, const lv_image_dsc_t *des
 
 static void visible(lv_obj_t *object, bool show)
 {
+    if (lv_obj_has_flag(object, LV_OBJ_FLAG_HIDDEN) == !show) return;
     if (show) lv_obj_remove_flag(object, LV_OBJ_FLAG_HIDDEN);
     else lv_obj_add_flag(object, LV_OBJ_FLAG_HIDDEN);
 }
@@ -366,12 +431,12 @@ static bool inside(lv_point_t point, int x, int y, int w, int h)
     return point.x >= x && point.x < x + w && point.y >= y && point.y < y + h;
 }
 
+static void request_pose(pose_t target);
+
 static void let_pair_wave(void)
 {
-    if (room.pair != NULL && room.variant != ROOM_DARK && assets.clips[PAIR_WAVE] != NULL &&
-        lw_sprite_play(room.pair, assets.clips[PAIR_WAVE])) {
-        room.pose = PAIR_WAVE;
-        room.wave_started = lv_tick_get();
+    if (room.pair != NULL && room.variant != ROOM_DARK && assets.clips[PAIR_WAVE] != NULL) {
+        request_pose(PAIR_WAVE);
     }
     dispatch(LW_V51_ROOM_TOUCH);
 }
@@ -466,27 +531,51 @@ static room_variant_t variant_for(const lw_ui_clock_t *clock, bool night)
     return ROOM_DAY;
 }
 
-static void paint_pose(pose_t target)
+static bool paint_pose(void)
 {
-    if (room.pair == NULL || room.pose == target) return;
-    const lw_clip_t *clip = assets.clips[target];
-    if (clip == NULL && target == PAIR_REST) clip = assets.clips[PAIR_IDLE];
-    if (clip != NULL && lw_sprite_play(room.pair, clip)) {
-        room.pose = target;
-        room.idle_epoch = lv_tick_get();
+    if (room.pair == NULL) return false;
+    if (room.pose_ready && room.pose == room.target_pose) return true;
+    const lw_clip_t *clip = assets.clips[room.target_pose];
+    if (clip == NULL && room.target_pose == PAIR_REST) clip = assets.clips[PAIR_IDLE];
+    if (!lw_sprite_play(room.pair, clip)) {
+        ++room.pair_holds;
+        return false;
     }
+    room.pose = room.target_pose;
+    room.pose_ready = true;
+    room.pose_elapsed = 0;
+    room.pose_updated = lv_tick_get();
+    if (room.pair_image != NULL) visible(room.pair_image, false);
+    return true;
+}
+
+static void request_pose(pose_t target)
+{
+    room.target_pose = target;
+    room.pose_requested = lv_tick_get();
+    (void)paint_pose();
 }
 
 static void paint_scene(room_variant_t variant)
 {
-    if (room.phase_set && room.variant == variant) return;
-    room.phase_set = true;
-    room.variant = variant;
-    room.painted[0] = '\0';
+    const bool revised_phase = !room.phase_set || room.variant != variant;
+    if (!revised_phase && !room.scene_pending) return;
+
     const lv_image_dsc_t *scene = find_room(variant);
     const bool exact = scene != NULL;
-    if (scene == NULL && variant != ROOM_DAY) scene = find_room(ROOM_DAY);
+    if (scene == NULL && assets.scenes[ROOM_DAY].image.data != NULL) scene = &assets.scenes[ROOM_DAY].image;
     if (scene == NULL && assets.default_room.data != NULL) scene = &assets.default_room;
+#ifndef ESP_PLATFORM
+    if (scene == NULL && variant != ROOM_DAY) scene = find_room(ROOM_DAY);
+    room.scene_pending = false;
+#else
+    room.scene_pending = !exact && assets.scenes[variant].available;
+#endif
+    if (!revised_phase && room.scene_image == scene) return;
+    room.phase_set = true;
+    room.variant = variant;
+    if (revised_phase) room.painted[0] = '\0';
+    room.scene_image = scene;
     room.using_full_scene = scene != NULL;
     if (scene != NULL) lv_image_set_src(room.background, scene);
     visible(room.background, scene != NULL);
@@ -502,8 +591,10 @@ static void paint_scene(room_variant_t variant)
     }
     lv_obj_set_style_image_recolor(room.background, lv_color_hex(tint), 0);
     lv_obj_set_style_image_recolor_opa(room.background, amount, 0);
-    lv_obj_t *pair = room.pair != NULL ? lw_sprite_object(room.pair) : room.pair_image;
-    if (pair != NULL) {
+    lv_obj_t *pair_images[] = {lw_sprite_object(room.pair), room.pair_image};
+    for (unsigned i = 0; i < sizeof(pair_images) / sizeof(pair_images[0]); ++i) {
+        lv_obj_t *pair = pair_images[i];
+        if (pair == NULL) continue;
         lv_obj_set_style_image_recolor(pair, lv_color_hex(dark ? 0x634370 : 0xf8ac77), 0);
         lv_obj_set_style_image_recolor_opa(pair, dark ? LV_OPA_30 : variant == ROOM_DUSK ? LV_OPA_10 : LV_OPA_TRANSP, 0);
     }
@@ -516,105 +607,74 @@ static void paint_scene(room_variant_t variant)
     lv_obj_set_style_bg_opa(room.next, dark ? LV_OPA_70 : LV_OPA_60, 0);
     lv_obj_set_style_bg_color(room.dock_handle, lv_color_hex(dark ? 0xe7c1a6 : 0x50352b), 0);
     lv_obj_set_style_bg_color(room.control_handle, lv_color_hex(dark ? 0xe7c1a6 : 0x583b32), 0);
-    paint_pose(dark ? PAIR_REST : PAIR_IDLE);
+    if (revised_phase) request_pose(dark ? PAIR_REST : PAIR_IDLE);
+    else if (room.glass && room.painted[0] != '\0') {
+        const uint16_t *pixels = scene == NULL ? NULL : (const uint16_t *)scene->data;
+        lw_v51_glass_paint(room.painted, pixels, dark, room.glass_style);
+    }
 }
 
-#if LW_ROOM_STATS
-/* How fast the panel really runs. LV_EVENT_RENDER_READY fires once per flushed
- * frame, so the gap between two of them is the frame time the eye sees - the
- * adapter's FPS counter is reported next to it as a cross check. */
-static struct {
-    uint32_t frames, slow, sum_ms, max_ms, mark, window;
-} stats;
-
-static void stats_render_ready(lv_event_t *event)
+static void drift_mote(void)
 {
-    (void)event;
-    const uint32_t now = lv_tick_get();
-    if (stats.mark == 0) {
-        stats.mark = now;
-        return;
-    }
-    const uint32_t spent = now - stats.mark;
-    stats.mark = now;
-    ++stats.frames;
-    stats.sum_ms += spent < 1000 ? spent : 1000;
-    if (spent > stats.max_ms) stats.max_ms = spent;
-    if (spent >= 40) ++stats.slow;
-}
-
-static void stats_report(void)
-{
-    uint32_t fps = 0;
-    (void)esp_lv_adapter_get_fps(NULL, &fps);
-    if (stats.frames != 0) {
-        ESP_LOGI("lw_room", "frames %u/5s fps %u avg %u ms max %u ms slow>=40ms %u (%s)",
-                 (unsigned)stats.frames, (unsigned)fps,
-                 (unsigned)(stats.sum_ms / stats.frames), (unsigned)stats.max_ms,
-                 (unsigned)stats.slow, room.motion_suspended ? "held" : "live");
-    } else {
-        ESP_LOGI("lw_room", "frames 0/5s fps %u (%s)", (unsigned)fps,
-                 room.motion_suspended ? "held" : "live");
-    }
-    stats.frames = stats.slow = stats.sum_ms = stats.max_ms = 0;
-    stats.window = 0;
-}
-#endif
-
-static void drift_motes(void)
-{
-    const uint32_t now = lv_tick_get();
-    for (int i = 0; i < LW_ROOM_MOTES; i++) {
-        if (room.mote[i] == NULL) continue;
-        /* Horizontal drift, bouncing inside a band that follows the window. */
-        room.mote_x[i] = (int16_t)(room.mote_x[i] + room.mote_dx[i]);
-        const int16_t left = (int16_t)(248 + i * 122);
-        const int16_t right = (int16_t)(left + 96);
-        if (room.mote_x[i] >= right || room.mote_x[i] <= left) {
-            room.mote_dx[i] = (int8_t)-room.mote_dx[i];
-            room.mote_x[i] = (int16_t)(room.mote_x[i] < left ? left : right);
-        }
-        /* A slow vertical bob, a step every ~900 ms so it reads as floating. */
-        if ((now / 900u + (uint32_t)i * 3u) % 6u == 0u) {
-            room.mote_y[i] = (int16_t)(room.mote_y[i] + ((i % 2) ? 1 : -1));
-            if (room.mote_y[i] < 150) room.mote_y[i] = 150;
-            if (room.mote_y[i] > 430) room.mote_y[i] = 430;
-        }
-        lv_obj_set_pos(room.mote[i], room.mote_x[i], room.mote_y[i]);
-    }
+    if (lv_tick_elaps(room.mote_updated) < MOTE_STEP_MS / ROOM_MOTES) return;
+    room.mote_updated = lv_tick_get();
+    const unsigned i = room.mote_index;
+    room.mote_index = (i + 1) % ROOM_MOTES;
+    /* Only one tiny rectangle moves per refresh. Dots stay confined to
+     * the window light and the painted floor, away from touch targets. */
+    const int left = 230 + (int)i * 33;
+    const int right = left + 24;
+    const int next = room.mote_x[i] + room.mote_dx[i];
+    if (next >= right || next <= left) room.mote_dx[i] = -room.mote_dx[i];
+    room.mote_x[i] = next;
+    lv_obj_set_x(room.mote[i], next);
 }
 
 static void motion_tick(lv_timer_t *timer)
 {
     (void)timer;
-#if LW_ROOM_STATS
-    stats.window += 90;
-    if (stats.window >= 5000) stats_report();
-#endif
     if (room.dock_open && lv_tick_elaps(room.dock_opened) >= 6500) lw_v51_room_set_dock(false);
-    if (room.pair == NULL || room.variant == ROOM_DARK) return;
-    const bool covered = room.pause || lw_v51_controls_active() || lw_v51_gift_active() ||
-                         lw_v51_memoir_active() || lv_obj_get_child_count(lv_layer_top()) != 0;
+    const lv_obj_t *page = lv_obj_get_parent(room.container);
+    const lv_obj_t *root = lv_obj_get_parent(page);
+    const bool covered = room.pause || (root != NULL && lv_obj_get_child_count(root) > 1) ||
+                         lv_obj_get_child_count(lv_layer_top()) != 0;
     if (covered) {
         room.motion_suspended = true;
         return;
     }
+    if (room.scene_pending && lv_tick_elaps(room.scene_polled) >= SCENE_POLL_MS) {
+        room.scene_polled = lv_tick_get();
+        paint_scene(room.variant);
+    }
     if (room.motion_suspended) {
         room.motion_suspended = false;
-        paint_pose(PAIR_IDLE);
-        room.idle_epoch = lv_tick_get();
+        request_pose(room.variant == ROOM_DARK ? PAIR_REST : PAIR_IDLE);
+        room.pose_elapsed = 0;
+        room.pose_updated = lv_tick_get();
     }
-    if (room.pose == PAIR_WAVE) {
-        (void)lw_sprite_seek(room.pair, lv_tick_elaps(room.wave_started));
-        if (lw_sprite_finished(room.pair)) paint_pose(PAIR_IDLE);
-    } else {
-        /* The room should look alive rather than sit on a still frame: walk the
-         * idle clip slowly and forever. A third of real speed keeps the two of
-         * them breathing without asking the cache for a new frame every tick,
-         * and a seek that lands on the frame already shown costs nothing. */
-        (void)lw_sprite_seek(room.pair, lv_tick_elaps(room.idle_epoch) / 3);
+    if (room.pair != NULL) {
+        if (room.target_pose == PAIR_WAVE && room.pose != PAIR_WAVE &&
+            lv_tick_elaps(room.pose_requested) >= WAVE_START_LIMIT_MS) {
+            request_pose(PAIR_IDLE);
+        }
+        if (paint_pose() && room.variant != ROOM_DARK) {
+            const uint32_t now = lv_tick_get();
+            uint32_t step = now - room.pose_updated;
+            room.pose_updated = now;
+            if (step > 2 * ROOM_TICK_MS) step = 2 * ROOM_TICK_MS;
+            const uint32_t elapsed = room.pose_elapsed + step;
+            if (room.pose == PAIR_WAVE && elapsed >= lw_sprite_duration(room.pair)) {
+                request_pose(PAIR_IDLE);
+            } else if (lw_sprite_seek(room.pair, elapsed)) {
+                room.pose_elapsed = elapsed;
+            } else {
+                /* Hold this playhead on an SD miss. Resuming at the wall
+                 * clock could skip the missing pose or strand a whole wave. */
+                ++room.pair_holds;
+            }
+        }
     }
-    drift_motes();
+    if (room.variant != ROOM_DARK) drift_mote();
 }
 
 void lw_v51_room_set_embedded(const uint8_t *background, size_t background_bytes,
@@ -637,26 +697,17 @@ bool lw_v51_room_mount(lv_obj_t *parent, const char *root, void (*action)(lw_v51
     configure_assets(root);
     room.action = action;
     room.glass_style = LW_V51_GLASS_REFRACTED;
-#if LW_ROOM_STATS
-    /* One hook for the whole app: RENDER_READY fires once per flushed frame. */
-    if (!stats.mark) {
-        lv_display_add_event_cb(lv_display_get_default(), stats_render_ready, LV_EVENT_RENDER_READY, NULL);
-        stats.mark = lv_tick_get();
-    }
-#endif
     room.container = panel(parent, 0, 0, ROOM_W, ROOM_H, 0x805742, LV_OPA_COVER, 0);
     lv_obj_add_flag(room.container, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_PRESS_LOCK);
     lv_obj_add_event_cb(room.container, input, LV_EVENT_PRESSED, NULL);
     lv_obj_add_event_cb(room.container, input, LV_EVENT_PRESS_LOST, NULL);
     lv_obj_add_event_cb(room.container, input, LV_EVENT_RELEASED, NULL);
     room.background = image(room.container, 0, 0, NULL);
-    for (int i = 0; i < LW_ROOM_MOTES; i++) {
-        room.mote[i] = panel(room.container, (int16_t)(248 + i * 122), (int16_t)(210 + i * 70), 3, 3,
+    for (int i = 0; i < ROOM_MOTES; ++i) {
+        room.mote_x[i] = 242 + i * 33;
+        room.mote_dx[i] = i % 2 ? -1 : 1;
+        room.mote[i] = panel(room.container, room.mote_x[i], 210 + i * 66, 3, 3,
                              0xffeec4, (lv_opa_t)70, LV_RADIUS_CIRCLE);
-        lv_obj_remove_flag(room.mote[i], LV_OBJ_FLAG_CLICKABLE);
-        room.mote_x[i] = (int16_t)(248 + i * 122);
-        room.mote_y[i] = (int16_t)(210 + i * 70);
-        room.mote_dx[i] = (int8_t)(i % 2 ? -1 : 1);
     }
     room.photo = image(room.container, FRAME_X, FRAME_Y, NULL);
     visible(room.photo, false);
@@ -674,31 +725,23 @@ bool lw_v51_room_mount(lv_obj_t *parent, const char *root, void (*action)(lw_v51
     lv_obj_set_style_pad_top(room.next, 3, 0);
     lv_obj_set_style_radius(room.next, 5, 0);
 
+    if (assets.default_pair.data != NULL) {
+        room.pair_image = image(room.container, PAIR_ANCHOR_X - PAIR_SOURCE_X,
+                                PAIR_ANCHOR_Y - PAIR_SOURCE_Y, &assets.default_pair);
+    }
     if (assets.pack_ready) {
         room.pair = lw_sprite_create(room.container, PAIR_ANCHOR_X, PAIR_ANCHOR_Y, LV_SCALE_NONE);
         if (room.pair != NULL) {
             lw_sprite_set_external_clock(room.pair, true);
             (void)lw_sprite_set_pixel_mode(room.pair);
-            if (!lw_sprite_play(room.pair, assets.clips[PAIR_IDLE])) {
-                lw_sprite_destroy(room.pair);
-                room.pair = NULL;
-            } else {
-                /* Borrow the first frames on the next interaction where the
-                 * existing worker has had time to go to the card. */
-                (void)lw_sprite_prefetch_head(assets.clips[PAIR_WAVE]);
-                (void)lw_sprite_prefetch_head(assets.clips[PAIR_REST]);
-                room.idle_epoch = lv_tick_get();
-            }
+            (void)lw_sprite_set_tight_bounds(room.pair);
+            lw_sprite_set_read_ahead(room.pair, 3);
         }
-    }
-    if (room.pair == NULL && assets.default_pair.data != NULL) {
-        room.pair_image = image(room.container, PAIR_ANCHOR_X - PAIR_SOURCE_X,
-                                PAIR_ANCHOR_Y - PAIR_SOURCE_Y, &assets.default_pair);
     }
     build_todo();
     build_dock();
     room.todo_count = TODO_LIMIT + 1; /* Force the first update for the empty state too. */
-    room.motion = lv_timer_create(motion_tick, 90, NULL);
+    room.motion = lv_timer_create(motion_tick, ROOM_TICK_MS, NULL);
     return true;
 }
 
@@ -791,16 +834,19 @@ void lw_v51_room_clock_style(lw_v51_glass_style_t style)
 void lw_v51_room_set_dock(bool show)
 {
     if (room.dock == NULL) return;
-    room.dock_open = show;
     if (show) room.dock_opened = lv_tick_get();
+    if (room.dock_open == show) return;
+    room.dock_open = show;
     visible(room.dock, show);
+    lw_v51_motion_enter(room.dock, LW_V51_MOTION_Y, show ? 12 : 0, show ? 100 : 0);
 }
 
 bool lw_v51_room_dock_visible(void) { return room.dock_open; }
-bool lw_v51_room_has_pair(void) { return room.pair != NULL || room.pair_image != NULL; }
+bool lw_v51_room_has_pair(void) { return room.pose_ready || room.pair_image != NULL; }
 bool lw_v51_room_has_full_scene(void) { return room.using_full_scene; }
-bool lw_v51_room_is_waving(void) { return room.pose == PAIR_WAVE; }
-unsigned lw_v51_room_pair_frame(void) { return room.pair != NULL ? lw_sprite_frame(room.pair) : 0; }
+bool lw_v51_room_is_waving(void) { return room.pose_ready && room.pose == PAIR_WAVE; }
+unsigned lw_v51_room_pair_frame(void) { return room.pose_ready ? lw_sprite_frame(room.pair) : 0; }
+uint32_t lw_v51_room_pair_holds(void) { return room.pair_holds; }
 
 /* The room keeps its entries inside the scene, so there is no widget per action.
  * These transparent, non-clickable rectangles mark where each action is tapped:
@@ -811,15 +857,6 @@ lv_obj_t *lw_v51_room_control(lw_v51_room_action_t action)
 {
     if (action < LW_V51_ROOM_ALBUM || action > LW_V51_ROOM_TOUCH) return NULL;
     if (room.container == NULL) return NULL;
-    if (action == LW_V51_ROOM_SETTINGS) {
-        /* Settings lives in the dock, which starts hidden; revealing it here is
-         * what a caller asking for the control means to happen next. */
-        lw_v51_room_set_dock(true);
-    } else {
-        /* Any other entry is tapped on the scene, and the room consumes the
-         * first tap to close an open dock - so make sure it is closed. */
-        lw_v51_room_set_dock(false);
-    }
     if (room.proxy[action] == NULL) {
         int x = 0, y = 0, w = 0, h = 0;
         switch (action) {
@@ -872,11 +909,15 @@ void lw_v51_room_shutdown(void)
     lw_v51_room_unmount();
     if (!assets.configured) return;
     if (assets.pack_ready) (void)lw_pack_registry_reset();
-    if (assets.pair_cache != NULL) lw_file_cache_close(assets.pair_cache);
     for (unsigned i = 0; i < ROOM_VARIANTS; ++i) {
         if (assets.scenes[i].image.data != NULL) lv_image_cache_drop(&assets.scenes[i].image);
+#ifdef ESP_PLATFORM
+        if (assets.scenes[i].pin != NULL) lw_file_cache_unborrow(assets.scene_cache, assets.scenes[i].pin);
+#endif
         free(assets.scenes[i].allocated);
     }
+    if (assets.pair_cache != NULL && assets.pair_cache != assets.scene_cache) lw_file_cache_close(assets.pair_cache);
+    if (assets.scene_cache != NULL) lw_file_cache_close(assets.scene_cache);
     if (assets.default_room.data != NULL) lv_image_cache_drop(&assets.default_room);
     if (assets.default_pair.data != NULL) lv_image_cache_drop(&assets.default_pair);
     memset(&assets, 0, sizeof(assets));

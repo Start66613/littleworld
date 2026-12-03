@@ -19,12 +19,37 @@
 #include "lvgl.h"
 
 void lw_boot_start(void);
-#if !CONFIG_LW_BOOT_MODE_V5
+#if CONFIG_LW_BOOT_MODE_V5 && CONFIG_ESP_LVGL_ADAPTER_ENABLE_FPS_STATS
+#include "esp_timer.h"
+#include "lw_v51_perf.h"
+#elif !CONFIG_LW_BOOT_MODE_V5
 #include "lw_capture.h"
 #endif
 #include "lw_net_esp.h"
 
 static const char *TAG = "littleworld";
+
+#if CONFIG_LW_BOOT_MODE_V5 && CONFIG_ESP_LVGL_ADAPTER_ENABLE_FPS_STATS
+static lw_v51_perf_t s_display_perf;
+
+static uint64_t display_clock_us(void)
+{
+    return (uint64_t)esp_timer_get_time();
+}
+
+static void report_display(lv_timer_t *timer)
+{
+    (void)timer;
+    const lw_v51_perf_result_t frame = lw_v51_perf_take(&s_display_perf);
+    if (frame.frames == 0) return;
+    ESP_LOGI("lw_display",
+             "10s rendered=%u full=%u pixels/frame=%u avg=%u us p95<=%u us max=%u us over17ms=%u over25ms=%u",
+             (unsigned)frame.frames, (unsigned)frame.full_frames,
+             (unsigned)(frame.pixels / frame.frames), (unsigned)(frame.total_us / frame.frames),
+             (unsigned)frame.p95_upper_us, (unsigned)frame.largest_us,
+             (unsigned)frame.over_16ms, (unsigned)frame.over_25ms);
+}
+#endif
 
 #if !CONFIG_LW_BOOT_MODE_V5
 /* The console REPL is brought up on its own task rather than on the main task.
@@ -87,7 +112,7 @@ void app_main(void)
     }
     bsp_display_backlight_on();
 
-#if CONFIG_ESP_LVGL_ADAPTER_ENABLE_FPS_STATS
+#if CONFIG_ESP_LVGL_ADAPTER_ENABLE_FPS_STATS && !CONFIG_LW_BOOT_MODE_V5
     /* Frame counter for acceptance measurements (< 2 microseconds per frame,
      * per the adapter's Kconfig). The "fps" console command reads it. */
     if (esp_lv_adapter_fps_stats_enable(display, true) != ESP_OK) {
@@ -130,6 +155,10 @@ void app_main(void)
         return;
     }
 
+#if CONFIG_LW_BOOT_MODE_V5 && CONFIG_ESP_LVGL_ADAPTER_ENABLE_FPS_STATS
+    lw_v51_perf_attach(display, &s_display_perf, display_clock_us);
+    lv_timer_create(report_display, 10000, NULL);
+#endif
     lw_boot_start();
 
     bsp_display_unlock();
