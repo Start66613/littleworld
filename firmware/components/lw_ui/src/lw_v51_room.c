@@ -657,11 +657,15 @@ static void motion_tick(lv_timer_t *timer)
             lv_tick_elaps(room.pose_requested) >= WAVE_START_LIMIT_MS) {
             request_pose(PAIR_IDLE);
         }
-        if (paint_pose() && room.variant != ROOM_DARK) {
+        if (paint_pose()) {
             const uint32_t now = lv_tick_get();
             uint32_t step = now - room.pose_updated;
             room.pose_updated = now;
             if (step > 2 * ROOM_TICK_MS) step = 2 * ROOM_TICK_MS;
+            /* Night used to freeze the pair completely, which made the room read
+             * as a still image after dusk. Half speed keeps the breathing but
+             * still says "asleep". */
+            if (room.variant == ROOM_DARK) step /= 2;
             const uint32_t elapsed = room.pose_elapsed + step;
             if (room.pose == PAIR_WAVE && elapsed >= lw_sprite_duration(room.pair)) {
                 request_pose(PAIR_IDLE);
@@ -674,7 +678,9 @@ static void motion_tick(lv_timer_t *timer)
             }
         }
     }
-    if (room.variant != ROOM_DARK) drift_mote();
+    /* Motes drift in the moonlight too: at night they are the only thing that
+     * keeps the room from looking like a screenshot. */
+    drift_mote();
 }
 
 void lw_v51_room_set_embedded(const uint8_t *background, size_t background_bytes,

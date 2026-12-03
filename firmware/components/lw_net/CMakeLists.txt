@@ -7,12 +7,13 @@ idf_component_register(
         "src/lw_time_service.c"
         "src/lw_audio.c"
         "src/lw_services.c"
+        "src/lw_wifi_store.c"
         "src/lw_net_esp.c"
     INCLUDE_DIRS "include"
     # esp_timer is used by the SNTP adapter and by the service clock; it is a
     # plain (non-optional) requirement so the header rule is satisfied on every
     # configuration, including the offline one.
-    REQUIRES lw_core esp_timer
+    REQUIRES lw_core esp_timer nvs_flash
 )
 
 # The radio and SNTP helpers are only linked when that code is really compiled,
