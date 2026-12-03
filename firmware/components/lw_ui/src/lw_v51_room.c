@@ -682,15 +682,19 @@ static void motion_tick(lv_timer_t *timer)
         }
         /* The clip only changes eight times a second, so between frames the pair
          * is a still image. A one-pixel bob on a 3.2 s triangle gives the eye
-         * something moving at the render rate without touching the artwork. */
-        if (room.pair_image != NULL) {
+         * something moving at the render rate without touching the artwork.
+         * When the pack supplies a sprite, the pair is drawn by the sprite widget
+         * and room.pair_image is NULL - bobbing only that widget left the night
+         * room with nothing moving but the dust. */
+        lv_obj_t *pair_object = room.pair_image != NULL ? room.pair_image : lw_sprite_object(room.pair);
+        if (pair_object != NULL) {
             const uint32_t phase = lv_tick_get() % 3200u;
             int32_t dy = 0;
             if (phase < 800u) dy = 0;
             else if (phase < 1600u) dy = -1;
             else if (phase < 2400u) dy = 0;
             else dy = 1;
-            lv_obj_set_style_translate_y(room.pair_image, dy, 0);
+            lv_obj_set_style_translate_y(pair_object, dy, 0);
         }
     }
     /* Motes drift in the moonlight too: at night they are the only thing that
