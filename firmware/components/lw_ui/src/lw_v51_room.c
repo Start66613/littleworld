@@ -688,12 +688,17 @@ static void motion_tick(lv_timer_t *timer)
          * room with nothing moving but the dust. */
         lv_obj_t *pair_object = room.pair_image != NULL ? room.pair_image : lw_sprite_object(room.pair);
         if (pair_object != NULL) {
-            const uint32_t phase = lv_tick_get() % 3200u;
+            /* Asleep gets a deeper, slower breath: the resting clip barely
+             * changes frame, and at one pixel it read as a still image. */
+            const bool asleep = room.variant == ROOM_DARK;
+            const int32_t amplitude = asleep ? 2 : 1;
+            const uint32_t period = asleep ? 4600u : 3200u;
+            const uint32_t phase = lv_tick_get() % period;
             int32_t dy = 0;
-            if (phase < 800u) dy = 0;
-            else if (phase < 1600u) dy = -1;
-            else if (phase < 2400u) dy = 0;
-            else dy = 1;
+            if (phase < period / 4u) dy = 0;
+            else if (phase < period / 2u) dy = -amplitude;
+            else if (phase < period * 3u / 4u) dy = 0;
+            else dy = amplitude;
             lv_obj_set_style_translate_y(pair_object, dy, 0);
         }
     }
