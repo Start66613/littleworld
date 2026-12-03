@@ -1,8 +1,9 @@
 # Local patch: let the esp_hosted receive pool spill into PSRAM
 
 `firmware/managed_components/` is git-ignored, so this file is the record of a
-patch that lives only in the working tree. Re-apply it after
-`tools/setup_wifi_components.ps1` or any dependency update.
+patch used by the historical Wi-Fi profile. The V5.1 Wi-Fi build applies it
+to the pinned ESP-Hosted 1.4.7 dependency in an isolated build directory.
+For historical profiles, re-apply it after resolving managed components.
 
 ## File
 

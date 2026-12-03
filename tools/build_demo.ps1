@@ -11,13 +11,16 @@ param(
     [switch]$Reconfigure,
     [switch]$Legacy,
     [string]$LvglDir,
+    [string]$BuildDir = 'build/host-v51',
     [string]$ContentRoot
 )
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
 $hostDir = Join-Path $root 'host'
-$buildDir = Join-Path $root 'build/host'
+if (-not [IO.Path]::IsPathRooted($BuildDir)) {
+    $BuildDir = Join-Path $root $BuildDir
+}
 $legacyOption = if ($Legacy) {'ON'} else {'OFF'}
 
 $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'

@@ -42,6 +42,13 @@ endif()
 set(LW_COMPONENTS "../firmware/components")
 add_executable(LittleWorldAnniversary
     main_v5_host.c v5_host_test.c host_display.c host_platform.c
+    ${LW_COMPONENTS}/lw_ui/src/lw_assets.c
+    ${LW_COMPONENTS}/lw_ui/src/lw_pack.c
+    ${LW_COMPONENTS}/lw_ui/src/lw_sprite.c
+    ${LW_COMPONENTS}/lw_ui/src/lw_v51_controls.c
+    ${LW_COMPONENTS}/lw_ui/src/lw_v51_gift.c
+    ${LW_COMPONENTS}/lw_ui/src/lw_v51_glass.c
+    ${LW_COMPONENTS}/lw_ui/src/lw_v51_room.c
     ${LW_COMPONENTS}/lw_ui/src/lw_v5.c
     ${LW_COMPONENTS}/lw_ui/src/lw_v5_photo.c
     ${LW_COMPONENTS}/lw_ui/src/lw_v5_reminders.c
@@ -64,7 +71,8 @@ target_include_directories(LittleWorldAnniversary PRIVATE
     ${LW_COMPONENTS}/lw_core/include ${LW_COMPONENTS}/lw_content/include
     ${LW_COMPONENTS}/lw_storage/include ${LW_COMPONENTS}/lw_system/include
     ${LW_COMPONENTS}/lw_engine/include)
-target_compile_definitions(LittleWorldAnniversary PRIVATE LV_CONF_INCLUDE_SIMPLE LV_LVGL_H_INCLUDE_SIMPLE)
+target_compile_definitions(LittleWorldAnniversary PRIVATE LV_CONF_INCLUDE_SIMPLE LV_LVGL_H_INCLUDE_SIMPLE
+    LW_PUBLIC_ROOM_ROOT="${CMAKE_CURRENT_LIST_DIR}/../dist/littleworld-v4-sd/littleworld")
 target_link_libraries(LittleWorldAnniversary PRIVATE lvgl HostRuntime Threads::Threads)
 if(WIN32)
     target_sources(LittleWorldAnniversary PRIVATE win_display.c)
@@ -184,6 +192,7 @@ if(MSVC)
 endif()
 
 set(LW_V5_SAMPLE_ROOT "${CMAKE_CURRENT_LIST_DIR}/../dist/littleworld-v5-sd/littleworld" CACHE PATH "Public sample card directory")
+set(LW_V51_SAMPLE_ROOT "${CMAKE_CURRENT_LIST_DIR}/../dist/littleworld-v51-sd/littleworld" CACHE PATH "Our Little Home public sample card directory")
 if(BUILD_TESTING)
     add_test(NAME anniversary-reminders COMMAND AnniversaryReminderTests)
     add_test(NAME storage COMMAND StorageTests "${CMAKE_CURRENT_BINARY_DIR}/storage-fixtures")
@@ -194,6 +203,12 @@ if(BUILD_TESTING)
         "${CMAKE_CURRENT_BINARY_DIR}/anniversary-live")
     add_test(NAME anniversary-empty COMMAND LittleWorldAnniversary --test -
         "${CMAKE_CURRENT_BINARY_DIR}/anniversary-empty")
+    add_test(NAME our-little-home-empty COMMAND LittleWorldAnniversary --home-test -
+        "${CMAKE_CURRENT_BINARY_DIR}/home-empty")
+    if(EXISTS "${LW_V51_SAMPLE_ROOT}/content.lwcx")
+        add_test(NAME our-little-home-gift COMMAND LittleWorldAnniversary --home-test "${LW_V51_SAMPLE_ROOT}"
+            "${CMAKE_CURRENT_BINARY_DIR}/home-gift")
+    endif()
     if(EXISTS "${LW_V5_SAMPLE_ROOT}/content.lwcx")
         add_test(NAME anniversary-content COMMAND LittleWorldAnniversary --test "${LW_V5_SAMPLE_ROOT}"
             "${CMAKE_CURRENT_BINARY_DIR}/anniversary-content")

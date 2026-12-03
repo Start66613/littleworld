@@ -67,6 +67,12 @@ static bool parse_wav(const uint8_t *data, unsigned len, const uint8_t **pcm, un
     return false;
 }
 
+bool lw_bgm_track(const uint8_t **pcm, unsigned *bytes, unsigned *rate)
+{
+    return parse_wav(cozy_wav_start, (unsigned)(cozy_wav_end - cozy_wav_start),
+                     pcm, bytes, rate);
+}
+
 static void bgm_task(void *arg)
 {
     (void)arg;
@@ -117,7 +123,7 @@ bool lw_bgm_start(void)
     }
     if (s_pcm == NULL) {
         const unsigned len = (unsigned)(cozy_wav_end - cozy_wav_start);
-        if (!parse_wav(cozy_wav_start, len, &s_pcm, &s_pcm_bytes, &s_rate)) {
+        if (!lw_bgm_track(&s_pcm, &s_pcm_bytes, &s_rate)) {
             ESP_LOGW(TAG, "embedded track is not a mono 16-bit WAV (%u B)", len);
             return false;
         }

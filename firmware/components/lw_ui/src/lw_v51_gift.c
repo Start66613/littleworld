@@ -527,7 +527,7 @@ static void paint_memoir(void)
         lv_obj_set_height(title, 57);
         lv_label_set_long_mode(title, LV_LABEL_LONG_DOT);
         box(book, 496, 146, 396, 1, LINE, 0);
-        text_area(book, entry->body, 496, 168, 398, 170, SHEET, MUTED, false);
+        text_area(book, entry->body, 496, 168, 410, 170, SHEET, MUTED, false);
         if (ui.memoir_index > 0) button(view, "上一页", 49, 515, 106, 51, SHEET, INK, memoir_move, (void *)(intptr_t)-1);
         if (ui.memoir_index + 1u < data->memory_count) button(view, "下一页", 169, 515, 106, 51, SHEET, INK, memoir_move, (void *)(intptr_t)1);
     } else {

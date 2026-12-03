@@ -14,6 +14,8 @@
 #if CONFIG_LW_BOOT_MODE_V5
 #include <math.h>
 #include <stdatomic.h>
+#include <string.h>
+#include "lw_bgm.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #endif
@@ -259,48 +261,122 @@ bool lw_hw_volume_set(unsigned percent, bool muted)
 }
 
 #if CONFIG_LW_BOOT_MODE_V5
-static atomic_flag s_chime_running = ATOMIC_FLAG_INIT;
+enum { AUDIO_CHANGE = 1, AUDIO_TAP = 2, AUDIO_ALERT = 4, AUDIO_RATE = 22050 };
+static TaskHandle_t s_room_audio;
+static atomic_bool s_room_music;
+static const uint8_t *s_music_pcm;
+static unsigned s_music_bytes;
 
-static void reminder_chime_task(void *arg)
+static bool write_chime(bool reminder)
 {
-    (void)arg;
-    enum { rate = 22050, samples_per_note = 2205, chunk = 126 };
-    esp_codec_dev_sample_info_t format = {.sample_rate = rate, .channel = 1, .bits_per_sample = 16};
-    if (esp_codec_dev_open(s_speaker, &format) == ESP_CODEC_DEV_OK) {
-        int16_t pcm[chunk];
-        const float notes[] = {660.0f, 880.0f};
-        bool working = true;
-        for (unsigned note = 0; note < sizeof(notes) / sizeof(notes[0]) && working; ++note) {
-            float step = 6.2831853f * notes[note] / rate;
-            for (unsigned start = 0; start < samples_per_note && working; start += chunk) {
-                unsigned count = samples_per_note - start;
-                if (count > chunk) {
-                    count = chunk;
-                }
-                for (unsigned i = 0; i < count; ++i) {
-                    unsigned t = start + i;
-                    float attack = t < 180 ? (float)t / 180.0f : 1.0f;
-                    float release = (float)(samples_per_note - t) / samples_per_note;
-                    pcm[i] = (int16_t)(2600.0f * attack * release * sinf(step * (float)t));
-                }
-                working = esp_codec_dev_write(s_speaker, pcm, (int)(count * sizeof(pcm[0]))) == ESP_CODEC_DEV_OK;
+    enum { chunk = 126 };
+    int16_t pcm[chunk];
+    const unsigned samples = reminder ? 2205 : 1050;
+    const float notes[] = {reminder ? 660.0f : 760.0f, 880.0f};
+    const float level = reminder ? 2500.0f : 1300.0f;
+    for (unsigned note = 0; note < (reminder ? 2u : 1u); ++note) {
+        const float step = 6.2831853f * notes[note] / AUDIO_RATE;
+        for (unsigned start = 0; start < samples; start += chunk) {
+            const unsigned count = samples - start < chunk ? samples - start : chunk;
+            for (unsigned i = 0; i < count; ++i) {
+                unsigned t = start + i;
+                float attack = t < 180 ? (float)t / 180.0f : 1.0f;
+                float release = (float)(samples - t) / samples;
+                pcm[i] = (int16_t)(level * attack * release * sinf(step * (float)t));
+            }
+            if (esp_codec_dev_write(s_speaker, pcm, (int)(count * sizeof(pcm[0]))) != ESP_CODEC_DEV_OK) {
+                return false;
             }
         }
-        esp_codec_dev_close(s_speaker);
     }
-    atomic_flag_clear(&s_chime_running);
-    vTaskDelete(NULL);
+    return true;
+}
+
+/* Only this task opens, streams and closes the boot-probed codec. When
+ * idle it gives I2S back and sleeps until an alert, tap or music request. */
+static void room_audio_task(void *arg)
+{
+    (void)arg;
+    esp_codec_dev_sample_info_t format = {.sample_rate = AUDIO_RATE, .channel = 1, .bits_per_sample = 16};
+    int16_t pcm[256];
+    bool opened = false;
+    unsigned offset = 0;
+    for (;;) {
+        uint32_t commands = 0;
+        (void)xTaskNotifyWait(0, UINT32_MAX, &commands, opened ? 0 : portMAX_DELAY);
+        const bool playing = atomic_load(&s_room_music);
+        const bool chime = (commands & (AUDIO_ALERT | AUDIO_TAP)) != 0;
+        if (!playing && !chime) {
+            if (opened) (void)esp_codec_dev_close(s_speaker);
+            opened = false;
+            offset = 0;
+            continue;
+        }
+        if (!opened) opened = esp_codec_dev_open(s_speaker, &format) == ESP_CODEC_DEV_OK;
+        if (!opened) {
+            atomic_store(&s_room_music, false);
+            ESP_LOGW(TAG, "room speaker could not open");
+            continue;
+        }
+        bool ok = true;
+        if (chime) {
+            ok = write_chime((commands & AUDIO_ALERT) != 0);
+        } else if (playing) {
+            unsigned count = s_music_bytes - offset;
+            if (count > sizeof(pcm)) count = sizeof(pcm);
+            memcpy(pcm, s_music_pcm + offset, count);
+            ok = esp_codec_dev_write(s_speaker, pcm, (int)count) == ESP_CODEC_DEV_OK;
+            offset += count;
+            if (offset == s_music_bytes) offset = 0;
+        }
+        if (!ok) {
+            (void)esp_codec_dev_close(s_speaker);
+            opened = false;
+            offset = 0;
+            atomic_store(&s_room_music, false);
+            ESP_LOGW(TAG, "room speaker write failed");
+        }
+    }
+}
+
+static bool wake_audio(void)
+{
+    if (!s_audio) return false;
+    if (s_room_audio != NULL) return true;
+    return xTaskCreate(room_audio_task, "lw_room_audio", 4096, NULL, 4, &s_room_audio) == pdPASS;
+}
+
+bool lw_hw_room_music(bool play)
+{
+    if (!play && s_room_audio == NULL) return true;
+    if (play && s_music_pcm == NULL) {
+        unsigned rate;
+        const uint8_t *pcm;
+        unsigned bytes;
+        if (!lw_bgm_track(&pcm, &bytes, &rate) || rate != AUDIO_RATE || bytes < 2 || bytes % 2) return false;
+        s_music_pcm = pcm;
+        s_music_bytes = bytes;
+    }
+    if (!wake_audio()) return false;
+    atomic_store(&s_room_music, play);
+    return xTaskNotify(s_room_audio, AUDIO_CHANGE, eSetBits) == pdPASS;
 }
 
 void lw_hw_play_reminder(void)
 {
-    if (!s_audio || atomic_flag_test_and_set(&s_chime_running)) {
-        return;
-    }
-    if (xTaskCreate(reminder_chime_task, "lw_chime", 4096, NULL, 4, NULL) != pdPASS) {
-        atomic_flag_clear(&s_chime_running);
-        ESP_LOGW(TAG, "reminder chime task unavailable");
-    }
+    if (wake_audio()) (void)xTaskNotify(s_room_audio, AUDIO_ALERT, eSetBits);
+}
+
+void lw_hw_touch_feedback(void)
+{
+    if (wake_audio()) (void)xTaskNotify(s_room_audio, AUDIO_TAP, eSetBits);
+}
+
+void lw_hw_screen_blank(bool blank)
+{
+    if (!s_brightness) return;
+    if (blank) (void)bsp_display_backlight_off();
+    else (void)lw_hw_brightness_set(lw_hw_brightness_last());
 }
 #endif
 

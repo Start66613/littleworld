@@ -15,8 +15,19 @@
 #include "lw_path.h"
 #include "src/misc/cache/instance/lv_image_cache.h"
 
+/* Frame accounting for the room desktop: how many frames the panel actually
+ * pushes, and how long the slowest one took. Kept behind a switch because the
+ * shipping boot mode has no console to read it from - the numbers go to UART. */
+#define LW_ROOM_STATS 1
+
+/* Dust in the light. Kept small and few: the point is a living room, not a
+ * particle demo, and every dot is a dirty rectangle the panel has to redraw. */
+#define LW_ROOM_MOTES 3
+
 #ifdef ESP_PLATFORM
 #include "esp_heap_caps.h"
+#include "esp_lv_adapter.h"
+#include "esp_log.h"
 #endif
 
 LV_FONT_DECLARE(lw_font_18);
@@ -78,6 +89,12 @@ static struct {
     lv_timer_t *motion;
     lw_sprite_t *pair;
     lv_obj_t *proxy[LW_V51_ROOM_TOUCH + 1];
+    /* A few motes drifting through the window light. Three 3 px dots cost a
+     * handful of dirty pixels per tick, but they are what tells the eye the
+     * room is alive even when the two of them are sitting still. */
+    lv_obj_t *mote[LW_ROOM_MOTES];
+    int16_t mote_x[LW_ROOM_MOTES], mote_y[LW_ROOM_MOTES];
+    int8_t mote_dx[LW_ROOM_MOTES];
     void (*action)(lw_v51_room_action_t);
     lw_v5_reminder_room_row_t todos[TODO_LIMIT];
     unsigned todo_count;
@@ -502,9 +519,78 @@ static void paint_scene(room_variant_t variant)
     paint_pose(dark ? PAIR_REST : PAIR_IDLE);
 }
 
+#if LW_ROOM_STATS
+/* How fast the panel really runs. LV_EVENT_RENDER_READY fires once per flushed
+ * frame, so the gap between two of them is the frame time the eye sees - the
+ * adapter's FPS counter is reported next to it as a cross check. */
+static struct {
+    uint32_t frames, slow, sum_ms, max_ms, mark, window;
+} stats;
+
+static void stats_render_ready(lv_event_t *event)
+{
+    (void)event;
+    const uint32_t now = lv_tick_get();
+    if (stats.mark == 0) {
+        stats.mark = now;
+        return;
+    }
+    const uint32_t spent = now - stats.mark;
+    stats.mark = now;
+    ++stats.frames;
+    stats.sum_ms += spent < 1000 ? spent : 1000;
+    if (spent > stats.max_ms) stats.max_ms = spent;
+    if (spent >= 40) ++stats.slow;
+}
+
+static void stats_report(void)
+{
+    uint32_t fps = 0;
+    (void)esp_lv_adapter_get_fps(NULL, &fps);
+    if (stats.frames != 0) {
+        ESP_LOGI("lw_room", "frames %u/5s fps %u avg %u ms max %u ms slow>=40ms %u (%s)",
+                 (unsigned)stats.frames, (unsigned)fps,
+                 (unsigned)(stats.sum_ms / stats.frames), (unsigned)stats.max_ms,
+                 (unsigned)stats.slow, room.motion_suspended ? "held" : "live");
+    } else {
+        ESP_LOGI("lw_room", "frames 0/5s fps %u (%s)", (unsigned)fps,
+                 room.motion_suspended ? "held" : "live");
+    }
+    stats.frames = stats.slow = stats.sum_ms = stats.max_ms = 0;
+    stats.window = 0;
+}
+#endif
+
+static void drift_motes(void)
+{
+    const uint32_t now = lv_tick_get();
+    for (int i = 0; i < LW_ROOM_MOTES; i++) {
+        if (room.mote[i] == NULL) continue;
+        /* Horizontal drift, bouncing inside a band that follows the window. */
+        room.mote_x[i] = (int16_t)(room.mote_x[i] + room.mote_dx[i]);
+        const int16_t left = (int16_t)(248 + i * 122);
+        const int16_t right = (int16_t)(left + 96);
+        if (room.mote_x[i] >= right || room.mote_x[i] <= left) {
+            room.mote_dx[i] = (int8_t)-room.mote_dx[i];
+            room.mote_x[i] = (int16_t)(room.mote_x[i] < left ? left : right);
+        }
+        /* A slow vertical bob, a step every ~900 ms so it reads as floating. */
+        if ((now / 900u + (uint32_t)i * 3u) % 6u == 0u) {
+            room.mote_y[i] = (int16_t)(room.mote_y[i] + ((i % 2) ? 1 : -1));
+            if (room.mote_y[i] < 150) room.mote_y[i] = 150;
+            if (room.mote_y[i] > 430) room.mote_y[i] = 430;
+        }
+        lv_obj_set_pos(room.mote[i], room.mote_x[i], room.mote_y[i]);
+    }
+}
+
 static void motion_tick(lv_timer_t *timer)
 {
     (void)timer;
+#if LW_ROOM_STATS
+    stats.window += 90;
+    if (stats.window >= 5000) stats_report();
+#endif
     if (room.dock_open && lv_tick_elaps(room.dock_opened) >= 6500) lw_v51_room_set_dock(false);
     if (room.pair == NULL || room.variant == ROOM_DARK) return;
     const bool covered = room.pause || lw_v51_controls_active() || lw_v51_gift_active() ||
@@ -522,12 +608,13 @@ static void motion_tick(lv_timer_t *timer)
         (void)lw_sprite_seek(room.pair, lv_tick_elaps(room.wave_started));
         if (lw_sprite_finished(room.pair)) paint_pose(PAIR_IDLE);
     } else {
-        /* A short cycle followed by stillness. Each frame invalidates only
-         * the sprite area and the worker can fill the next SD frame. */
-        const uint32_t elapsed = lv_tick_elaps(room.idle_epoch);
-        if (elapsed < 1400) (void)lw_sprite_seek(room.pair, elapsed / 2);
-        else if (elapsed >= 7600) room.idle_epoch = lv_tick_get();
+        /* The room should look alive rather than sit on a still frame: walk the
+         * idle clip slowly and forever. A third of real speed keeps the two of
+         * them breathing without asking the cache for a new frame every tick,
+         * and a seek that lands on the frame already shown costs nothing. */
+        (void)lw_sprite_seek(room.pair, lv_tick_elaps(room.idle_epoch) / 3);
     }
+    drift_motes();
 }
 
 void lw_v51_room_set_embedded(const uint8_t *background, size_t background_bytes,
@@ -550,12 +637,27 @@ bool lw_v51_room_mount(lv_obj_t *parent, const char *root, void (*action)(lw_v51
     configure_assets(root);
     room.action = action;
     room.glass_style = LW_V51_GLASS_REFRACTED;
+#if LW_ROOM_STATS
+    /* One hook for the whole app: RENDER_READY fires once per flushed frame. */
+    if (!stats.mark) {
+        lv_display_add_event_cb(lv_display_get_default(), stats_render_ready, LV_EVENT_RENDER_READY, NULL);
+        stats.mark = lv_tick_get();
+    }
+#endif
     room.container = panel(parent, 0, 0, ROOM_W, ROOM_H, 0x805742, LV_OPA_COVER, 0);
     lv_obj_add_flag(room.container, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_PRESS_LOCK);
     lv_obj_add_event_cb(room.container, input, LV_EVENT_PRESSED, NULL);
     lv_obj_add_event_cb(room.container, input, LV_EVENT_PRESS_LOST, NULL);
     lv_obj_add_event_cb(room.container, input, LV_EVENT_RELEASED, NULL);
     room.background = image(room.container, 0, 0, NULL);
+    for (int i = 0; i < LW_ROOM_MOTES; i++) {
+        room.mote[i] = panel(room.container, (int16_t)(248 + i * 122), (int16_t)(210 + i * 70), 3, 3,
+                             0xffeec4, (lv_opa_t)70, LV_RADIUS_CIRCLE);
+        lv_obj_remove_flag(room.mote[i], LV_OBJ_FLAG_CLICKABLE);
+        room.mote_x[i] = (int16_t)(248 + i * 122);
+        room.mote_y[i] = (int16_t)(210 + i * 70);
+        room.mote_dx[i] = (int8_t)(i % 2 ? -1 : 1);
+    }
     room.photo = image(room.container, FRAME_X, FRAME_Y, NULL);
     visible(room.photo, false);
     draw_envelope();

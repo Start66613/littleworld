@@ -4,7 +4,7 @@ set -euo pipefail
 
 if [[ ${1:-} == --help ]]; then
     printf 'Usage: %s [build-directory]\n' "$0"
-    printf 'Build the offline Little World Anniversary Edition for ESP32-P4 rev3.x using ESP-IDF v5.5.5.\n'
+    printf 'Build the offline Little World Our Little Home for ESP32-P4 rev3.x using ESP-IDF v5.5.5.\n'
     exit 0
 fi
 if (( $# > 1 )); then
@@ -18,7 +18,7 @@ fi
 
 repo_root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
 firmware=$repo_root/firmware
-build_dir=${1:-$repo_root/build/p4-anniversary}
+build_dir=${1:-$repo_root/build/p4-v51-offline}
 mkdir -p -- "$build_dir"
 build_dir=$(cd -- "$build_dir" && pwd -P)
 if [[ $build_dir == "$firmware" ]]; then

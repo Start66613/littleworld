@@ -5,9 +5,11 @@ on:
       - main
       - 'codex/**'
       - 'release/v5-anniversary-edition'
+      - 'release/v5-1-our-little-home'
     paths:
       - 'firmware/components/**'
       - 'host/**'
+      - 'dist/littleworld-v51-sd/**'
       - 'rpg/**'
       - 'tests/**'
       - 'tools/run_headless.sh'
@@ -17,6 +19,7 @@ on:
     paths:
       - 'firmware/components/**'
       - 'host/**'
+      - 'dist/littleworld-v51-sd/**'
       - 'rpg/**'
       - 'tests/**'
       - 'tools/run_headless.sh'
@@ -42,6 +45,7 @@ jobs:
           path: |
             build/host-linux/anniversary-*/*.json
             build/host-linux/anniversary-*/*.bmp
+            build/host-linux/home-gift/*.bmp
             build/host-linux/ui-os/*.json
             build/host-linux/ui-os/v425-almanac-*.bmp
             build/host-linux/ui-os/v425-manual-clock.bmp

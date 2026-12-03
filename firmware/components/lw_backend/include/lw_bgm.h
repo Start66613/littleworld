@@ -15,6 +15,7 @@
  * All of them are safe to call when the codec failed to open: they return false
  * and the UI keeps its volume preference without pretending to play. */
 
+bool lw_bgm_track(const uint8_t **pcm, unsigned *bytes, unsigned *rate);
 bool lw_bgm_start(void);
 void lw_bgm_stop(void);
 bool lw_bgm_running(void);

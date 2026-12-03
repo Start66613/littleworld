@@ -2,7 +2,6 @@
 #pragma once
 #include "lw_duo.h"
 #include "lw_scene.h"
-typedef struct { const char *name; lw_clip_t clip; } lw_named_clip_t;
 typedef struct { const char *label; const lw_named_clip_t *clips; unsigned count; bool placeholder; } lw_actor_art_t;
 typedef struct lw_duo_view lw_duo_view_t;
 

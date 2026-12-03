@@ -22,7 +22,7 @@
 #define LW_NET_HAVE_WIFI 1
 #endif
 #endif
-#if CONFIG_LW_NET_SNTP_ENABLE
+#if CONFIG_LW_NET_SNTP_ENABLE && defined(LW_NET_HAVE_WIFI)
 #if __has_include("esp_netif_sntp.h")
 #define LW_NET_HAVE_SNTP 1
 #endif
@@ -32,6 +32,7 @@
 
 #ifdef LW_NET_HAVE_WIFI
 
+#include <stdatomic.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -61,7 +62,7 @@ static bool s_handlers;
  * it with the result so the model can drop results of a superseded request. */
 static uint32_t s_request_generation;
 static uint32_t s_scan_generation;
-static bool s_link_up;
+static atomic_bool s_link_up;
 
 static uint32_t now_ms_from_timer(void)
 {
@@ -164,7 +165,19 @@ static void log_transport(void)
  * then faults. Doing it early costs the same RAM but takes it while it is free. */
 static bool wifi_bring_up(void)
 {
+    /* Serialised: the on-demand wake and the connectivity model can both ask
+     * for the link at the same moment. Two concurrent runs created the default
+     * station netif twice, and the second one asserted on a duplicate if_key. */
+    static SemaphoreHandle_t bring_up_lock;
+    static bool netif_created;
+    if (bring_up_lock == NULL) {
+        bring_up_lock = xSemaphoreCreateMutex();
+    }
+    if (bring_up_lock != NULL) {
+        (void)xSemaphoreTake(bring_up_lock, portMAX_DELAY);
+    }
     if (s_started) {
+        if (bring_up_lock != NULL) (void)xSemaphoreGive(bring_up_lock);
         return true;
     }
     if (esp_netif_init() != ESP_OK) {
@@ -174,6 +187,7 @@ static bool wifi_bring_up(void)
     esp_err_t err = esp_event_loop_create_default();
     if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) {
         ESP_LOGE(TAG, "event loop: %s", esp_err_to_name(err));
+        if (bring_up_lock != NULL) (void)xSemaphoreGive(bring_up_lock);
         return false;
     }
     if (!s_handlers) {
@@ -182,14 +196,19 @@ static bool wifi_bring_up(void)
         esp_event_handler_instance_register(IP_EVENT, IP_EVENT_STA_GOT_IP, wifi_event_handler, NULL, NULL);
         ESP_LOGI(TAG, "event handlers registered");
     }
-    if (esp_netif_create_default_wifi_sta() == NULL) {
-        ESP_LOGE(TAG, "netif station create failed");
-        return false;
+    if (!netif_created) {
+        if (esp_netif_create_default_wifi_sta() == NULL) {
+            ESP_LOGE(TAG, "netif station create failed");
+            if (bring_up_lock != NULL) (void)xSemaphoreGive(bring_up_lock);
+            return false;
+        }
+        netif_created = true;
     }
     wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
     const uint32_t mark_init = esp_log_timestamp();
     if (esp_wifi_init(&cfg) != ESP_OK) {
         ESP_LOGE(TAG, "esp_wifi_init failed (no ESP32-C6 responder on SDIO?)");
+        if (bring_up_lock != NULL) (void)xSemaphoreGive(bring_up_lock);
         return false;
     }
     const uint32_t mark_start = esp_log_timestamp();
@@ -198,10 +217,12 @@ static bool wifi_bring_up(void)
     }
     if (esp_wifi_set_mode(WIFI_MODE_STA) != ESP_OK || esp_wifi_start() != ESP_OK) {
         ESP_LOGE(TAG, "station start failed");
+        if (bring_up_lock != NULL) (void)xSemaphoreGive(bring_up_lock);
         return false;
     }
     /* Which of the two calls waits on the C6 decides whether the link can come
      * up behind the boot animation instead of in front of the UI build. */
+    if (bring_up_lock != NULL) (void)xSemaphoreGive(bring_up_lock);
     ESP_LOGI(TAG, "bring-up: wifi_init %u ms, wifi_start %u ms",
              (unsigned)(mark_start - mark_init), (unsigned)(esp_log_timestamp() - mark_start));
     if (s_sta_ready && xSemaphoreTake(s_sta_ready, pdMS_TO_TICKS(5000)) != pdTRUE) {
@@ -581,13 +602,7 @@ bool lw_net_esp_wifi_built(void)
 static const char *TAG_SNTP = "lw_net_sntp";
 static struct lw_services *s_time_services;
 static bool s_time_started;
-/* One sync task at a time: it is the only writer of this flag. */
-static bool s_time_waiting;
-
-static uint32_t sntp_now_ms(void)
-{
-    return now_ms_from_timer();
-}
+static atomic_flag s_time_waiting = ATOMIC_FLAG_INIT;
 
 bool lw_net_esp_time_available(void)
 {
@@ -596,74 +611,71 @@ bool lw_net_esp_time_available(void)
 
 void lw_net_esp_time_attach(struct lw_services *services)
 {
+    /* Wi-Fi starts on demand. Even SNTP init with start=false enters
+     * lwIP, whose TCP/IP task has not been initialized at boot here. */
     s_time_services = services;
-    if (s_time_started) {
-        return;
-    }
-    /* start=false: syncing begins only after lw_net_esp_time_request(), i.e.
-     * after the station really has an IP address. */
-    esp_sntp_config_t config = ESP_NETIF_SNTP_DEFAULT_CONFIG("pool.ntp.org");
-    config.start = false;
-    if (esp_netif_sntp_init(&config) != ESP_OK) {
-        ESP_LOGW(TAG_SNTP, "sntp init failed");
-        return;
-    }
-    s_time_started = true;
-    ESP_LOGI(TAG_SNTP, "service ready (idle until the link is up)");
 }
 
-/* Runs off the caller's stack: esp_netif_sntp_sync_wait blocks on a semaphore,
- * so the LVGL timer must not wait for the server. Only the wait result decides
- * whether the clock is trusted; the system clock is never sampled as proof. */
+static bool sntp_start(void)
+{
+    if (!s_time_started) {
+        esp_sntp_config_t config = ESP_NETIF_SNTP_DEFAULT_CONFIG("pool.ntp.org");
+        config.start = false;
+        esp_err_t err = esp_netif_sntp_init(&config);
+        if (err != ESP_OK) {
+            ESP_LOGW(TAG_SNTP, "SNTP init failed: %s", esp_err_to_name(err));
+            return false;
+        }
+        s_time_started = true;
+    }
+    esp_err_t err = esp_netif_sntp_start();
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG_SNTP, "SNTP start failed: %s", esp_err_to_name(err));
+        return false;
+    }
+    return true;
+}
+
+static void sntp_report(int64_t utc, bool ok)
+{
+    if (s_time_services != NULL) {
+        lw_services_time_report_sync(s_time_services, utc, ok, now_ms_from_timer());
+    }
+}
+
+/* Prepare and wait off both the LVGL and the service timer tasks. */
 static void sntp_wait_task(void *arg)
 {
     (void)arg;
-    esp_err_t err = esp_netif_sntp_sync_wait(pdMS_TO_TICKS(LW_NET_SNTP_TIMEOUT_MS));
-    bool ok = false;
     int64_t utc = 0;
-    if (err == ESP_OK) {
-        time_t now = 0;
-        time(&now);
-        utc = (int64_t)now;
-        ok = utc > 1700000000LL; /* the server answered; reject a clock that is still unset */
-        if (!ok) {
-            ESP_LOGW(TAG_SNTP, "sync returned but the clock is still unset");
+    if (s_link_up && sntp_start()) {
+        esp_err_t err = esp_netif_sntp_sync_wait(pdMS_TO_TICKS(LW_NET_SNTP_TIMEOUT_MS));
+        if (err == ESP_OK) {
+            time_t now = 0;
+            time(&now);
+            utc = (int64_t)now;
+        } else {
+            ESP_LOGW(TAG_SNTP, "SNTP wait failed: %s", esp_err_to_name(err));
         }
-    } else {
-        ESP_LOGW(TAG_SNTP, "sync wait failed: %s", esp_err_to_name(err));
     }
-    if (s_time_services != NULL) {
-        lw_services_time_report_sync(s_time_services, utc, ok, sntp_now_ms());
-    }
-    s_time_waiting = false;
+    sntp_report(utc, s_link_up && utc > 1700000000LL);
+    atomic_flag_clear(&s_time_waiting);
     vTaskDelete(NULL);
 }
 
 void lw_net_esp_time_request(void)
 {
-    if (!s_time_started || s_time_waiting) {
+    if (!s_link_up) {
+        sntp_report(0, false);
         return;
     }
-    /* init(start=false) only stores the server list and installs the sync
-     * callback; nothing is ever transmitted until the service is started. This
-     * call is the missing link: esp_netif_sntp_start() does sntp_stop() +
-     * sntp_init() inside the lwIP thread, which begins the NTP exchange. Without
-     * it sync_wait() blocks until its timeout and the clock never leaves DEMO. */
-    esp_err_t start_err = esp_netif_sntp_start();
-    if (start_err != ESP_OK) {
-        ESP_LOGW(TAG_SNTP, "cannot start sntp: %s", esp_err_to_name(start_err));
-        if (s_time_services != NULL) {
-            lw_services_time_report_sync(s_time_services, 0, false, sntp_now_ms());
-        }
+    if (atomic_flag_test_and_set(&s_time_waiting)) {
         return;
     }
-    s_time_waiting = true;
     if (xTaskCreate(sntp_wait_task, "lw_sntp", 4096, NULL, 4, NULL) != pdPASS) {
-        s_time_waiting = false;
+        atomic_flag_clear(&s_time_waiting);
         ESP_LOGW(TAG_SNTP, "cannot start the sync task");
-        if (s_time_services != NULL) {
-            lw_services_time_report_sync(s_time_services, 0, false, sntp_now_ms());
-        }
+        sntp_report(0, false);
     }
 }
 

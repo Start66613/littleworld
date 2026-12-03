@@ -19,6 +19,7 @@
  * one log line per phase instead of a guess after a panic. */
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "freertos/idf_additions.h"
 #include "nvs.h"
 #include "nvs_flash.h"
 
@@ -49,6 +50,7 @@
 #include "lw_content.h"
 #include "lw_resource.h"
 #include "lw_v5.h"
+#include "lw_v51_room.h"
 #include "lw_v5_reminders_ui.h"
 #endif
 
@@ -173,6 +175,13 @@ static const lw_store_nvs_key_t s_prefs_key = {"lwo2.sys", "prefs"};
 #define LW_RECORD_VERSION 1u
 
 static lw_store_io_t s_prefs_io;
+#if CONFIG_LW_BOOT_MODE_V5
+static bool s_has_system_prefs;
+extern const uint8_t room_day_start[] asm("_binary_daily_room_day_lwr_start");
+extern const uint8_t room_day_end[] asm("_binary_daily_room_day_lwr_end");
+extern const uint8_t pair_start[] asm("_binary_lw_v51_pair_rgb565a8_start");
+extern const uint8_t pair_end[] asm("_binary_lw_v51_pair_rgb565a8_end");
+#endif
 
 static bool prefs_load(void *context, uint8_t out[LW_SYS_PREF_BYTES])
 {
@@ -182,6 +191,10 @@ static bool prefs_load(void *context, uint8_t out[LW_SYS_PREF_BYTES])
     if (status != LW_STORE_OK) {
         ESP_LOGW(TAG, "prefs: %s, using defaults", lw_store_status_name(status));
     }
+#if CONFIG_LW_BOOT_MODE_V5
+    lw_preferences_t prefs;
+    s_has_system_prefs = status == LW_STORE_OK && lw_system_decode(&prefs, out);
+#endif
     return status == LW_STORE_OK;
 }
 
@@ -251,6 +264,50 @@ static void net_poll(void *arg)
     lw_services_poll(&s_services, now_ms);
 }
 
+/* Bring-up self test for the C6 link: turn the radio on, connect to the
+ * strongest open access point, then ask SNTP for the time. It exists because
+ * the shipping V5 boot mode has no console and the room screen can only be
+ * tapped by a person - without this, nothing verifies the radio end to end on
+ * a bench. Built only when LW_V51_WIFI_AUTOTEST is defined. */
+#ifdef LW_V51_WIFI_AUTOTEST
+static void wifi_autotest(void *arg)
+{
+    (void)arg;
+    vTaskDelay(pdMS_TO_TICKS(5000));
+    const char *ssid = "XTU-STUDENT";
+    if (!lw_services_wifi_enable(&s_services, true, (uint32_t)(esp_timer_get_time() / 1000))) {
+        ESP_LOGW(TAG, "autotest: the radio refused to start");
+        vTaskDelete(NULL);
+        return;
+    }
+    ESP_LOGI(TAG, "autotest: joining \"%s\"", ssid);
+    (void)lw_services_connect(&s_services, ssid, "", (uint32_t)(esp_timer_get_time() / 1000));
+    lw_net_status_t status;
+    memset(&status, 0, sizeof(status));
+    for (int attempt = 0; attempt < 40; attempt++) {
+        vTaskDelay(pdMS_TO_TICKS(500));
+        lw_services_status(&s_services, (uint32_t)(esp_timer_get_time() / 1000), &status);
+        if (status.wifi_state == LW_WIFI_ST_CONNECTED) break;
+    }
+    ESP_LOGI(TAG, "autotest: state %d ip \"%s\" ssid \"%s\" rssi %d", (int)status.wifi_state,
+             status.ip, status.ssid, (int)status.rssi);
+    if (status.wifi_state != LW_WIFI_ST_CONNECTED) {
+        vTaskDelete(NULL);
+        return;
+    }
+    (void)lw_services_request_time_sync(&s_services, (uint32_t)(esp_timer_get_time() / 1000));
+    for (int attempt = 0; attempt < 40; attempt++) {
+        vTaskDelay(pdMS_TO_TICKS(500));
+        lw_services_status(&s_services, (uint32_t)(esp_timer_get_time() / 1000), &status);
+        if (status.time_state == LW_TIME_SYNCED) break;
+    }
+    ESP_LOGI(TAG, "autotest: time %s clock \"%s\" date \"%s\" utc %lld",
+             lw_time_state_name(status.time_state), status.clock, status.date_label,
+             (long long)status.utc_seconds);
+    vTaskDelete(NULL);
+}
+#endif
+
 static void start_connectivity(uint32_t now_ms, bool codec)
 {
     lw_services_init(&s_services);
@@ -274,6 +331,13 @@ static void start_connectivity(uint32_t now_ms, bool codec)
     if (esp_timer_create(&args, &s_net_timer) == ESP_OK) {
         esp_timer_start_periodic(s_net_timer, 500000);
     }
+
+#ifdef LW_V51_WIFI_AUTOTEST
+    /* Its stack lives in PSRAM: the internal pool is what the SDIO link and the
+     * I2S descriptors are fighting over, and this task only formats log lines. */
+    (void)xTaskCreateWithCaps(wifi_autotest, "lw_wifi_test", 6144, NULL, 3, NULL,
+                              MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+#endif
 }
 
 /* ------------------------------------------------- UI capability bridge -- */
@@ -382,6 +446,9 @@ static void caps_timer_cb(lv_timer_t *timer)
 static bool hw_brightness(void *context, unsigned value)
 {
     (void)context;
+#if CONFIG_LW_BOOT_MODE_V5
+    if (lw_v5_root() != NULL && lw_v5_page() == LW_V5_NIGHT && value > 12) value = 12;
+#endif
     return lw_hw_brightness_set(value);
 }
 
@@ -403,8 +470,14 @@ static void boot_ram_report(const char *phase)
              (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
 }
 #if CONFIG_LW_BOOT_MODE_V5
+static bool sync_network_time(void)
+{
+    return lw_services_request_time_sync(&s_services, lw_time_boot_now_ms());
+}
+
 static void reminder_chime(void)
 {
+    lw_v51_wake();
     if (!s_system.prefs.muted && s_system.prefs.volume != 0) {
         lw_hw_play_reminder();
     }
@@ -443,7 +516,7 @@ static void start_desktop(void)
     lw_system_backend_t backend = {0};
     backend.simulated = false;
     backend.network_available = caps.wifi;
-    backend.wifi_wake = wifi_wake_hook;
+    backend.wifi_wake = lw_net_esp_wifi_built() ? wifi_wake_hook : NULL;
     backend.brightness = caps.brightness ? hw_brightness : NULL;
     backend.volume = caps.audio ? hw_volume : NULL;
     backend.load = prefs_load;
@@ -484,11 +557,23 @@ static void start_desktop(void)
     (void)lw_content_load_root(root);
     ESP_LOGI(TAG, "content: %s", lw_content_status_text(lw_content_report()->status));
 
-    if (caps.audio) {
-        lw_v5_reminders_set_chime(reminder_chime);
+    const lw_content_home_t *home = &lw_content_get()->home;
+    if (!s_has_system_prefs && home->configured) {
+        if (s_system.backend.brightness == NULL || !lw_system_brightness(&s_system, home->brightness)) {
+            s_system.prefs.brightness = home->brightness;
+        }
     }
-    if (!lw_v5_start(&s_system, root)) {
-        ESP_LOGE(TAG, "Anniversary UI could not start");
+    const lw_v51_services_t home_services = {
+        .music = caps.audio ? lw_hw_room_music : NULL,
+        .touch = caps.audio ? lw_hw_touch_feedback : NULL,
+        .screen = caps.brightness ? lw_hw_screen_blank : NULL,
+        .sync_time = lw_net_esp_wifi_built() ? sync_network_time : NULL,
+    };
+    lw_v51_room_set_embedded(room_day_start, (size_t)(room_day_end - room_day_start),
+                             pair_start, (size_t)(pair_end - pair_start));
+    lw_v5_reminders_set_chime(reminder_chime);
+    if (!lw_v51_start(&s_system, root, &home_services)) {
+        ESP_LOGE(TAG, "Our Little Home UI could not start");
         return;
     }
     boot_ram_report("anniversary");

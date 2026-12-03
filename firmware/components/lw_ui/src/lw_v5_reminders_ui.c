@@ -34,6 +34,7 @@ typedef struct {
     bool undated;
     bool confirm_delete;
     char title[LW_V5_REMINDER_TITLE_BYTES];
+    lv_obj_t *heading;
     lv_obj_t *title_label;
     lv_obj_t *keys_title;
     lv_obj_t *values[FIELD_COUNT];
@@ -425,8 +426,17 @@ static void update_values(void)
         snprintf(value, sizeof(value), "%0*d", i == YEAR ? 4 : 2, values[i]);
         lv_label_set_text(s_fields.values[i], value);
     }
+    const char *heading = s_fields.undated ?
+                          (s_fields.id ? "编辑待办" : "新建待办") :
+                          (s_fields.id ? "编辑提醒" : "新建提醒");
+    lv_label_set_text(s_fields.heading, heading);
     lv_label_set_text(s_fields.repeat_label, s_fields.daily ? "每天重复" : "单次提醒");
     lv_label_set_text(s_fields.schedule, s_fields.undated ? "设定提醒时间" : "设为普通待办");
+    lv_obj_t *schedule = lv_obj_get_parent(s_fields.schedule);
+    const int schedule_width = s_fields.undated ? 142 : 170;
+    lv_obj_set_x(schedule, s_fields.undated ? 82 : 354);
+    lv_obj_set_width(schedule, schedule_width);
+    lv_obj_set_width(s_fields.schedule, schedule_width);
     lv_label_set_text(s_fields.save_label, s_fields.undated ? "保存待办" : "保存提醒");
     if (s_fields.undated) {
         lv_obj_add_flag(s_fields.time_fields, LV_OBJ_FLAG_HIDDEN);
@@ -554,7 +564,7 @@ static void show_editor(uint32_t id)
     }
     track(&s_editor, box(s_page, 0, 0, 1024, 600, PAPER, 0));
     lv_obj_add_flag(s_editor, LV_OBJ_FLAG_CLICKABLE);
-    label(s_editor, id ? "编辑提醒" : "新建提醒", 82, 45, 520, &lw_font_28, INK);
+    s_fields.heading = label(s_editor, "", 82, 45, 520, &lw_font_28, INK);
     button(s_editor, "取消", 826, 37, 116, 48, &lw_font_18, false, dismiss, &s_editor);
     box(s_editor, 82, 102, 860, 1, LINE, 0);
     s_fields.title_label = label(s_editor, "", 82, 121, 700, lw_v5_body_font(), INK);

@@ -25,7 +25,7 @@ add_compile_options(-Wno-unused-function)
 if(LW_LEGACY_FIRMWARE)
     set(PROJECT_VER "4.25.0")
 else()
-    set(PROJECT_VER "5.0.0")
+    set(PROJECT_VER "5.1.0")
 endif()
 project(little_world)
 

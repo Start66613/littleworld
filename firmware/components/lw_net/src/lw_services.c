@@ -428,6 +428,24 @@ void lw_services_status(const lw_services_t *services, uint32_t now_ms, lw_net_s
 
 bool lw_services_wifi_enable(lw_services_t *services, bool enabled, uint32_t now_ms)
 {
+    if (enabled) {
+        /* Turning the radio on is the user's first Wi-Fi interaction, and the
+         * model was created during boot as UNSUPPORTED because the link is
+         * deliberately down then. Without this the very first "Wi-Fi on" tap is
+         * refused and nothing retries - only a scan used to recover it. */
+        const bool avail = lw_net_esp_wifi_built() && lw_net_esp_wifi_available();
+        if (!avail) {
+            (void)lw_net_esp_wifi_start_async(4000);
+            (void)lw_net_esp_wifi_wait(6000);
+        }
+        const bool now = lw_net_esp_wifi_built() && lw_net_esp_wifi_available();
+        LW_SERVICES_LOCK();
+        if (services->caps.wifi_backend != now) {
+            services->caps.wifi_backend = now;
+            lw_wifi_init(&services->wifi, now);
+        }
+        LW_SERVICES_UNLOCK();
+    }
     LW_SERVICES_LOCK();
     bool ok = lw_wifi_enable(&services->wifi, enabled, now_ms);
     pending_action_t pending = ok ? take_action(services) : take_action_empty();

@@ -24,6 +24,9 @@ bool lw_hw_brightness_set(unsigned percent); /* clamped to 10..100 */
 unsigned lw_hw_brightness_last(void);
 bool lw_hw_volume_set(unsigned percent, bool muted);
 void lw_hw_play_reminder(void); /* request a short asynchronous chime */
+bool lw_hw_room_music(bool play);
+void lw_hw_touch_feedback(void);
+void lw_hw_screen_blank(bool blank);
 bool lw_hw_time_get(struct tm *out);
 
 /* Reason strings for reports and logs; never NULL. */

@@ -14,6 +14,7 @@
 #include "lw_content.h"
 #include "lw_ui_clock.h"
 #include "lw_v5.h"
+#include "lw_v51_room.h"
 #include "lw_v5_reminders_ui.h"
 #include "v5_host_test.h"
 
@@ -25,6 +26,7 @@ static lw_system_t s_system;
 static uint32_t s_test_tick;
 static unsigned s_chimes;
 static bool s_test;
+static bool s_home_mode, s_had_prefs;
 
 static uint32_t test_tick(void)
 {
@@ -83,7 +85,10 @@ static bool prefs_load(void *context, uint8_t bytes[LW_SYS_PREF_BYTES])
     (void)context;
     const lw_platform_t *platform = lw_platform_get();
     size_t size = LW_SYS_PREF_BYTES;
-    return platform->storage_read("v5_host_prefs", bytes, &size) && size == LW_SYS_PREF_BYTES;
+    lw_preferences_t prefs;
+    s_had_prefs = platform->storage_read("v5_host_prefs", bytes, &size) &&
+                  size == LW_SYS_PREF_BYTES && lw_system_decode(&prefs, bytes);
+    return s_had_prefs;
 }
 
 static bool prefs_save(void *context, const uint8_t bytes[LW_SYS_PREF_BYTES])
@@ -105,8 +110,25 @@ static bool simulate_volume(void *context, unsigned volume, bool muted)
     return volume <= 100;
 }
 
+static bool simulate_music(bool play)
+{
+    (void)play;
+    return true;
+}
+
+static bool simulate_sync(void)
+{
+    if (!s_test) sync_local(NULL);
+    return true;
+}
+
+static const lw_v51_services_t mock_services = {
+    .music = simulate_music, .sync_time = simulate_sync,
+};
+
 static void chime(void)
 {
+    lw_v51_wake();
     if (s_system.prefs.muted || !s_system.prefs.volume) {
         return;
     }
@@ -128,10 +150,7 @@ bool v5_host_restart(const char *root)
     lw_v5_stop();
     (void)lw_content_load_root(root);
     lw_v5_reminders_set_chime(chime);
-    if (!lw_v5_start(&s_system, root)) {
-        return false;
-    }
-    return true;
+    return s_home_mode ? lw_v51_start(&s_system, root, &mock_services) : lw_v5_start(&s_system, root);
 }
 
 int main(int argc, char **argv)
@@ -140,7 +159,9 @@ int main(int argc, char **argv)
     const char *out = NULL;
     bool render_only = false;
     bool capture_real = false;
-    if (argc == 4 && (!strcmp(argv[1], "--test") || !strcmp(argv[1], "--render"))) {
+    bool home_test = argc == 4 && !strcmp(argv[1], "--home-test");
+    s_home_mode = home_test || argc == 1 || (argc >= 2 && !strcmp(argv[1], "--window"));
+    if (argc == 4 && (home_test || !strcmp(argv[1], "--test") || !strcmp(argv[1], "--render"))) {
         s_test = true;
         render_only = !strcmp(argv[1], "--render");
         root = argv[2];
@@ -154,10 +175,11 @@ int main(int argc, char **argv)
             root = argv[2];
         }
     } else if (argc != 1) {
-        fputs("Usage: LittleWorldAnniversary --window [content-root] | --capture ROOT|- OUT | --render ROOT|- OUT | --test ROOT|- OUT\n", stderr);
+        fputs("Usage: LittleWorldAnniversary --window [content-root] | --home-test ROOT|- OUT | --capture ROOT|- OUT | --render ROOT|- OUT | --test ROOT|- OUT\n", stderr);
         return 2;
     }
 
+    if (s_home_mode) lw_v51_room_set_fallback_root(LW_PUBLIC_ROOM_ROOT);
     if (root && !strcmp(root, "-")) {
         root = NULL;
     }
@@ -181,6 +203,7 @@ int main(int argc, char **argv)
     }
     lw_system_backend_t backend = {
         .simulated = true,
+        .network_available = s_home_mode,
         .brightness = simulate_brightness,
         .volume = simulate_volume,
         .load = prefs_load,
@@ -193,7 +216,12 @@ int main(int argc, char **argv)
         return 2;
     }
     lw_v5_reminders_set_chime(chime);
-    if (!lw_v5_start(&s_system, root)) {
+    const lw_content_home_t *home = &lw_content_get()->home;
+    if (s_home_mode && !s_had_prefs && home->configured) {
+        (void)lw_system_brightness(&s_system, (int)home->brightness);
+    }
+    const bool started = s_home_mode ? lw_v51_start(&s_system, root, &mock_services) : lw_v5_start(&s_system, root);
+    if (!started) {
         return 2;
     }
     if (!out) {
@@ -212,6 +240,8 @@ int main(int argc, char **argv)
             printf("Host local clock %04d-%02u-%02u %02u:%02u\n",
                    clock.year, clock.month, clock.day, clock.hour, clock.minute);
         }
+    } else if (home_test) {
+        result = v51_host_test(root, out, &s_system);
     } else {
         result = out ? v5_host_test(root, out, render_only) : lw_host_run_window();
     }

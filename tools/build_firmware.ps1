@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: MIT
 [CmdletBinding()]
-param([string]$BuildDir = 'build/p4-anniversary', [ValidateRange(1,32)][int]$Jobs = 6)
+param([string]$BuildDir = 'build/p4-v51-offline', [ValidateRange(1,32)][int]$Jobs = 6)
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot

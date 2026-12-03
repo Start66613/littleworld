@@ -8,6 +8,7 @@ typedef struct {
     uint16_t count;
     bool loop;
 } lw_clip_t;
+typedef struct { const char *name; lw_clip_t clip; } lw_named_clip_t;
 typedef struct lw_sprite lw_sprite_t;
 
 /* Owner is the image object: deleting its parent also destroys the player.

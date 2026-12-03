@@ -22,7 +22,7 @@
 #include <stdint.h>
 
 #include "lw_assets.h"
-#include "lw_duo_view.h" /* lw_named_clip_t */
+#include "lw_sprite.h"
 #include "lw_storage.h"
 
 #ifdef __cplusplus

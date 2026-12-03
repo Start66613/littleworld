@@ -1,12 +1,16 @@
-# Little World 5.0 · Anniversary Edition
+# Little World V5.1 · 我们的小家
 
-桌面相框打开即见照片、时间、纪念日和下一条提醒。Windows 双击 `Start-Anniversary.bat`，用 `--sample` 查看公开演示。私人内容通过本地 Studio 制作与导入。
+送礼开场依次展示欢迎语、精选照片与长信。进入小家后，日常桌面显示双人沙发场景、玻璃时钟与待办。点按房间中的物件打开相册、情书和回忆录。
 
-[相框使用与构建](docs/V5_PRODUCT.md) · [Studio 导入指南](docs/V5_CONTENT_GUIDE.md) · [验收与 LVGL 截图](reports/v5/TEST_REPORT.md)
+Windows 使用 `Start-Anniversary.bat --sample` 查看公开演示。用本地 Studio 制作私人内容，并导出到 SD 卡。
 
-![Little World 5.0 的 LVGL 首页](reports/v5/screenshots/01-desktop.png)
+[小家使用与构建](docs/V51_OUR_LITTLE_HOME.md) · [Studio 导入指南](docs/V5_CONTENT_GUIDE.md) · [验收与 LVGL 截图](reports/v51/TEST_REPORT.md)
+
+![Little World V5.1 白天的房间](reports/v51/screenshots/01-day-room.png)
 
 ## 历史版本
+
+[Little World V5.0 Anniversary Edition](docs/V5_PRODUCT.md) · [V5.0 验收](reports/v5/TEST_REPORT.md)
 
 # Little World V4.25 · 微光手札
 

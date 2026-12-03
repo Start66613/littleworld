@@ -10,6 +10,10 @@
 #include "lw_content.h"
 #include "lw_ui_clock.h"
 #include "lw_v5.h"
+#include "lw_v51_controls.h"
+#include "lw_v51_gift.h"
+#include "lw_v51_room.h"
+#include "lw_v5_reminders_ui.h"
 
 static unsigned s_checks, s_failures;
 
@@ -297,4 +301,208 @@ int v5_host_test(const char *root, const char *out, bool render_only)
     }
     printf("Anniversary LVGL: %u checks, %u failures\n", s_checks, s_failures);
     return s_failures != 0;
+}
+
+
+static void swipe(int x, int y, int dx, int dy)
+{
+    lw_host_pointer_t *pointer = lw_host_pointer();
+    pointer->x = x;
+    pointer->y = y;
+    pointer->pressed = true;
+    v5_host_test_advance(40);
+    for (int i = 1; i <= 9; ++i) {
+        pointer->x = x + dx * i / 9;
+        pointer->y = y + dy * i / 9;
+        v5_host_test_advance(25);
+    }
+    pointer->pressed = false;
+    v5_host_test_advance(90);
+}
+
+static lv_obj_t *find_password(lv_obj_t *root)
+{
+    if (lv_obj_check_type(root, &lv_textarea_class) && lv_textarea_get_password_mode(root)) return root;
+    for (uint32_t i = 0; i < lv_obj_get_child_count(root); ++i) {
+        lv_obj_t *match = find_password(lv_obj_get_child(root, (int32_t)i));
+        if (match != NULL) return match;
+    }
+    return NULL;
+}
+
+static void set_home_time(unsigned hour, unsigned minute)
+{
+    v5_host_test_clock((lw_date_t){2026, 11, 28}, hour, minute, true);
+    v5_host_test_advance(1100);
+}
+
+int v51_host_test(const char *root, const char *out, lw_system_t *system)
+{
+    const lw_content_t *data = lw_content_get();
+    bool walkthrough = data->gift_enabled && data->gift_photo_count >= 2 && data->letter_count;
+    if (walkthrough) {
+        expect(lw_v51_gift_active(), "first boot opens gift");
+        v5_host_test_advance(450);
+        screenshot(out, "08-gift-welcome");
+        tap(512, 456);
+        expect(has_label(lw_v5_root(), data->photos[data->gift_photo_indices[0]].title),
+               "gift uses curated order and renders the first caption");
+        screenshot(out, "09-gift-photo");
+        swipe(365, 310, -150, 0);
+        expect(has_label(lw_v5_root(), data->photos[data->gift_photo_indices[1]].title),
+               "gift advances through a real pointer swipe");
+        expect(v5_host_restart(root), "restart inside gift");
+        v5_host_test_advance(100);
+        data = lw_content_get();
+        expect(lw_v51_gift_active() &&
+               has_label(lw_v5_root(), data->photos[data->gift_photo_indices[1]].title),
+               "gift restarts on the same photo");
+        tap(889, 492);
+        expect(has_label(lw_v5_root(), "拆开信封"), "curated album leads to envelope");
+        screenshot(out, "10-envelope");
+        tap(512, 488);
+        v5_host_test_advance(450);
+        expect(lw_v5_page() == LW_V5_LETTER && lw_v5_letter_scroll() &&
+               has_label(lw_v5_root(), data->letters[0].body), "unseal retains complete long letter");
+        screenshot(out, "11-long-letter");
+        control(LW_V5_BACK);
+        expect(has_label(lw_v5_root(), "进入我们的小家"), "letter back leads to home entrance");
+        tap(512, 364);
+        expect(!lw_v51_gift_active() && lw_v5_page() == LW_V5_HOME, "enter home completes gift");
+        expect(v5_host_restart(root) && !lw_v51_gift_active(), "completed first boot stays completed");
+    }
+
+    set_home_time(10, 27);
+    expect(lw_v51_room_has_full_scene() && lw_v51_room_has_pair(), "room and seated pair load from packaged assets");
+    screenshot(out, "01-day-room");
+    const double render_start = host_wall_ms();
+    const double cpu_start = host_cpu_ms();
+    v5_host_test_advance(30000);
+    printf("30 s virtual desktop: %.1f ms wall, %.1f ms CPU, %.2f MiB peak process RSS\n",
+           host_wall_ms() - render_start, host_cpu_ms() - cpu_start,
+           host_peak_working_set_bytes() / (1024.0 * 1024.0));
+    lw_v51_room_clock_style(LW_V51_GLASS_FROSTED);
+    screenshot(out, "04a-clock-frosted");
+    lw_v51_room_clock_style(LW_V51_GLASS_REFRACTED);
+    screenshot(out, "04b-clock-refracted");
+    lw_v51_room_clock_style(LW_V51_GLASS_SOFT);
+    screenshot(out, "04c-clock-soft");
+    lw_v51_room_clock_style(LW_V51_GLASS_REFRACTED);
+    set_home_time(18, 27);
+    screenshot(out, "02-dusk-room");
+    set_home_time(22, 27);
+    screenshot(out, "03-night-room");
+    set_home_time(10, 27);
+    tap(788, 242);
+    expect(lw_v5_page() == LW_V5_NIGHT, "lamp brings the room into night mode");
+    tap(788, 242);
+    expect(lw_v5_page() == LW_V5_HOME, "lamp restores daytime room");
+    tap(660, 64);
+    expect(lw_v5_page() == LW_V5_SETTINGS, "clock opens date and time settings");
+    control(LW_V5_BACK);
+
+    tap(516, 342);
+    expect(lw_v51_room_is_waving(), "seated couple hotspot starts the wave pose");
+    const unsigned frame = lw_v51_room_pair_frame();
+    v5_host_test_advance(360);
+    expect(lw_v51_room_pair_frame() != frame, "seated couple wave advances real asset frames");
+    screenshot(out, "05b-couple-wave");
+    swipe(512, 587, 0, -100);
+    expect(lw_v51_room_dock_visible(), "bottom gesture reveals dock");
+    screenshot(out, "05-dock");
+    lw_v51_room_set_dock(false);
+    swipe(980, 10, 0, 115);
+    expect(lw_v51_controls_active(), "edge gesture opens control center");
+    screenshot(out, "06-control-center");
+    tap(511, 165);
+    v5_host_test_advance(2900);
+    expect(lw_v51_controls_wifi_active() && system->network_count > 0, "Wi-Fi scans simulated networks");
+    screenshot(out, "07-wifi");
+    tap(571, 241);
+    lv_obj_t *password = find_password(lw_v5_root());
+    expect(password != NULL, "secured Wi-Fi masks the password");
+    screenshot(out, "07b-wifi-password");
+    if (password != NULL) {
+        lv_textarea_set_text(password, "wrongpass");
+        tap(890, 225);
+        v5_host_test_advance(2900);
+        expect(system->wifi == LW_WIFI_FAILED, "incorrect credentials report failure");
+        tap(571, 241);
+        password = find_password(lw_v5_root());
+        if (password) lv_textarea_set_text(password, "public-mock-pass");
+        tap(890, 225);
+        v5_host_test_advance(2900);
+        expect(system->wifi == LW_WIFI_CONNECTED, "mock can recover and connect");
+        tap(884, 481);
+        tap(705, 481);
+        expect(system->wifi != LW_WIFI_CONNECTED, "disconnect returns to an idle network");
+    }
+    tap(916, 91);
+    expect(!lw_v51_controls_active(), "close dismisses controls and password");
+    swipe(980, 10, 0, 115);
+    tap(870, 397);
+    tap(501, 338);
+    expect(!lw_v51_controls_active() && lw_v5_page() == LW_V5_HOME, "blank screen wakes to the room");
+
+    if (root != NULL && data->photo_count > 0) {
+        tap(508, 140);
+        expect(lw_v5_page() == LW_V5_ALBUM, "wall frame opens real album");
+        control(LW_V5_PHOTO);
+        expect(lw_v5_page() == LW_V5_FULLSCREEN && lw_v5_photo_bytes() > 0,
+               "album opens decoded full screen photo");
+        screenshot(out, "13-fullscreen-album");
+        swipe(500, 290, -220, 0);
+        control(LW_V5_PHOTO);
+        tap(260, 560);
+        expect(has_label(lw_v5_root(), data->photos[lw_v5_photo_index()].description),
+               "full-screen caption opens the complete photo note");
+        screenshot(out, "13b-fullscreen-details");
+        tap(770, 179);
+        control(LW_V5_BACK);
+        control(LW_V5_BACK);
+        tap(920, 265);
+        expect(lw_v51_memoir_active(), "bookshelf opens memoir");
+        screenshot(out, "12-memoir");
+        if (walkthrough && lw_v51_memoir_active()) {
+            tap(871, 541);
+            v5_host_test_advance(450);
+            expect(lw_v51_gift_active(), "memoir can replay the gift");
+            tap(935, 51);
+        } else if (lw_v51_memoir_active()) {
+            tap(919, 54);
+        }
+    }
+
+    lw_v5_reminders_open();
+    screenshot(out, "14-todo-list");
+    tap(861, 535);
+    tap(130, 195);
+    tap(440, 520);
+    expect(has_label(lw_v5_root(), "保存待办"), "reminder UI supports editing a todo");
+    screenshot(out, "15-todo-editor");
+    tap(870, 520);
+    expect(!has_label(lw_v5_root(), "保存待办"), "untimed todo is saved in the same list");
+    tap(877, 66);
+    v5_host_test_advance(1100);
+    lw_v5_reminder_room_row_t rows[3];
+    const unsigned count = lw_v5_reminders_room(rows, 3);
+    for (unsigned i = 0; i < count; ++i) {
+        if (!strcmp(rows[i].title, "喝水")) {
+            tap(770, 442 + (3 - (int)count) * 31 + 34 + (int)i * 31 + 13);
+            lw_v5_reminder_room_row_t remaining[3];
+            expect(lw_v5_reminders_room(remaining, 3) == count - 1,
+                   "room checkbox completes an untimed todo");
+            break;
+        }
+    }
+    if (walkthrough && data->reminder_count > 0 && !data->reminders[0].undated) {
+        const unsigned before = v5_host_test_chimes();
+        set_home_time(20, 30);
+        expect(v5_host_test_chimes() == before + 1, "timed reminder chimes over room");
+        screenshot(out, "16-alert");
+        tap(697, 407);
+        expect(!has_label(lv_layer_top(), "确认完成"), "dismiss returns to previous page");
+    }
+    printf("Our Little Home native LVGL: %u checks, %u failures\n", s_checks, s_failures);
+    return s_failures ? 1 : 0;
 }

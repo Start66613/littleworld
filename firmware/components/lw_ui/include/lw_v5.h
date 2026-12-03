@@ -3,6 +3,7 @@
 
 #include "lvgl.h"
 #include "lw_system.h"
+#include "lw/lw_time.h"
 
 typedef enum {
     LW_V5_HOME, LW_V5_ALBUM, LW_V5_FULLSCREEN, LW_V5_LETTER,
@@ -21,6 +22,18 @@ typedef enum {
 /* Call on the LVGL thread after installing the clock and loading lw_content.
  * resource_root is already the littleworld directory. An empty root is valid. */
 bool lw_v5_start(lw_system_t *system, const char *resource_root);
+
+typedef struct {
+    bool (*music)(bool play);
+    void (*touch)(void);
+    void (*screen)(bool blank);
+    bool (*sync_time)(void);
+} lw_v51_services_t;
+
+bool lw_v51_start(lw_system_t *system, const char *resource_root,
+                  const lw_v51_services_t *services);
+void lw_v51_wake(void);
+lw_date_t lw_v5_anniversary_start(void);
 void lw_v5_stop(void);
 lv_obj_t *lw_v5_root(void);
 lw_v5_page_t lw_v5_page(void);
