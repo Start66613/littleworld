@@ -97,12 +97,17 @@ static struct {
     lv_obj_t *mote[ROOM_MOTES];
     int16_t mote_x[ROOM_MOTES];
     int8_t mote_dx[ROOM_MOTES];
+    /* Two breathing light pools: the lamp by the sofa and the moon through
+     * the window. They are what keeps the room alive between sprite frames. */
+    lv_obj_t *lamp_glow;
+    lv_obj_t *moon_glow;
     void (*action)(lw_v51_room_action_t);
     lw_v5_reminder_room_row_t todos[TODO_LIMIT];
     unsigned todo_count;
     char painted[6];
     lv_point_t pressed_at;
-    uint32_t pose_elapsed, pose_updated, pose_requested, dock_opened, mote_updated, scene_polled;
+    uint32_t pose_elapsed, pose_updated, pose_requested, dock_opened, mote_updated, scene_polled,
+        glow_updated;
     const lv_image_dsc_t *scene_image;
     uint8_t mote_index;
     uint32_t pair_holds;
@@ -608,10 +613,37 @@ static void paint_scene(room_variant_t variant)
     lv_obj_set_style_bg_opa(room.next, dark ? LV_OPA_70 : LV_OPA_60, 0);
     lv_obj_set_style_bg_color(room.dock_handle, lv_color_hex(dark ? 0xe7c1a6 : 0x50352b), 0);
     lv_obj_set_style_bg_color(room.control_handle, lv_color_hex(dark ? 0xe7c1a6 : 0x583b32), 0);
-    if (revised_phase) request_pose(dark ? PAIR_REST : PAIR_IDLE);
+    if (revised_phase) request_pose(PAIR_IDLE);
     else if (room.glass && room.painted[0] != '\0') {
         const uint16_t *pixels = scene == NULL ? NULL : (const uint16_t *)scene->data;
         lw_v51_glass_paint(room.painted, pixels, dark, room.glass_style);
+    }
+}
+
+/* Two light pools breathe out of phase: the lamp warms and dims over five
+ * seconds, the moon answers slower and cooler. One pool per tick, because a
+ * blob costs its own area to repaint and both at once doubled the budget for
+ * no visible gain. */
+static void breathe_light(void)
+{
+    if (lv_tick_elaps(room.glow_updated) < 600) return;
+    room.glow_updated = lv_tick_get();
+    const uint32_t now = room.glow_updated;
+    const bool lamp_turn = (now / 600u) % 2u == 0u;
+    const uint32_t lamp_phase = now % 5000u;
+    const uint32_t moon_phase = (now + 2600u) % 7000u;
+    const uint32_t lamp_level = lamp_phase < 2500u ? lamp_phase / 25u : (5000u - lamp_phase) / 25u;
+    const uint32_t moon_level = moon_phase < 3500u ? moon_phase / 35u : (7000u - moon_phase) / 35u;
+    const bool dark = room.variant == ROOM_DARK;
+    if (lamp_turn && room.lamp_glow != NULL) {
+        const uint32_t base = dark ? 30u : 16u;
+        lv_obj_set_style_bg_opa(room.lamp_glow,
+                                (lv_opa_t)(base + lamp_level * (dark ? 34u : 18u) / 100u), 0);
+    }
+    if (!lamp_turn && room.moon_glow != NULL) {
+        const uint32_t base = dark ? 18u : 8u;
+        lv_obj_set_style_bg_opa(room.moon_glow,
+                                (lv_opa_t)(base + moon_level * (dark ? 30u : 14u) / 100u), 0);
     }
 }
 
@@ -651,7 +683,10 @@ static void motion_tick(lv_timer_t *timer)
     }
     if (room.motion_suspended) {
         room.motion_suspended = false;
-        request_pose(room.variant == ROOM_DARK ? PAIR_REST : PAIR_IDLE);
+        /* The scene keeps the same waking pose after dark. This is a desk
+         * ornament, not a bedroom: falling asleep on the sofa read as the
+         * room being switched off. */
+        request_pose(PAIR_IDLE);
         room.pose_elapsed = 0;
         room.pose_updated = lv_tick_get();
     }
@@ -665,10 +700,8 @@ static void motion_tick(lv_timer_t *timer)
             uint32_t step = now - room.pose_updated;
             room.pose_updated = now;
             if (step > 2 * ROOM_TICK_MS) step = 2 * ROOM_TICK_MS;
-            /* Night used to freeze the pair completely, which made the room read
-             * as a still image after dusk. Half speed keeps the breathing but
-             * still says "asleep". */
-            if (room.variant == ROOM_DARK) step /= 2;
+            /* Night no longer changes the people: same clip, same rate. What
+             * changes after dusk is the light in the room, not the pair. */
             const uint32_t elapsed = room.pose_elapsed + step;
             if (room.pose == PAIR_WAVE && elapsed >= lw_sprite_duration(room.pair)) {
                 request_pose(PAIR_IDLE);
@@ -688,23 +721,20 @@ static void motion_tick(lv_timer_t *timer)
          * room with nothing moving but the dust. */
         lv_obj_t *pair_object = room.pair_image != NULL ? room.pair_image : lw_sprite_object(room.pair);
         if (pair_object != NULL) {
-            /* Asleep gets a deeper, slower breath: the resting clip barely
-             * changes frame, and at one pixel it read as a still image. */
-            const bool asleep = room.variant == ROOM_DARK;
-            const int32_t amplitude = asleep ? 2 : 1;
-            const uint32_t period = asleep ? 4600u : 3200u;
+            const uint32_t period = 3200u;
             const uint32_t phase = lv_tick_get() % period;
             int32_t dy = 0;
             if (phase < period / 4u) dy = 0;
-            else if (phase < period / 2u) dy = -amplitude;
+            else if (phase < period / 2u) dy = -1;
             else if (phase < period * 3u / 4u) dy = 0;
-            else dy = amplitude;
+            else dy = 1;
             lv_obj_set_style_translate_y(pair_object, dy, 0);
         }
     }
     /* Motes drift in the moonlight too: at night they are the only thing that
      * keeps the room from looking like a screenshot. */
     drift_mote();
+    breathe_light();
 }
 
 void lw_v51_room_set_embedded(const uint8_t *background, size_t background_bytes,
@@ -733,6 +763,11 @@ bool lw_v51_room_mount(lv_obj_t *parent, const char *root, void (*action)(lw_v51
     lv_obj_add_event_cb(room.container, input, LV_EVENT_PRESS_LOST, NULL);
     lv_obj_add_event_cb(room.container, input, LV_EVENT_RELEASED, NULL);
     room.background = image(room.container, 0, 0, NULL);
+    /* Created right after the painted room and before anything else, so the
+     * glow sits on the walls and behind the couple, the frame and the clock.
+     * Only opacity is animated: a small blob repaints a small area. */
+    room.moon_glow = panel(room.container, 40, 62, 164, 164, 0x9fc4ff, 10, LV_RADIUS_CIRCLE);
+    room.lamp_glow = panel(room.container, 686, 142, 128, 128, 0xffd9a0, 22, LV_RADIUS_CIRCLE);
     for (int i = 0; i < ROOM_MOTES; ++i) {
         room.mote_x[i] = 242 + i * 33;
         room.mote_dx[i] = i % 2 ? -1 : 1;
