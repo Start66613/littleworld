@@ -55,6 +55,7 @@ static void set_failed(lw_wifi_t *wifi, lw_wifi_error_t error)
 {
     wifi->state = LW_WIFI_ST_FAILED;
     wifi->error = error;
+    wifi->join_confirmed = false;
     wifi->retry_at_ms = 0;
     wifi->action = LW_WIFI_ACTION_NONE; /* the attempt is over, nothing to run */
     emit_simple(wifi, LW_WIFI_EV_CONNECT_FAILED, error);
@@ -112,6 +113,7 @@ void lw_wifi_set_supported(lw_wifi_t *wifi, bool supported)
         wifi->generation++;
         wifi->action = LW_WIFI_ACTION_NONE;
         wifi->ap_count = 0;
+        wifi->join_confirmed = false;
         wifi->ip[0] = '\0';
         wipe_password(wifi);
     } else if (wifi->state == LW_WIFI_ST_UNSUPPORTED) {
@@ -235,6 +237,7 @@ bool lw_wifi_enable(lw_wifi_t *wifi, bool enabled, uint32_t now_ms)
     if (!enabled) {
         wifi->state = LW_WIFI_ST_OFF;
         wifi->error = LW_WIFI_ERR_NONE;
+        wifi->join_confirmed = false;
         wifi->ip[0] = '\0';
         wifi->action = LW_WIFI_ACTION_DISCONNECT;
         wipe_password(wifi);
@@ -291,6 +294,7 @@ bool lw_wifi_connect(lw_wifi_t *wifi, const char *ssid, const char *password, ui
     }
     /* A new request always invalidates whatever was in flight. */
     wifi->generation++;
+    wifi->join_confirmed = false;
     wifi->attempts = 0;
     wifi->reconnects = 0;
     wifi->retry_at_ms = 0;
@@ -319,6 +323,7 @@ bool lw_wifi_disconnect(lw_wifi_t *wifi, uint32_t now_ms)
     bool was_active = wifi->state == LW_WIFI_ST_CONNECTED || wifi->state == LW_WIFI_ST_CONNECTING ||
                       wifi->state == LW_WIFI_ST_SCANNING || wifi->state == LW_WIFI_ST_FAILED;
     wifi->generation++;
+    wifi->join_confirmed = false;
     wifi->retry_at_ms = 0;
     wifi->attempts = 0;
     wifi->reconnects = 0;
@@ -332,6 +337,7 @@ bool lw_wifi_disconnect(lw_wifi_t *wifi, uint32_t now_ms)
 
 void lw_wifi_forget_password(lw_wifi_t *wifi)
 {
+    wifi->join_confirmed = false;
     wipe_password(wifi);
 }
 
@@ -369,7 +375,9 @@ void lw_wifi_on_connected(lw_wifi_t *wifi, uint32_t generation, const char *ip, 
     if (generation != wifi->generation || wifi->state != LW_WIFI_ST_CONNECTING) {
         return;
     }
+    if (ip == NULL || ip[0] == '\0') return;
     wifi->state = LW_WIFI_ST_CONNECTED;
+    wifi->join_confirmed = true;
     wifi->error = LW_WIFI_ERR_NONE;
     wifi->attempts = 0;
     wifi->reconnects = 0;
@@ -393,6 +401,7 @@ bool lw_wifi_on_link_up(lw_wifi_t *wifi, const char *ssid, const char *ip, uint3
     if (wifi->state != LW_WIFI_ST_IDLE && wifi->state != LW_WIFI_ST_CONNECTED) {
         return false;
     }
+    if (wifi->action == LW_WIFI_ACTION_DISCONNECT) return false;
     if (ip == NULL || ip[0] == '\0') {
         return false;
     }
@@ -406,6 +415,10 @@ bool lw_wifi_on_link_up(lw_wifi_t *wifi, const char *ssid, const char *ip, uint3
     /* The target is what the UI shows next to the address; without it the label
      * would read "connected to <empty>". */
     if (ssid != NULL && ssid[0] != '\0') {
+        if (!wifi->join_confirmed || strcmp(wifi->target, ssid) != 0) {
+            wifi->join_confirmed = false;
+            wipe_password(wifi);
+        }
         copy_str(wifi->target, sizeof(wifi->target), ssid);
     }
     copy_str(wifi->ip, sizeof(wifi->ip), ip);
@@ -457,13 +470,12 @@ void lw_wifi_on_disconnected(lw_wifi_t *wifi, uint32_t generation, lw_wifi_error
         wipe_password(wifi);
         return;
     }
-    /* The link dropped after being up. The reconnect policy is bounded: while
-     * the radio is on, credentials are still in RAM and the budget is not spent,
-     * schedule one more attempt; otherwise stop and report it. */
+    /* Retry a dropped link while enabled and within the reconnect budget.
+     * An open network has no password but can still have a confirmed join. */
     if (!scan_running) wifi->state = LW_WIFI_ST_IDLE;
     wifi->error = error == LW_WIFI_ERR_NONE ? LW_WIFI_ERR_LINK_LOST : error;
     emit_simple(wifi, LW_WIFI_EV_DISCONNECTED, wifi->error);
-    if (!wifi->enabled || !wifi->credentials_held) {
+    if (!wifi->enabled || (!wifi->join_confirmed && !wifi->credentials_held)) {
         return;
     }
     if (wifi->reconnects >= LW_WIFI_MAX_RECONNECTS) {

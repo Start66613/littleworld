@@ -70,10 +70,10 @@ static void fixture_start(fixture_t *f, uint32_t now_ms, bool compiled, bool rea
     lw_services_start(&f->svc, now_ms);
     lw_system_backend_t backend = {0};
     lw_system_wifi_bridge_init(&f->bridge);
-    lw_system_wifi_bridge_install(&backend, &f->svc);
+    lw_system_wifi_bridge_install(&f->bridge, &backend, &f->svc);
     lw_system_init(&f->sys, &backend);
     lw_services_poll(&f->svc, now_ms);
-    lw_system_wifi_bridge_sync(&f->bridge, &f->sys, &f->svc, now_ms);
+    lw_system_wifi_bridge_sync(&f->bridge, &f->sys, now_ms);
 }
 
 static void fixture_init(fixture_t *f, uint32_t now_ms)
@@ -84,7 +84,7 @@ static void fixture_init(fixture_t *f, uint32_t now_ms)
 static void poll(fixture_t *f, uint32_t now_ms) { lw_services_poll(&f->svc, now_ms); }
 static void sync(fixture_t *f, uint32_t now_ms)
 {
-    lw_system_wifi_bridge_sync(&f->bridge, &f->sys, &f->svc, now_ms);
+    lw_system_wifi_bridge_sync(&f->bridge, &f->sys, now_ms);
 }
 
 /* Scan through the facade and deliver two APs; ends with the facade
@@ -333,11 +333,11 @@ static void test_remembered_network(void)
     char password[65];
     check(!lw_wifi_store_load(ssid, sizeof(ssid), password, sizeof(password)),
           "nothing is remembered before a join");
-    check(lw_wifi_store_save("XTU-STUDENT", ""), "an open network can be saved");
+    check(lw_wifi_store_save("TestOpen", ""), "an open network can be saved");
     check(lw_wifi_store_load(ssid, sizeof(ssid), password, sizeof(password)) &&
-              strcmp(ssid, "XTU-STUDENT") == 0 && password[0] == '\0',
+              strcmp(ssid, "TestOpen") == 0 && password[0] == '\0',
           "it loads back with the empty password intact");
-    check(lw_wifi_store_save("OnePlus", "secret123"), "a secured network can be saved");
+    check(lw_wifi_store_save("TestSecured", "secret123"), "a secured network can be saved");
     check(lw_wifi_store_load(ssid, sizeof(ssid), password, sizeof(password)) &&
               strcmp(password, "secret123") == 0,
           "the password survives the round trip");
@@ -351,9 +351,20 @@ static void test_remembered_network(void)
 static void test_forget_erases(void)
 {
     begin("forget erases");
+    fixture_t f;
+    fixture_init(&f, 1000);
     lw_wifi_store_erase();
-    (void)lw_wifi_store_save("HomeNet", "pw");
-    (void)lw_system_wifi_bridge_disconnect(NULL, true);
+    (void)lw_wifi_store_save("HomeNet", "test-pass");
+    check(lw_services_wifi_report_link_up(&f.svc, "HomeNet", "192.0.2.8", 1100), "existing link queued");
+    poll(&f, 1100);
+    sync(&f, 1100);
+    check(lw_system_wifi_disconnect(&f.sys, true), "facade forget succeeds");
+    check(lw_services_wifi_report_link_up(&f.svc, "HomeNet", "192.0.2.8", 1100), "late probe queued");
+    const int stops = lw_net_esp_stub_stop_calls;
+    poll(&f, 1200);
+    sync(&f, 1200);
+    check(f.sys.wifi == LW_WIFI_IDLE && lw_net_esp_stub_stop_calls == stops + 1,
+          "late probe cannot undo the disconnect");
     char ssid[33];
     char password[65];
     check(!lw_wifi_store_load(ssid, sizeof(ssid), password, sizeof(password)),
@@ -364,10 +375,133 @@ static void test_rejoin_needs_a_memory(void)
 {
     begin("rejoin");
     lw_wifi_store_erase();
-    lw_system_wifi_bridge_t bridge;
-    lw_system_wifi_bridge_init(&bridge);
-    check(!lw_system_wifi_bridge_rejoin(&bridge, NULL), "no services, no rejoin");
-    check(!bridge.join_pending, "nothing is queued without a stored network");
+    fixture_t f;
+    fixture_start(&f, 1000, true, false);
+    check(!lw_system_wifi_bridge_rejoin(&f.bridge), "no saved network, no rejoin");
+    check(f.bridge.join == LW_WIFI_JOIN_NONE, "nothing is queued without a stored network");
+}
+
+static void test_manual_join_is_saved_after_dhcp(void)
+{
+    begin("remember a manual join after DHCP");
+    fixture_t f;
+    fixture_init(&f, 1000);
+    lw_wifi_store_erase();
+    check(lw_wifi_store_save("PriorTestNet", "prior-test-pass"), "seed the previous verified network");
+    scan_two_aps(&f, 1100);
+
+    check(lw_system_wifi_connect(&f.sys, 0, "wrong-password"), "queue first join");
+    poll(&f, 1200);
+    uint32_t generation = lw_services_wifi_generation(&f.svc);
+    check(lw_services_wifi_report_failed(&f.svc, generation, LW_WIFI_ERR_AUTH_FAILED, 1250), "queue auth failure");
+    poll(&f, 1250);
+    sync(&f, 1250);
+    char ssid[LW_WIFI_SSID_MAX];
+    char password[LW_WIFI_PASS_MAX];
+    check(lw_wifi_store_load(ssid, sizeof(ssid), password, sizeof(password)) &&
+              strcmp(ssid, "PriorTestNet") == 0 && strcmp(password, "prior-test-pass") == 0,
+          "auth failure preserves the previous verified network");
+
+    check(lw_system_wifi_connect(&f.sys, 0, LONG_PASSWORD), "queue second join");
+    poll(&f, 1300);
+    generation = lw_services_wifi_generation(&f.svc);
+    (void)lw_services_wifi_report_connected(&f.svc, generation, "", 1350);
+    poll(&f, 1350);
+    sync(&f, 1350);
+    check(f.sys.wifi == LW_WIFI_CONNECTING && f.sys.ip[0] == '\0',
+          "a report without a DHCP address cannot show connected");
+    check(lw_wifi_store_load(ssid, sizeof(ssid), password, sizeof(password)) &&
+              strcmp(ssid, "PriorTestNet") == 0,
+          "a report without a DHCP address cannot replace the previous network");
+
+    check(lw_services_wifi_report_connected(&f.svc, generation, "192.0.2.9", 1400), "queue DHCP address");
+    poll(&f, 1400);
+    sync(&f, 1400);
+    check(f.sys.wifi == LW_WIFI_CONNECTED, "address completes the connection");
+    check(lw_wifi_store_load(ssid, sizeof(ssid), password, sizeof(password)) &&
+              strcmp(ssid, "HomeNet") == 0 && strcmp(password, LONG_PASSWORD) == 0,
+          "the last DHCP-confirmed manual join survives a reboot");
+}
+
+static void test_rejoin_waits_for_radio(void)
+{
+    begin("cold boot rejoin waits for the station");
+    fixture_t f;
+    fixture_start(&f, 1000, true, false);
+    check(lw_wifi_store_save("TestRemembered", ""), "seed an open test network");
+    const int connects = lw_net_esp_stub_connect_calls;
+    check(lw_system_wifi_bridge_rejoin(&f.bridge), "defer the remembered join");
+    poll(&f, 1100);
+    sync(&f, 1100);
+    check(f.sys.wifi == LW_WIFI_STARTING && lw_net_esp_stub_connect_calls == connects,
+          "no connection while the station is still starting");
+    lw_net_esp_stub_wifi_present = true;
+    lw_net_esp_stub_wifi_starting = false;
+    poll(&f, 1200);
+    sync(&f, 1200);
+    poll(&f, 1300);
+    sync(&f, 1300);
+    check(f.sys.wifi == LW_WIFI_CONNECTING && lw_net_esp_stub_connect_calls == connects + 1,
+          "the ready station gets exactly one remembered join");
+    check(strcmp(lw_net_esp_stub_last_ssid, "TestRemembered") == 0 && lw_net_esp_stub_last_password[0] == '\0',
+          "the remembered open network reaches the adapter");
+    const uint32_t generation = lw_services_wifi_generation(&f.svc);
+    check(lw_services_wifi_report_connected(&f.svc, generation, "192.0.2.21", 1400), "queue the open lease");
+    poll(&f, 1400);
+    sync(&f, 1400);
+    check(lw_services_wifi_report_lost(&f.svc, generation, 1500), "queue a link loss after DHCP");
+    poll(&f, 1500);
+    poll(&f, 1500 + LW_WIFI_BACKOFF_MS);
+    sync(&f, 1500 + LW_WIFI_BACKOFF_MS);
+    check(f.sys.wifi == LW_WIFI_CONNECTING && lw_net_esp_stub_connect_calls == connects + 2 &&
+              lw_net_esp_stub_last_password[0] == '\0',
+          "the open network retries without inventing a password");
+}
+
+static void test_passive_link_does_not_verify_password(void)
+{
+    begin("passive link cannot verify a manual password");
+    fixture_t f;
+    fixture_init(&f, 1000);
+    lw_wifi_store_erase();
+    scan_two_aps(&f, 1100);
+    check(lw_system_wifi_connect(&f.sys, 0, "wrong-password"), "queue the new password");
+    poll(&f, 1200);
+    const uint32_t generation = lw_services_wifi_generation(&f.svc);
+    check(lw_services_wifi_report_lost(&f.svc, generation, 1250), "queue the lost attempt");
+    check(lw_services_wifi_report_link_up(&f.svc, "HomeNet", "192.0.2.20", 1250), "queue the passive same-SSID link");
+    poll(&f, 1250);
+    sync(&f, 1250);
+    char ssid[LW_WIFI_SSID_MAX];
+    char password[LW_WIFI_PASS_MAX];
+    check(f.sys.wifi == LW_WIFI_CONNECTED, "the real passive link is visible");
+    check(!lw_wifi_store_load(ssid, sizeof(ssid), password, sizeof(password)),
+          "the passive link does not save a password");
+}
+
+static void test_startup_rejoin_can_be_cancelled(void)
+{
+    begin("turning Wi-Fi off cancels the startup join");
+    fixture_t f;
+    fixture_start(&f, 1000, true, false);
+    check(lw_wifi_store_save("TestRemembered", "test-pass"), "seed a remembered network");
+    const int connects = lw_net_esp_stub_connect_calls;
+    check(lw_system_wifi_bridge_rejoin(&f.bridge), "defer the remembered join");
+    poll(&f, 1100);
+    sync(&f, 1100);
+    lw_system_wifi_enable(&f.sys, false);
+    lw_net_esp_stub_wifi_present = true;
+    lw_net_esp_stub_wifi_starting = false;
+    poll(&f, 1200);
+    sync(&f, 1200);
+    lw_system_wifi_enable(&f.sys, true);
+    poll(&f, 1300);
+    lw_net_esp_stub_wifi_present = true;
+    lw_net_esp_stub_wifi_starting = false;
+    poll(&f, 1400);
+    sync(&f, 1400);
+    poll(&f, 1500);
+    check(lw_net_esp_stub_connect_calls == connects, "the cancelled startup join stays cancelled");
 }
 
 int main(void)
@@ -381,6 +515,10 @@ int main(void)
     test_remembered_network();
     test_forget_erases();
     test_rejoin_needs_a_memory();
+    test_manual_join_is_saved_after_dhcp();
+    test_rejoin_waits_for_radio();
+    test_passive_link_does_not_verify_password();
+    test_startup_rejoin_can_be_cancelled();
     printf("Wi-Fi bridge: %d checks, %d failures\n", g_checks, g_failures);
     return g_failures ? 1 : 0;
 }

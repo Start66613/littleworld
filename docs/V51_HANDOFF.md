@@ -1,6 +1,6 @@
 # V5.1 交接（给下一个 agent）
 
-日期：2026-12-04。分支 `release/v5-1-our-little-home`，远端 HEAD `58a7061`。
+以下保留 2026-12-04 基线 `58a7061` 的交接记录。后续修订与测试结果见 [V5.1 验收报告](../reports/v51/TEST_REPORT.md)。
 
 ## 现在能跑的东西
 
@@ -15,7 +15,7 @@
 
 ## 只有交接时必须知道的三件事
 
-1. **字体在卡上**：`dist/littleworld-v51-sd/littleworld/ime.ttf`（1,009,212 B，2,230 字子集）。设备从 `<resource_root>/ime.ttf` 用 `fopen` 读进 PSRAM 再 `lv_tiny_ttf_create_data()`；文件不在就回落内置子集（能打，候选少）。**把卡插到读卡器后要先把这个文件拷进卡上的 `littleworld/` 目录**，否则等于没生效。
+1. **字体在卡上**。`dist/littleworld-v51-sd/littleworld/ime.ttf` 包含完整词库所需字形。V5.1 Studio 导出已自带该文件。已有卡可以补拷到 `littleworld/`；设备会在无卡或文件不可读时回落到内置字形和候选。
 2. **不要给整页做位移动画**。1024×600 容器每步要重画「旧位置 ∪ 新位置」，相册打开从 485 µs/帧涨到 3324 µs/帧。现做法：标题滑入、返回按钮滑入、标题下的 1 px 分隔线 `lw_v51_motion_grow()` 横向“画”出来。
 3. **字体子集与词库必须同源**。`tools/charset_ime.txt` 是唯一来源：`tools/gen_ime_charset.py` 生成它（按音节轮转，400 音节 / 2,230 字），`tools/gen_pinyin_dict.py` 只保留其中字符并按 key 排序（短语必须一起排序，否则 LVGL 按首字母分桶时短语落在桶外），`tools/gen_fonts.ps1` 扫描源码时**排除 `lw_v51_pinyin_dict.c`**，否则 2,230 字会被当成界面文字烘进 22 px 字体（那是上一次体积爆炸的原因）。
 
@@ -38,10 +38,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\build_wifi_firmware.ps
 
 改了 `host/lv_conf.h` 或 `firmware/sdkconfig*` 之后：删 `build\host-v51\lvgl_build\CMakeFiles\lvgl.dir`（宿主）/ `build\p4-v51-*\sdkconfig`（固件）再编，否则宏不会生效。
 
-## 还没做完
+## 基线遗留事项
 
-- `reports/v51/TEST_REPORT.md` 缺失（`docs/V51_OUR_LITTLE_HOME.md:29` 已引用）。
-- 15 类验收截图的第二轮视觉复核。
-- 转场只做了页面标题/返回/分隔线；控制中心展开、Wi-Fi 页切换、礼物流程的节奏还没统一。
-- Wi-Fi 真机全流程（连接加密热点 → 断线重连 → 忘记网络 → 重启自动重连）没跑完，SNTP 对时在 `pool.ntp.org` 无应答。
-- 控制中心首次打开仍比第二次慢（约 256 ms vs 88 ms），烘焙面板的 25 张截图有 1 px 级像素差。
+- 后续报告已补齐验收和截图索引，并记录控制中心及 Wi-Fi 子页的转场回归。
+- Wi-Fi 真机仍需验证连接加密热点、断线恢复、重启回连和忘记后不回连。基线用 `pool.ntp.org` 对时未收到应答。
+- 控制中心首次打开的历史测量约为 256 ms，第二次约为 88 ms。新版冷开延迟需用同一台设备复测。

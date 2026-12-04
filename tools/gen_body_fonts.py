@@ -26,6 +26,9 @@ def repository_chars():
         for source in (ROOT / directory).rglob("*"):
             if source.suffix not in (".c", ".h") or "fonts" in source.parts:
                 continue
+            # The IME dictionary uses the separate card typing font.
+            if source.name == "lw_v51_pinyin_dict.c":
+                continue
             for literal in C_STRING.findall(source.read_text(encoding="utf-8-sig")):
                 chars.update(char for char in literal if 0x7F <= ord(char) <= 0xFFFF)
     return chars

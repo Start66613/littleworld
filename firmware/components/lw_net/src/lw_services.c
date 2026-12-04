@@ -380,7 +380,8 @@ void lw_services_poll(lw_services_t *services, uint32_t now_ms)
      * nothing is in flight, so the UI cannot sit on "未连接" over a live link. */
     if (services->caps.wifi_backend && services->wifi.enabled) {
         lw_wifi_state_t ws = lw_wifi_state(&services->wifi);
-        if (ws == LW_WIFI_ST_IDLE && (services->probe_at_ms == 0 || now_ms >= services->probe_at_ms)) {
+        if (ws == LW_WIFI_ST_IDLE && pending.action == LW_WIFI_ACTION_NONE &&
+            (services->probe_at_ms == 0 || now_ms >= services->probe_at_ms)) {
             want_probe = true;
             services->probe_at_ms = now_ms + TIME_PROBE_INTERVAL_MS;
         }
@@ -431,6 +432,7 @@ static void build_status(const lw_services_t *services, uint32_t now_ms, lw_net_
     out->wifi_enabled = services->radio_wanted;
     out->wifi_starting = services->radio_starting;
     out->wifi_start_failed = services->radio_start_failed;
+    out->wifi_join_confirmed = services->wifi.join_confirmed;
     out->scan_generation = lw_wifi_scan_generation(&services->wifi);
     out->wifi_state = lw_wifi_state(&services->wifi);
     out->wifi_error = lw_wifi_error(&services->wifi);

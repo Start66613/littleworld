@@ -54,7 +54,7 @@ void lw_system_wifi_enable(lw_system_t *,bool);
 bool lw_system_wifi_scan(lw_system_t *);
 bool lw_system_wifi_connect(lw_system_t *,unsigned,const char *);
 bool lw_system_wifi_password_valid(const lw_network_t *,const char *);
-void lw_system_wifi_disconnect(lw_system_t *,bool);
+bool lw_system_wifi_disconnect(lw_system_t *,bool);
 /* Real adapters deliver asynchronous results on the UI thread. Never send credentials to logs. */
 void lw_system_scan_result(lw_system_t *,const lw_network_t *,unsigned);
 void lw_system_connection_result(lw_system_t *,bool);

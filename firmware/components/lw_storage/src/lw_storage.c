@@ -145,7 +145,9 @@ static entry_t *reserve(lw_file_cache_t *c,const cache_key_t *key)
 }
 static bool load_key(lw_file_cache_t *c,cache_key_t key,void *dst)
 {
-    lock(c); key.generation=c->generation;
+    lock(c);
+    if (dst) key.generation=c->generation;
+    else if (c->stop || key.generation != c->generation) { unlock(c); return false; }
     for (unsigned i=0;i<ENTRIES;i++) {
         entry_t *e=&c->entries[i];
         if (e->state && same(&e->key,&key)) {
@@ -232,9 +234,10 @@ static void worker_loop(lw_file_cache_t *c){
         bool stop=c->stop;
         if (!stop && c->count) { key=c->queue[c->head]; c->head=(c->head+1)%QUEUE; c->count--; work=true; c->active=true; }
         unlock(c); if (stop) break;
-        if (work) { /* Invalidation may have dropped the request before dispatch. */
-            lock(c); bool current=key.generation==c->generation; unlock(c);
-            if (current) (void)load_key(c,key,NULL);
+        if (work) {
+            /* Verify the generation under the same lock that reserves the
+             * buffer. A check before dispatch races with invalidation. */
+            (void)load_key(c,key,NULL);
             lock(c); c->active=false; unlock(c);
         } else {
 #ifdef ESP_PLATFORM

@@ -345,7 +345,7 @@ static void publish_time(void)
  * only mutated from this thread. */
 static void publish_wifi(void)
 {
-    lw_system_wifi_bridge_sync(&s_wifi_bridge, &s_system, &s_services, lw_services_now_ms());
+    lw_system_wifi_bridge_sync(&s_wifi_bridge, &s_system, lw_services_now_ms());
 }
 
 /* The radio is not started during boot: esp_wifi_init() spends 2.2 s inside the
@@ -360,7 +360,7 @@ static void caps_timer_cb(lv_timer_t *timer)
     (void)timer;
     if (!s_rejoin_tried) {
         s_rejoin_tried = true;
-        if (lw_system_wifi_bridge_rejoin(&s_wifi_bridge, &s_services)) {
+        if (lw_system_wifi_bridge_rejoin(&s_wifi_bridge)) {
             ESP_LOGI(TAG, "wifi: rejoining the remembered network");
         }
     }
@@ -451,13 +451,13 @@ static void start_desktop(void)
     backend.load = prefs_load;
     backend.store = prefs_store;
     /* The other backend callbacks ignore their context, so the bridge can
-     * claim it for the services pointer. Installed unconditionally: the
+     * claim it for Wi-Fi requests. Installed unconditionally: the
      * hardware caps never claim a radio (caps.wifi is always false), so
      * availability is reconciled by the bridge sync from the services,
      * which only start after this init. Without a backend the services
      * refuse every request and the facade stays UNSUPPORTED. */
     lw_system_wifi_bridge_init(&s_wifi_bridge);
-    lw_system_wifi_bridge_install(&backend, &s_services);
+    lw_system_wifi_bridge_install(&s_wifi_bridge, &backend, &s_services);
     lw_system_init(&s_system, &backend);
 
     start_connectivity((uint32_t)(esp_timer_get_time() / 1000), caps.audio);

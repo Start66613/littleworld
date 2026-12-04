@@ -45,6 +45,7 @@ typedef struct {
     bool wifi_backend;
     bool wifi_starting;
     bool wifi_start_failed;
+    bool wifi_join_confirmed;
     uint32_t scan_generation;
     lw_wifi_ap_t aps[LW_WIFI_MAX_APS];
     char ssid[LW_WIFI_SSID_MAX];

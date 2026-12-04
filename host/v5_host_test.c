@@ -157,16 +157,26 @@ static void photos_and_letter(const char *out)
     control(LW_V5_BACK);
 }
 
+static void choose_first_nihao_candidate(void)
+{
+    tap(597, 486);   /* n */
+    tap(689, 342);   /* i */
+    tap(579, 409);   /* h */
+    tap(184, 409);   /* a */
+    tap(768, 342);   /* o */
+    tap(197, 270);   /* first candidate, 你 */
+}
+
 static void reminder_editor(const char *out, bool sample)
 {
     control(LW_V5_OPEN_REMINDERS);
     tap(861, 535);
     expect(has_label(lw_v5_root(), "保存提醒"), "tap opens a new reminder editor");
     tap(863, 195);
-    tap(104, 182);
-    tap(178, 182);
-    tap(890, 538);
-    expect(has_label(lw_v5_root(), "日常"), "device keyboard composes a Chinese title");
+    choose_first_nihao_candidate();
+    tap(925, 55);
+    expect(!lw_v51_ime_active() && has_label(lw_v5_root(), "你"),
+           "device keyboard composes a Chinese title");
     tap(130, 195);
     expect(has_label(lw_v5_root(), "喝水"), "select a Chinese reminder title");
     screenshot(out, "06-reminder-editor");
@@ -198,7 +208,19 @@ static const char *pinyin_lookup(const char *py)
     return NULL;
 }
 
-static void chinese_input(const char *out)
+typedef struct {
+    unsigned accepted;
+    char title[LW_V5_REMINDER_TITLE_BYTES];
+} ime_result_t;
+
+static void remember_ime_result(void *context, const char *title)
+{
+    ime_result_t *result = context;
+    ++result->accepted;
+    snprintf(result->title, sizeof(result->title), "%s", title);
+}
+
+static void chinese_input(const char *root, const char *out)
 {
     const char *hello = pinyin_lookup("nihao");
     expect(hello != NULL && strstr(hello, "你") != NULL,
@@ -210,29 +232,41 @@ static void chinese_input(const char *out)
     expect(qianqian != NULL && strcmp(qianqian, "倩倩") == 0,
            "her name is a phrase in the table");
 
-    lw_v51_ime_open(lw_v5_root(), "", "写一句提醒", NULL, NULL);
+    ime_result_t result = {0};
+    lw_v51_ime_open(lw_v5_root(), "", "写一句提醒", remember_ime_result, &result);
     expect(lw_v51_ime_active(), "the writing sheet opens over the room");
-    /* Spell n-i-h-a-o on the keyboard the way a person would, and take the
-     * candidate the pinyin table offers. */
-    tap(597, 486);   /* n */
-    tap(689, 342);   /* i */
-    tap(579, 409);   /* h */
-    tap(184, 409);   /* a */
-    tap(768, 342);   /* o */
-    v5_host_test_advance(200);
-    /* The candidates are drawn by a button matrix, not by labels, so the
-     * screenshot is the evidence that the bar filled; the check below proves
-     * the pick reaches the field. */
-    tap(197, 270);   /* take the first candidate */
-    v5_host_test_advance(150);
-    expect(lw_v51_ime_uses_card_font(), "the typing font comes from ime.ttf on the card");
+    choose_first_nihao_candidate();
+    expect(lw_v51_ime_uses_card_font() == (root != NULL), "the typing font follows the card fixture");
     lv_obj_t *typed = lw_v51_ime_field();
     const char *composed = typed != NULL ? lv_textarea_get_text(typed) : "";
     expect(composed != NULL && strncmp(composed, "你", strlen("你")) == 0,
            "picking a candidate writes it into the field");
+    char picked[LW_V5_REMINDER_TITLE_BYTES];
+    snprintf(picked, sizeof(picked), "%s", composed);
     screenshot(out, "17-chinese-input");
-    lw_v51_ime_close();
-    expect(!lw_v51_ime_active(), "closing the sheet leaves nothing behind");
+    tap(925, 55);
+    expect(result.accepted == 1 && strcmp(result.title, picked) == 0,
+           "accepting preserves the composed UTF-8 text after closing the sheet");
+    expect(!lw_v51_ime_active() && lw_v51_ime_field() == NULL && lw_v51_ime_keyboard() == NULL,
+           "closing the sheet clears its field and keyboard handles");
+
+    lw_v51_ime_open(lw_v5_root(), "", NULL, remember_ime_result, &result);
+    const char overlong[] = "你你你你你你你你你你你你你你你你你你你你你你你你你你你你你你你你";
+    lv_textarea_set_text(lw_v51_ime_field(), overlong);
+    tap(925, 55);
+    expect(lw_v51_ime_active() && result.accepted == 1 &&
+           strcmp(lv_textarea_get_text(lw_v51_ime_field()), overlong) == 0,
+           "an overlong Chinese title stays intact for editing");
+    (void)lv_obj_send_event(lw_v51_ime_field(), LV_EVENT_CANCEL, NULL);
+    expect(!lw_v51_ime_active() && result.accepted == 1, "keyboard cancel discards the edit");
+
+    if (root != NULL) {
+        const lv_font_t *display_font = lw_v51_ime_display_font("酿");
+        lv_font_glyph_dsc_t glyph;
+        expect(display_font != lw_v5_body_font() &&
+               lv_font_get_glyph_dsc(display_font, &glyph, 0x917f, 0) && !glyph.is_placeholder,
+               "a typed character outside the built-in subset stays readable in a reminder title");
+    }
 }
 
 static void night_and_alert(const char *out, bool sample)
@@ -570,7 +604,7 @@ int v51_host_test(const char *root, const char *out, lw_system_t *system)
         }
     }
 
-    chinese_input(out);
+    chinese_input(root, out);
     lw_v5_reminders_open();
     screenshot(out, "14-todo-list");
     tap(861, 535);
@@ -600,6 +634,10 @@ int v51_host_test(const char *root, const char *out, lw_system_t *system)
         screenshot(out, "16-alert");
         tap(697, 407);
         expect(!has_label(lv_layer_top(), "确认完成"), "dismiss returns to previous page");
+    }
+    if (root != NULL) {
+        expect(v5_host_restart(NULL) && !lw_v51_ime_uses_card_font(), "removing the card clears its typing font");
+        expect(v5_host_restart(root) && lw_v51_ime_uses_card_font(), "loading the card again restores its typing font");
     }
     printf("Our Little Home native LVGL: %u checks, %u failures\n", s_checks, s_failures);
     return s_failures ? 1 : 0;

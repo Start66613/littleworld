@@ -11,65 +11,70 @@ void lw_system_wifi_bridge_init(lw_system_wifi_bridge_t *bridge)
     memset(bridge, 0, sizeof(*bridge));
 }
 
-/* Remembers a join only after the link says CONNECTED, and erases it when the
- * user forgets the network. The store owns the flash details; this layer owns
- * the timing. */
-static void remember_if_joined(lw_system_wifi_bridge_t *bridge, const lw_net_status_t *snapshot,
-                               lw_wifi_status_t state)
+static void clear_join(lw_system_wifi_bridge_t *bridge)
 {
-    if (!bridge->join_pending || state != LW_WIFI_CONNECTED) return;
-    if (strcmp(snapshot->ssid, bridge->join_ssid) != 0) return;
-    if (lw_wifi_store_save(bridge->join_ssid, bridge->join_password)) {
-        bridge->join_pending = false;
-    }
+    bridge->join = LW_WIFI_JOIN_NONE;
+    bridge->join_ssid[0] = '\0';
+    memset(bridge->join_password, 0, sizeof(bridge->join_password));
 }
 
 static bool enable(void *context, bool enabled)
 {
-    return lw_services_wifi_enable(context, enabled, lw_services_now_ms());
+    lw_system_wifi_bridge_t *bridge = context;
+    if (!enabled) clear_join(bridge);
+    return lw_services_wifi_enable(bridge->services, enabled, lw_services_now_ms());
 }
 
-bool lw_system_wifi_bridge_scan(void *context)
+static bool scan(void *context)
 {
-    return context != NULL && lw_services_scan(context, lw_services_now_ms());
+    lw_system_wifi_bridge_t *bridge = context;
+    return lw_services_scan(bridge->services, lw_services_now_ms());
 }
 
-bool lw_system_wifi_bridge_connect(void *context, const char *ssid, const char *password)
+static bool connect(void *context, const char *ssid, const char *password)
 {
-    return context != NULL && ssid != NULL &&
-           lw_services_connect(context, ssid, password, lw_services_now_ms());
-}
-
-bool lw_system_wifi_bridge_rejoin(lw_system_wifi_bridge_t *bridge, lw_services_t *services)
-{
-    if (bridge == NULL || services == NULL) return false;
-    char ssid[LW_WIFI_SSID_MAX];
-    char password[LW_WIFI_PASS_MAX];
-    if (!lw_wifi_store_load(ssid, sizeof(ssid), password, sizeof(password))) return false;
-    const uint32_t now = lw_services_now_ms();
-    if (!lw_services_wifi_enable(services, true, now)) return false;
-    if (!lw_services_connect(services, ssid, password, now)) return false;
+    lw_system_wifi_bridge_t *bridge = context;
+    if (!lw_services_connect(bridge->services, ssid, password, lw_services_now_ms())) return false;
+    clear_join(bridge);
     strcpy(bridge->join_ssid, ssid);
-    strcpy(bridge->join_password, password);
-    bridge->join_pending = true;
+    strcpy(bridge->join_password, password != NULL ? password : "");
+    bridge->join = LW_WIFI_JOIN_REMEMBER;
     return true;
 }
 
-bool lw_system_wifi_bridge_disconnect(void *context, bool forget)
+bool lw_system_wifi_bridge_rejoin(lw_system_wifi_bridge_t *bridge)
 {
-    if (forget) lw_wifi_store_erase();
-    return context != NULL && lw_services_disconnect(context, lw_services_now_ms());
+    if (bridge == NULL || bridge->services == NULL || bridge->join != LW_WIFI_JOIN_NONE) return false;
+    if (!lw_wifi_store_load(bridge->join_ssid, sizeof(bridge->join_ssid),
+                            bridge->join_password, sizeof(bridge->join_password)) ||
+        !lw_services_wifi_enable(bridge->services, true, lw_services_now_ms())) {
+        clear_join(bridge);
+        return false;
+    }
+    bridge->join = LW_WIFI_JOIN_RESTORE;
+    return true;
 }
 
-void lw_system_wifi_bridge_install(lw_system_backend_t *backend, lw_services_t *services)
+static bool disconnect(void *context, bool forget)
 {
-    backend->context = services;
+    lw_system_wifi_bridge_t *bridge = context;
+    if (forget && !lw_wifi_store_erase()) return false;
+    clear_join(bridge);
+    const bool disconnected = lw_services_disconnect(bridge->services, lw_services_now_ms());
+    return disconnected || forget;
+}
+
+void lw_system_wifi_bridge_install(lw_system_wifi_bridge_t *bridge, lw_system_backend_t *backend,
+                                   lw_services_t *services)
+{
     if (!lw_net_esp_wifi_built()) return;
+    bridge->services = services;
+    backend->context = bridge;
     backend->network_available = lw_net_esp_wifi_available();
     backend->wifi_enable = enable;
-    backend->wifi_scan = lw_system_wifi_bridge_scan;
-    backend->wifi_connect = lw_system_wifi_bridge_connect;
-    backend->wifi_disconnect = lw_system_wifi_bridge_disconnect;
+    backend->wifi_scan = scan;
+    backend->wifi_connect = connect;
+    backend->wifi_disconnect = disconnect;
 }
 
 static lw_wifi_status_t wifi_status(const lw_system_t *system, const lw_net_status_t *snapshot)
@@ -84,6 +89,33 @@ static lw_wifi_status_t wifi_status(const lw_system_t *system, const lw_net_stat
     case LW_WIFI_ST_CONNECTED: return LW_WIFI_CONNECTED;
     case LW_WIFI_ST_FAILED: return LW_WIFI_FAILED;
     default: return LW_WIFI_IDLE;
+    }
+}
+
+static void update_join(lw_system_wifi_bridge_t *bridge, lw_net_status_t *snapshot,
+                        lw_wifi_status_t state, uint32_t now_ms)
+{
+    if (bridge->join == LW_WIFI_JOIN_NONE) return;
+    if (state == LW_WIFI_OFF || state == LW_WIFI_FAILED || state == LW_WIFI_UNSUPPORTED) {
+        clear_join(bridge);
+        return;
+    }
+    if (bridge->join == LW_WIFI_JOIN_RESTORE) {
+        if (snapshot->ip[0] != '\0' || state == LW_WIFI_CONNECTING) {
+            clear_join(bridge);
+        } else if (snapshot->wifi_backend && state == LW_WIFI_IDLE) {
+            const bool queued = lw_services_connect(bridge->services, bridge->join_ssid,
+                                                     bridge->join_password, now_ms);
+            clear_join(bridge);
+            if (queued) lw_services_status(bridge->services, now_ms, snapshot);
+        }
+        return;
+    }
+    if (snapshot->ip[0] != '\0') {
+        if (snapshot->wifi_join_confirmed && strcmp(snapshot->ssid, bridge->join_ssid) == 0) {
+            (void)lw_wifi_store_save(bridge->join_ssid, bridge->join_password);
+        }
+        clear_join(bridge);
     }
 }
 
@@ -139,18 +171,18 @@ static bool update_scan_list(lw_system_wifi_bridge_t *bridge, lw_system_t *syste
 }
 
 void lw_system_wifi_bridge_sync(lw_system_wifi_bridge_t *bridge, lw_system_t *system,
-                                lw_services_t *services, uint32_t now_ms)
+                                uint32_t now_ms)
 {
-    if (bridge == NULL || system == NULL || services == NULL) return;
+    if (bridge == NULL || system == NULL || bridge->services == NULL) return;
     lw_net_status_t snapshot;
-    lw_services_status(services, now_ms, &snapshot);
+    lw_services_status(bridge->services, now_ms, &snapshot);
+    update_join(bridge, &snapshot, wifi_status(system, &snapshot), now_ms);
 
     const lw_wifi_status_t state = wifi_status(system, &snapshot);
     const lw_wifi_issue_t issue = wifi_issue(&snapshot);
     const lw_wifi_clock_t clock = wifi_clock(&snapshot);
     const char *ip = state == LW_WIFI_CONNECTED || state == LW_WIFI_SCANNING ? snapshot.ip : "";
     const char *name = state == LW_WIFI_CONNECTED || state == LW_WIFI_CONNECTING || ip[0] ? snapshot.ssid : "";
-    remember_if_joined(bridge, &snapshot, state);
     bool changed = update_scan_list(bridge, system, &snapshot);
     changed |= state != system->wifi || issue != system->wifi_issue || clock != system->wifi_clock ||
                snapshot.wifi_enabled != system->wifi_enabled || snapshot.wifi_backend != system->backend.network_available ||

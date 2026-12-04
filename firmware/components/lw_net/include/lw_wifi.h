@@ -88,6 +88,7 @@ typedef struct {
     bool enabled;          /* the radio should be on */
     bool supported;        /* a backend exists */
     bool credentials_held; /* a password is currently in RAM for this attempt */
+    bool join_confirmed;   /* the current explicit join received a DHCP address */
     uint32_t generation;   /* bumped on every connect attempt or cancellation */
     uint32_t scan_generation;
     unsigned attempts;     /* reconnect attempts used for the current target */

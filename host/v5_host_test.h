@@ -5,7 +5,7 @@
 #include "lw_system.h"
 #include <stdbool.h>
 
-int v51_host_perf(void);
+int v51_host_perf(const char *out);
 int v51_host_test(const char *root, const char *out, lw_system_t *system);
 int v5_host_test(const char *root, const char *out, bool render_only);
 void v5_host_test_clock(lw_date_t date, unsigned hour, unsigned minute, bool trusted);

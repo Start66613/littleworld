@@ -14,6 +14,7 @@
 #include "lw_v5_reminders_ui.h"
 #include "lw_v51_controls.h"
 #include "lw_v51_gift.h"
+#include "lw_v51_ime.h"
 #include "lw_v51_motion.h"
 #include "lw_v51_room.h"
 
@@ -1394,6 +1395,7 @@ void lw_v5_stop(void)
     if (ui.timer != NULL) lv_timer_delete(ui.timer);
     lw_v5_reminders_stop();
     lv_obj_delete(ui.root);
+    lw_v51_ime_reset();
     lw_v5_photos_release();
 #if LV_USE_FS_MEMFS
     if (ui.content_font != NULL) lv_binfont_destroy(ui.content_font);

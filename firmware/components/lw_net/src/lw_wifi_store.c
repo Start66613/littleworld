@@ -42,13 +42,13 @@ bool lw_wifi_store_load(char *ssid, size_t ssid_size, char *password, size_t pas
     return ok;
 }
 
-void lw_wifi_store_erase(void)
+bool lw_wifi_store_erase(void)
 {
     nvs_handle_t handle;
-    if (nvs_open(STORE_NAMESPACE, NVS_READWRITE, &handle) != ESP_OK) return;
-    (void)nvs_erase_all(handle);
-    (void)nvs_commit(handle);
+    if (nvs_open(STORE_NAMESPACE, NVS_READWRITE, &handle) != ESP_OK) return false;
+    const bool ok = nvs_erase_all(handle) == ESP_OK && nvs_commit(handle) == ESP_OK;
     nvs_close(handle);
+    return ok;
 }
 
 #else /* Host builds and the simulator: the store lives in memory. */
@@ -76,10 +76,11 @@ bool lw_wifi_store_load(char *ssid, size_t ssid_size, char *password, size_t pas
     return true;
 }
 
-void lw_wifi_store_erase(void)
+bool lw_wifi_store_erase(void)
 {
-    s_ssid[0] = '\0';
-    s_password[0] = '\0';
+    memset(s_ssid, 0, sizeof(s_ssid));
+    memset(s_password, 0, sizeof(s_password));
+    return true;
 }
 
 #endif

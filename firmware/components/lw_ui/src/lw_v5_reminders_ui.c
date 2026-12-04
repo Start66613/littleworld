@@ -38,7 +38,6 @@ typedef struct {
     char title[LW_V5_REMINDER_TITLE_BYTES];
     lv_obj_t *heading;
     lv_obj_t *title_label;
-    lv_obj_t *keys_title;
     lv_obj_t *values[FIELD_COUNT];
     lv_obj_t *time_fields;
     lv_obj_t *repeat;
@@ -58,7 +57,6 @@ static lv_obj_t *s_list_status[LW_V5_REMINDER_MAX];
 static lv_obj_t *s_list_complete[LW_V5_REMINDER_MAX];
 static lv_obj_t *s_clock_note;
 static lv_obj_t *s_editor;
-static lv_obj_t *s_keyboard;
 static lv_obj_t *s_alert;
 static lv_obj_t *s_alert_note;
 static uint32_t s_alert_id;
@@ -278,7 +276,7 @@ static void fill_list(void)
         lv_obj_add_flag(row, LV_OBJ_FLAG_CLICKABLE);
         lv_obj_set_style_bg_color(row, lv_color_hex(SHEET), LV_STATE_PRESSED);
         lv_obj_add_event_cb(row, open_editor, LV_EVENT_CLICKED, (void *)(uintptr_t)item->id);
-        lv_obj_t *title = label(row, item->spec.title, 0, 11, 500, lw_v5_body_font(), INK);
+        lv_obj_t *title = label(row, item->spec.title, 0, 11, 500, lw_v51_ime_display_font(item->spec.title), INK);
         lv_label_set_long_mode(title, LV_LABEL_LONG_DOT);
         char time[32];
         if (item->spec.undated) snprintf(time, sizeof(time), "%s", "普通待办");
@@ -356,33 +354,15 @@ void lw_v5_reminders_open_new(void)
 
 static void update_title(void)
 {
-    lv_label_set_text(s_fields.title_label, s_fields.title[0] != '\0' ? s_fields.title : "选择常用标题，或自定义");
-    if (s_keyboard != NULL) lv_label_set_text(s_fields.keys_title, s_fields.title);
+    const char *text = s_fields.title[0] != '\0' ? s_fields.title : "选择常用标题，或自定义";
+    lv_obj_set_style_text_font(s_fields.title_label, lw_v51_ime_display_font(text), 0);
+    lv_label_set_text(s_fields.title_label, text);
 }
 
 static void choose_title(lv_event_t *event)
 {
     const char *title = lv_event_get_user_data(event);
     snprintf(s_fields.title, sizeof(s_fields.title), "%s", title);
-    update_title();
-    lv_label_set_text(s_fields.status, "");
-}
-
-static void key_input(lv_event_t *event)
-{
-    const char *character = lv_event_get_user_data(event);
-    size_t length = strlen(s_fields.title);
-    if (character == NULL) {
-        if (length != 0) {
-            do {
-                --length;
-            } while (length && ((uint8_t)s_fields.title[length] & 0xc0u) == 0x80u);
-            s_fields.title[length] = '\0';
-        }
-    } else {
-        size_t extra = strlen(character);
-        if (length + extra < sizeof(s_fields.title)) memcpy(s_fields.title + length, character, extra + 1u);
-    }
     update_title();
     lv_label_set_text(s_fields.status, "");
 }
@@ -398,8 +378,6 @@ static void ime_done(void *context, const char *text)
 {
     (void)context;
     snprintf(s_fields.title, sizeof(s_fields.title), "%s", text != NULL ? text : "");
-    s_fields.keys_title = NULL;
-    s_keyboard = NULL;
     update_title();
     if (s_fields.status != NULL) lv_label_set_text(s_fields.status, "");
 }
@@ -407,10 +385,6 @@ static void ime_done(void *context, const char *text)
 static void open_keyboard(lv_event_t *event)
 {
     (void)event;
-    if (s_keyboard != NULL || lw_v51_ime_active()) return;
-    /* The grid of seventy-two characters is gone: it could only ever spell the
-     * words we guessed in advance. The sheet behind this call is a real pinyin
-     * input, so any reminder can be typed. */
     lw_v51_ime_open(s_editor, s_fields.title, "写一句提醒，比如 给花浇水", ime_done, NULL);
 }
 
@@ -634,7 +608,7 @@ static void sync_alert(void)
     lv_obj_t *sheet = box(s_alert, 212, 142, 600, 316, SHEET, 16);
     lw_v51_motion_enter(sheet, LW_V51_MOTION_Y, 12, 130);
     label(sheet, "提醒", 43, 35, 514, &lw_font_22, ROSE);
-    lv_obj_t *title = label(sheet, active->spec.title, 43, 82, 514, lw_v5_body_font(), INK);
+    lv_obj_t *title = label(sheet, active->spec.title, 43, 82, 514, lw_v51_ime_display_font(active->spec.title), INK);
     lv_obj_set_height(title, 70);
     lv_label_set_long_mode(title, LV_LABEL_LONG_DOT);
     char time[24];

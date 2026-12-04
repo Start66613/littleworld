@@ -41,7 +41,7 @@ backend=(
     "$components/lw_content/src/lw_content.c"
     "$components"/lw_storage/src/{lw_storage,lw_resource,lw_resource_mount}.c
     "$components"/lw_system/src/{lw_system,lw_system_wifi_bridge}.c
-    "$components"/lw_net/src/{lw_wifi_model,lw_time_service,lw_audio,lw_services}.c
+    "$components"/lw_net/src/{lw_wifi_model,lw_time_service,lw_audio,lw_services,lw_wifi_store}.c
     tests/host/lw_net_esp_stub.c
 )
 # The backend uses S_IFDIR and has legacy static helpers unused in host builds.

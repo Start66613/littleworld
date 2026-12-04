@@ -46,6 +46,7 @@ jobs:
             build/host-linux/anniversary-*/*.json
             build/host-linux/anniversary-*/*.bmp
             build/host-linux/home-gift/*.bmp
+            build/host-linux/home-performance/performance.csv
             build/host-linux/ui-os/*.json
             build/host-linux/ui-os/v425-almanac-*.bmp
             build/host-linux/ui-os/v425-manual-clock.bmp

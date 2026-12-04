@@ -9,6 +9,7 @@
 #include "lw_pack.h"
 #include "lw_v5.h"
 #include "lw_v5_reminders_ui.h"
+#include "lw_v51_ime.h"
 #include "lw_v51_controls.h"
 #include "lw_v51_gift.h"
 #include "lw_v51_glass.h"
@@ -84,7 +85,7 @@ static struct {
 
 static struct {
     lv_obj_t *container, *background, *photo, *date, *next, *fallback_time;
-    lv_obj_t *pair_image, *todo, *todo_heading, *add, *empty, *dock, *dock_handle, *control_handle;
+    lv_obj_t *pair_image, *breathing_pair, *todo, *todo_heading, *add, *empty, *dock, *dock_handle, *control_handle;
     lv_obj_t *rows[TODO_LIMIT], *tick[TODO_LIMIT], *titles[TODO_LIMIT], *at[TODO_LIMIT];
     lv_image_dsc_t thumbnail;
     uint16_t *thumbnail_pixels;
@@ -105,6 +106,7 @@ static struct {
     uint32_t pose_elapsed, pose_updated, pose_requested, dock_opened, mote_updated, scene_polled;
     const lv_image_dsc_t *scene_image;
     uint8_t mote_index;
+    int8_t breathing_offset;
     uint32_t pair_holds;
     room_variant_t variant;
     lw_v51_glass_style_t glass_style;
@@ -214,6 +216,22 @@ static const lv_image_dsc_t *find_room(room_variant_t variant)
         }
     }
     return NULL;
+}
+static void release_scene(const lv_image_dsc_t *scene)
+{
+    if (scene == NULL) return;
+    for (unsigned i = 0; i < ROOM_VARIANTS; ++i) {
+        room_asset_t *asset = &assets.scenes[i];
+        if (scene != &asset->image || asset->pin == NULL) continue;
+        /* Detach the image before releasing the pin. The data may survive
+         * a quick revisit, but the animating pair can reclaim that memory. */
+        lv_image_cache_drop(&asset->image);
+        lw_file_cache_unborrow(assets.scene_cache, asset->pin);
+        asset->image = (lv_image_dsc_t){0};
+        asset->pin = NULL;
+        asset->requests = 0;
+        break;
+    }
 }
 #endif
 
@@ -389,6 +407,9 @@ static void update_todo(void)
     for (unsigned i = 0; i < TODO_LIMIT; ++i) {
         visible(room.rows[i], i < count);
         if (i < count) {
+            if (strcmp(lv_label_get_text(room.titles[i]), next[i].title) != 0) {
+                lv_obj_set_style_text_font(room.titles[i], lw_v51_ime_display_font(next[i].title), 0);
+            }
             label_text(room.titles[i], next[i].title);
             label_text(room.at[i], next[i].time);
             lv_obj_set_width(room.titles[i], next[i].time[0] == '\0' ? 202 : 121);
@@ -564,22 +585,34 @@ static void paint_scene(room_variant_t variant)
 
     const lv_image_dsc_t *scene = find_room(variant);
     const bool exact = scene != NULL;
+#ifdef ESP_PLATFORM
+    room.scene_pending = !exact && assets.scenes[variant].available;
+    if (!exact && variant != ROOM_DAY && assets.scenes[ROOM_DAY].attempted) {
+        scene = find_room(ROOM_DAY);
+        room.scene_pending |= scene == NULL && assets.scenes[ROOM_DAY].available;
+    }
+#else
     if (scene == NULL && assets.scenes[ROOM_DAY].image.data != NULL) scene = &assets.scenes[ROOM_DAY].image;
+#endif
     if (scene == NULL && assets.default_room.data != NULL) scene = &assets.default_room;
 #ifndef ESP_PLATFORM
     if (scene == NULL && variant != ROOM_DAY) scene = find_room(ROOM_DAY);
     room.scene_pending = false;
-#else
-    room.scene_pending = !exact && assets.scenes[variant].available;
 #endif
     if (!revised_phase && room.scene_image == scene) return;
     room.phase_set = true;
     room.variant = variant;
     if (revised_phase) room.painted[0] = '\0';
+#ifdef ESP_PLATFORM
+    const lv_image_dsc_t *previous = room.scene_image;
+#endif
     room.scene_image = scene;
     room.using_full_scene = scene != NULL;
-    if (scene != NULL) lv_image_set_src(room.background, scene);
+    lv_image_set_src(room.background, scene);
     visible(room.background, scene != NULL);
+#ifdef ESP_PLATFORM
+    if (previous != scene) release_scene(previous);
+#endif
     const bool dark = variant == ROOM_DARK;
     const lw_content_room_theme_t theme = lw_content_get()->home.theme;
     uint32_t tint = dark ? 0x231932 : 0xc77359;
@@ -629,6 +662,20 @@ static void drift_mote(void)
     if (next >= right || next <= left) room.mote_dx[i] = -room.mote_dx[i];
     room.mote_x[i] = next;
     lv_obj_set_x(room.mote[i], next);
+}
+
+static void breathe_pair(void)
+{
+    lv_obj_t *drawable = room.pose_ready ? lw_sprite_object(room.pair) : room.pair_image;
+    if (drawable == NULL) return;
+
+    static const int8_t offsets[] = {0, -1, 0, 1};
+    const int8_t offset = offsets[(lv_tick_get() % 3200u) / 800u];
+    /* Even assigning the same local style invalidates the sprite in LVGL. */
+    if (drawable == room.breathing_pair && offset == room.breathing_offset) return;
+    room.breathing_pair = drawable;
+    room.breathing_offset = offset;
+    lv_obj_set_style_translate_y(drawable, offset, 0);
 }
 
 static void motion_tick(lv_timer_t *timer)
@@ -681,24 +728,8 @@ static void motion_tick(lv_timer_t *timer)
                 ++room.pair_holds;
             }
         }
-        /* The clip only changes eight times a second, so between frames the pair
-         * is a still image. A one-pixel bob on a 3.2 s triangle gives the eye
-         * something moving at the render rate without touching the artwork.
-         * When the pack supplies a sprite, the pair is drawn by the sprite widget
-         * and room.pair_image is NULL - bobbing only that widget left the night
-         * room with nothing moving but the dust. */
-        lv_obj_t *pair_object = room.pair_image != NULL ? room.pair_image : lw_sprite_object(room.pair);
-        if (pair_object != NULL) {
-            const uint32_t period = 3200u;
-            const uint32_t phase = lv_tick_get() % period;
-            int32_t dy = 0;
-            if (phase < period / 4u) dy = 0;
-            else if (phase < period / 2u) dy = -1;
-            else if (phase < period * 3u / 4u) dy = 0;
-            else dy = 1;
-            lv_obj_set_style_translate_y(pair_object, dy, 0);
-        }
     }
+    breathe_pair();
     /* Motes drift in the moonlight too: at night they are the only thing that
      * keeps the room from looking like a screenshot. */
     drift_mote();
@@ -927,6 +958,9 @@ void lw_v51_room_unmount(void)
     }
     lw_v51_glass_clear();
     lv_obj_delete(room.container);
+#ifdef ESP_PLATFORM
+    release_scene(room.scene_image);
+#endif
     free(room.thumbnail_pixels);
     memset(&room, 0, sizeof(room));
 }
@@ -937,11 +971,12 @@ void lw_v51_room_shutdown(void)
     if (!assets.configured) return;
     if (assets.pack_ready) (void)lw_pack_registry_reset();
     for (unsigned i = 0; i < ROOM_VARIANTS; ++i) {
-        if (assets.scenes[i].image.data != NULL) lv_image_cache_drop(&assets.scenes[i].image);
 #ifdef ESP_PLATFORM
-        if (assets.scenes[i].pin != NULL) lw_file_cache_unborrow(assets.scene_cache, assets.scenes[i].pin);
-#endif
+        release_scene(&assets.scenes[i].image);
+#else
+        if (assets.scenes[i].image.data != NULL) lv_image_cache_drop(&assets.scenes[i].image);
         free(assets.scenes[i].allocated);
+#endif
     }
     if (assets.pair_cache != NULL && assets.pair_cache != assets.scene_cache) lw_file_cache_close(assets.pair_cache);
     if (assets.scene_cache != NULL) lw_file_cache_close(assets.scene_cache);

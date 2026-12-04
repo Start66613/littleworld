@@ -141,7 +141,7 @@ static void wifi_event_handler(void *arg, esp_event_base_t base, int32_t id, voi
         }
     } else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
         const ip_event_got_ip_t *info = data;
-        if (info == NULL || !s_associated) return;
+        if (info == NULL || info->ip_info.ip.addr == 0 || !s_associated) return;
         char ip[16];
         snprintf(ip, sizeof(ip), IPSTR, IP2STR(&info->ip_info.ip));
         if (!atomic_exchange(&s_link_up, true)) ++s_link_epoch;
@@ -324,12 +324,10 @@ void lw_net_esp_wifi_probe_connected(void)
     wifi_ap_record_t ap;
     memset(&ap, 0, sizeof(ap));
     if (esp_wifi_sta_get_ap_info(&ap) == ESP_OK && ap.ssid[0] != '\0') {
-        /* ap.ssid is a 32-byte field that may be exactly full, so it is not
-         * guaranteed to be NUL terminated. Copy at most 31 bytes and terminate
-         * explicitly; strncpy() trips -Wstringop-truncation with -Werror. */
+        /* Copy up to the full SSID length and terminate it in our buffer. */
         char ssid[LW_WIFI_SSID_MAX];
         unsigned n = 0;
-        while (n + 1u < (unsigned)sizeof(ssid) && n + 1u < (unsigned)sizeof(ap.ssid) && ap.ssid[n] != '\0') {
+        while (n + 1u < sizeof(ssid) && n < sizeof(ap.ssid) && ap.ssid[n] != '\0') {
             ssid[n] = (char)ap.ssid[n];
             n++;
         }
@@ -344,13 +342,13 @@ void lw_net_esp_wifi_probe_connected(void)
             snprintf(ip, sizeof(ip), IPSTR, IP2STR(&info.ip));
         }
         s_associated = true;
+        if (ip[0] == '\0') return;
         if (!atomic_exchange(&s_link_up, true)) ++s_link_epoch;
         s_request_generation = lw_services_wifi_generation(s_services);
         /* LINK_UP, not CONNECTED: this association belongs to a previous boot, so
          * there is no request generation of ours to match. Reporting it as a
          * completed request would be dropped by the model's generation check. */
         lw_services_wifi_report_link_up(s_services, ssid, ip, 0);
-        ESP_LOGW(TAG, "hosted slave already associated with '%s' (%s)", ssid, ip[0] != '\0' ? ip : "no address yet");
     }
 #endif
 }

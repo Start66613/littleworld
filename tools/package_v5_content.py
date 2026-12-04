@@ -27,6 +27,8 @@ ROOT = Path(__file__).resolve().parents[1]
 BASE_FONT = ROOT / "firmware/components/lw_ui/fonts/lw_font_22.c"
 FONT_LICENSE = BASE_FONT.with_name("OFL-WenKai.txt")
 FONT_HASH = "cd1a6fa39c4ea42fd8f4e289945789b0e510cf7016435640f8893cdad9b220f3"
+IME_FONT = ROOT / "dist/littleworld-v51-sd/littleworld/ime.ttf"
+IME_FONT_HASH = "0d61d6394349c3381c8a37bd86466fd1d3b66f0d9b8a616dcce101d969042343"
 FONT_LIMIT = 512 * 1024
 MAX_BYTES = 32768
 LETTER_BYTES = 12288
@@ -135,7 +137,6 @@ def add_font(out: Path, texts: str, font: Path) -> dict:
     size = output.stat().st_size
     if not 0 < size <= FONT_LIMIT:
         raise ConversionError(f"supplement font uses {size} bytes (limit {FONT_LIMIT})")
-    shutil.copyfile(FONT_LICENSE, out / "OFL-WenKai.txt")
     return {"glyphs_checked": len(required), "supplement_glyphs": len(additions), "font_bytes": size}
 
 
@@ -357,9 +358,15 @@ def convert(pack: Path, out: Path, font: Path) -> dict:
         raise ConversionError(f"content index uses {len(data)} bytes (limit {MAX_BYTES})")
     (out / "content.lwcx").write_bytes(data)
     coverage = add_font(out, "".join(texts), font)
+    ime_font = IME_FONT.read_bytes()
+    if hashlib.sha256(ime_font).hexdigest() != IME_FONT_HASH:
+        raise ConversionError("拼音输入字库校验失败，请从仓库恢复 dist/littleworld-v51-sd/littleworld/ime.ttf。")
+    (out / "ime.ttf").write_bytes(ime_font)
+    shutil.copyfile(FONT_LICENSE, out / "OFL-WenKai.txt")
     return {"content_bytes": len(data), "photos": dimensions, "letters": len(letters),
             "reminders": len(reminders), "memories": len(memories),
-            "gift_photos": len(gift_ids), "content_version": 3 if advanced else 2, **coverage}
+            "gift_photos": len(gift_ids), "content_version": 3 if advanced else 2,
+            "ime_font_bytes": len(ime_font), **coverage}
 
 
 def main() -> int:

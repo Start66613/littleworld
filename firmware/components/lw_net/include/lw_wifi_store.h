@@ -14,5 +14,5 @@ bool lw_wifi_store_save(const char *ssid, const char *password);
  * record does not fit the caller's buffers. */
 bool lw_wifi_store_load(char *ssid, size_t ssid_size, char *password, size_t password_size);
 
-/* Forgets the remembered network. Safe to call when nothing is stored. */
-void lw_wifi_store_erase(void);
+/* Forgets the remembered network. Returns false on a storage failure. */
+bool lw_wifi_store_erase(void);

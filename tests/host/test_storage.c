@@ -94,6 +94,22 @@ int main(int argc,char **argv)
     lw_file_cache_unborrow(c,ready);
     CHECK("last pin frees invalidated resident bytes",lw_file_cache_stats(c).resident_bytes==0);
 
+    /* A phase change detaches the old background but can reuse it while its
+     * bytes still fit. Motion reads must be able to evict the old phase. */
+    CHECK("two scene phases can be prefetched",
+          lw_file_cache_prefetch(c,"frames.dat",0,FRAME) &&
+          lw_file_cache_prefetch(c,"frames.dat",FRAME,FRAME) && idle(c));
+    const uint8_t *day=lw_file_cache_borrow_ready(c,"frames.dat",0,FRAME);
+    const uint8_t *night=lw_file_cache_borrow_ready(c,"frames.dat",FRAME,FRAME);
+    CHECK("both scene phases were ready",day && pattern(day,0) && night && pattern(night,1));
+    lw_file_cache_unborrow(c,day);
+    CHECK("motion frames fit after changing phases",
+          lw_file_cache_prefetch(c,"frames.dat",2*FRAME,FRAME) &&
+          lw_file_cache_prefetch(c,"frames.dat",3*FRAME,FRAME) && idle(c));
+    CHECK("old phase may be evicted while active pixels stay pinned",
+          lw_file_cache_borrow_ready(c,"frames.dat",0,FRAME)==NULL && night && pattern(night,1));
+    lw_file_cache_unborrow(c,night);
+
     CHECK("missing file returns failure",!lw_file_cache_read(c,"missing.dat",0,data,FRAME));
     CHECK("truncated frame fails",!lw_file_cache_read(c,"frames.dat",16*FRAME-4,data,FRAME));
     CHECK("32bit offset overflow rejected",!lw_file_cache_read(c,"frames.dat",UINT64_MAX,data,FRAME));

@@ -7,7 +7,8 @@
 typedef void (*lw_v51_ime_done_cb_t)(void *context, const char *text);
 
 /* Open a full-screen writing sheet over parent. `initial` may be NULL.
- * The sheet deletes itself; the callback runs on accept only. */
+ * The sheet deletes itself; the callback runs on accept only. Its text is
+ * valid for the duration of the callback. */
 void lw_v51_ime_open(lv_obj_t *parent, const char *initial, const char *hint,
                      lw_v51_ime_done_cb_t done, void *context);
 
@@ -23,4 +24,10 @@ lv_obj_t *lw_v51_ime_field(void);
 /* True when the typing font came from the card rather than the built-in subset. */
 bool lw_v51_ime_uses_card_font(void);
 
+/* Select a font for a displayed reminder title. */
+const lv_font_t *lw_v51_ime_display_font(const char *text);
+
 void lw_v51_ime_close(void);
+
+/* Release card font data after its widgets have been deleted. */
+void lw_v51_ime_reset(void);

@@ -20,7 +20,7 @@ typedef enum {
 } command_t;
 
 static struct {
-    lv_obj_t *overlay, *panel, *note, *summary, *password, *slider_label[2];
+    lv_obj_t *overlay, *panel, *heading, *note, *summary, *password, *slider_label[2];
     lv_obj_t *wifi_toggle, *scan_button, *disconnect_button, *forget_button, *sync_button, *password_toggle;
     lv_obj_t *list_title, *rows;
     lw_network_t drawn_networks[8];
@@ -192,7 +192,7 @@ static void slider(int y, unsigned volume)
 
 static void draw_controls(void)
 {
-    label(c.panel, "控制中心", &lw_font_28, 34, 25, 356, INK);
+    c.heading = label(c.panel, "控制中心", &lw_font_28, 34, 25, 356, INK);
     button(c.panel, "关闭", 438, 18, 92, 48, CLOSE, false);
     button(c.panel, "Wi-Fi", 34, 87, 130, 57, OPEN_WIFI, true);
     char status[80];
@@ -311,7 +311,7 @@ static void refresh_wifi(void)
 static void draw_wifi(void)
 {
     button(c.panel, "返回", 26, 18, 88, 48, BACK_CONTROLS, false);
-    label(c.panel, "Wi-Fi", &lw_font_28, 136, 27, 254, INK);
+    c.heading = label(c.panel, "Wi-Fi", &lw_font_28, 136, 27, 254, INK);
     button(c.panel, "关闭", 438, 18, 92, 48, CLOSE, false);
     c.summary = label(c.panel, "", &lw_font_18, 32, 86, 499, MUTED);
     c.list_title = label(c.panel, "", &lw_font_18, 32, 122, 294, MUTED);
@@ -364,7 +364,7 @@ static void draw_password(void)
     button(c.panel, "返回", 26, 18, 88, 48, BACK_WIFI, false);
     char name[33];
     display_ssid(name, c.selected);
-    label(c.panel, name, &lw_font_28, 136, 27, 286, INK);
+    c.heading = label(c.panel, name, &lw_font_28, 136, 27, 286, INK);
     button(c.panel, "关闭", 438, 18, 92, 48, CLOSE, false);
     c.password = lv_textarea_create(c.panel);
     lv_obj_set_pos(c.password, 29, 86);
@@ -378,7 +378,8 @@ static void draw_password(void)
     lv_obj_set_style_text_font(c.password, &lw_font_22, 0);
     lv_obj_set_style_bg_color(c.password, lv_color_hex(PAPER), 0);
     button(c.panel, "连接", 399, 154, 130, 48, CONNECT, true);
-    c.note = label(c.panel, "网络密码仅用于当前连接", &lw_font_18, 30, 168, 351, MUTED);
+    c.note = label(c.panel, c.system->backend.simulated ? "模拟连接，无需真实密码" : "连接成功后可保存密码",
+                   &lw_font_18, 30, 168, 351, MUTED);
     lv_obj_t *keypad = lv_keyboard_create(c.panel);
     lv_obj_set_align(keypad, LV_ALIGN_TOP_LEFT);
     lv_obj_set_pos(keypad, 25, 231);
@@ -392,14 +393,16 @@ static void draw_password(void)
 
 static void render(view_t view)
 {
+    const bool entering = c.heading == NULL || c.view != view;
     if (c.password) lv_textarea_set_text(c.password, "");
     lv_obj_clean(c.panel);
-    c.note = c.summary = c.password = NULL;
+    c.heading = c.note = c.summary = c.password = NULL;
     c.view = view;
     c.revision = c.system->revision;
     if (view == VIEW_CONTROLS) draw_controls();
     if (view == VIEW_WIFI) draw_wifi();
     if (view == VIEW_PASSWORD) draw_password();
+    if (entering) lw_v51_motion_enter(c.heading, LW_V51_MOTION_Y, -10, 140);
 }
 
 static void command(lv_event_t *event)
@@ -412,7 +415,6 @@ static void command(lv_event_t *event)
         if (ap->secured) {
             strcpy(c.selected, ap->ssid);
             render(VIEW_PASSWORD);
-            lw_v51_motion_enter(c.password, LW_V51_MOTION_Y, 8, 120);
         } else {
             bool started = lw_system_wifi_connect(c.system, index, "");
             refresh_wifi();
@@ -427,7 +429,6 @@ static void command(lv_event_t *event)
             (void)lw_system_wifi_scan(c.system);
         }
         render(VIEW_WIFI);
-        lw_v51_motion_enter(c.summary, LW_V51_MOTION_X, 10, 120);
         break;
     case BACK_WIFI: render(VIEW_WIFI); break;
     case BACK_CONTROLS: render(VIEW_CONTROLS); break;
@@ -448,11 +449,12 @@ static void command(lv_event_t *event)
         lw_system_wifi_disconnect(c.system, false);
         refresh_wifi();
         break;
-    case FORGET:
-        lw_system_wifi_disconnect(c.system, true);
+    case FORGET: {
+        const bool ok = lw_system_wifi_disconnect(c.system, true);
         refresh_wifi();
-        note("已忘记这个网络，下次开机不再自动连接");
+        note(ok ? "已清除自动连接记录" : "无法清除自动连接记录，请重试");
         break;
+    }
     case CONNECT:
         if (c.password != NULL) connect_password();
         break;
@@ -519,14 +521,8 @@ void lw_v51_controls_open(lv_obj_t *parent, lw_system_t *system, const lw_v51_co
     lv_obj_add_event_cb(c.overlay, dismiss_outside, LV_EVENT_CLICKED, NULL);
     lv_obj_add_event_cb(c.overlay, swipe_close, LV_EVENT_GESTURE, NULL);
     c.panel = box(c.overlay, 431, 46, 561, 508, PAPER, 24);
-    /* The panel used to sit at 90% opacity, which made every frame of the
- * entry slide re-blend the whole card against the room behind it. At
- * COVER the card draws once per frame instead of blending: same look on
- * the paper colour, a third of the cost. */
-    lv_obj_set_style_bg_opa(c.panel, LV_OPA_COVER, 0);
     lv_obj_add_flag(c.panel, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_GESTURE_BUBBLE);
     render(VIEW_CONTROLS);
-    lw_v51_motion_enter(c.panel, LW_V51_MOTION_Y, -14, 140);
 }
 
 void lw_v51_controls_refresh(void)

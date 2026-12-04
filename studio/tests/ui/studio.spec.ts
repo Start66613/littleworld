@@ -1,6 +1,7 @@
 import { test, expect } from "@playwright/test";
 import type { Page } from "@playwright/test";
 import path from "node:path";
+import { createHash } from "node:crypto";
 import { promises as fs } from "node:fs";
 import { unzipSync } from "fflate";
 
@@ -165,6 +166,10 @@ test("Studio 导出设备 ZIP，包含真实 LWPH、长信、提醒与字库", a
   expect(index).toContain("repeat=daily");
   expect(index.match(/[\u4e00-\u9fff]/g)!.length).toBeGreaterThan(3000);
   expect(entries["littleworld/content-font.bin"].length).toBeGreaterThan(0);
+  expect(createHash("sha256").update(entries["littleworld/ime.ttf"]).digest("hex")).toBe(
+    "0d61d6394349c3381c8a37bd86466fd1d3b66f0d9b8a616dcce101d969042343",
+  );
+  expect(entries["littleworld/OFL-WenKai.txt"].length).toBeGreaterThan(0);
   expect(
     Object.keys(entries).filter((name) => name.endsWith(".lwph")),
   ).toHaveLength(2);

@@ -153,14 +153,16 @@ void lw_system_link_up(lw_system_t *s,const char *ssid)
     s->wifi=LW_WIFI_CONNECTED;
     s->revision++;
 }
-void lw_system_wifi_disconnect(lw_system_t *s,bool forget)
+bool lw_system_wifi_disconnect(lw_system_t *s,bool forget)
 {
-    if (!s->backend.simulated && s->backend.wifi_disconnect) (void)s->backend.wifi_disconnect(s->backend.context,forget);
+    if (!s->backend.simulated && (!s->backend.wifi_disconnect ||
+        !s->backend.wifi_disconnect(s->backend.context, forget))) return false;
     s->ssid[0] = s->ip[0] = 0;
     s->network_ms = 0;
     s->wifi_issue = LW_WIFI_ISSUE_NONE;
-    s->wifi = s->wifi_enabled ? LW_WIFI_IDLE : LW_WIFI_OFF;
+    if (s->wifi != LW_WIFI_STARTING) s->wifi = s->wifi_enabled ? LW_WIFI_IDLE : LW_WIFI_OFF;
     ++s->revision;
+    return true;
 }
 void lw_system_tick(lw_system_t *s,uint32_t ms)
 {
