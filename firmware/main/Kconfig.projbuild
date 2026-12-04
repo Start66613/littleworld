@@ -167,3 +167,10 @@ menu "Little World diagnostics (build-time only)"
             armed point makes the firmware fail on purpose.
 
 endmenu
+
+config LW_V51_WIFI_AUTOTEST_SSID
+    string "Bench autotest access point"
+    default "XTU-STUDENT"
+    help
+        Access point the temporary Wi-Fi bring-up test joins. Only used when
+        LW_V51_WIFI_AUTOTEST is defined for the build.
