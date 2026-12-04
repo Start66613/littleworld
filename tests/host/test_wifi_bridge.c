@@ -346,6 +346,17 @@ static void test_remembered_network(void)
     check(!lw_wifi_store_load(ssid, 4, password, sizeof(password)),
           "a buffer that is too small is refused");
     check(!lw_wifi_store_save("", "x"), "an empty SSID is not stored");
+    const char *const full_ssid = "12345678901234567890123456789012";
+    const char *const full_password = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    check(lw_wifi_store_save(full_ssid, full_password), "the largest valid fields fit one record");
+    check(!lw_wifi_store_save("123456789012345678901234567890123", "long-network"),
+          "an overlong SSID cannot replace the record");
+    check(!lw_wifi_store_save("TestSecured",
+                              "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0"),
+          "an overlong password cannot replace the record");
+    check(lw_wifi_store_load(ssid, sizeof(ssid), password, sizeof(password)) &&
+              strcmp(ssid, full_ssid) == 0 && strcmp(password, full_password) == 0,
+          "rejected writes preserve both fields of the prior record");
 }
 
 static void test_forget_erases(void)
