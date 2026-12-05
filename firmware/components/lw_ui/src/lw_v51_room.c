@@ -42,11 +42,10 @@ enum {
     TODO_X = 749, TODO_Y = 442, TODO_W = 257, TODO_ROW_H = 31, TODO_LIMIT = 3,
     DOCK_X = 268, DOCK_Y = 506, DOCK_W = 474, DOCK_H = 57, DOCK_ITEM_W = 92,
     ROOM_MOTES = 3, ROOM_TICK_MS = 25, MOTE_STEP_MS = 75, PAIR_CACHE_FRAMES = 8,
-    WAVE_START_LIMIT_MS = 700, SCENE_POLL_MS = 100, SCENE_RETRY_MS = 3000
+    REACTION_START_LIMIT_MS = 700, SCENE_POLL_MS = 100, SCENE_RETRY_MS = 3000
 };
 
 typedef enum { ROOM_DAY, ROOM_DUSK, ROOM_DARK, ROOM_VARIANTS } room_variant_t;
-typedef enum { PAIR_IDLE, PAIR_WAVE, PAIR_REST } pose_t;
 
 typedef struct {
     lv_image_dsc_t image;
@@ -62,6 +61,9 @@ typedef struct {
 
 static const char *const room_files[] = {"daily-room-day.lwr", "daily-room.lwr", "daily-room-night.lwr"};
 static const char *const weekdays[] = {"周日", "周一", "周二", "周三", "周四", "周五", "周六"};
+static const char *const reaction_names[] = {
+    "couple.wave", "couple.look", "couple.fistbump", "couple.lean",
+};
 
 static const uint8_t *embedded_room;
 static size_t embedded_room_size;
@@ -80,7 +82,9 @@ static struct {
     lv_image_dsc_t default_room, default_pair;
     lw_file_cache_t *pair_cache;
     lw_file_cache_t *scene_cache;
-    const lw_clip_t *clips[3];
+    const lw_clip_t *idle_clip;
+    const lw_clip_t *reactions[sizeof(reaction_names) / sizeof(reaction_names[0])];
+    unsigned reaction_count;
 } assets;
 
 static struct {
@@ -110,8 +114,9 @@ static struct {
     uint32_t pair_holds;
     room_variant_t variant;
     lw_v51_glass_style_t glass_style;
-    pose_t pose, target_pose;
-    bool phase_set, tracking, glass, dock_open, using_full_scene, motion_suspended, pause, pose_ready;
+    const lw_clip_t *active_clip, *target_clip;
+    unsigned next_reaction;
+    bool phase_set, tracking, glass, dock_open, using_full_scene, motion_suspended, pause;
     bool scene_pending;
 } room;
 
@@ -256,18 +261,20 @@ static bool open_pair_pack(const char *root, const char *name)
 #endif
     if (lw_pack_registry_add(root, name, "v51", cache, &pack) == LW_PACK_OK) {
         const lw_clip_t *idle = pair_clip("couple.seated", &pack);
-        const lw_clip_t *wave = pair_clip("couple.wave", &pack);
-        const lw_clip_t *rest = pair_clip("couple.rest", &pack);
-#ifdef ESP_PLATFORM
-        (void)lw_pack_clip_read_ahead_only(idle);
-        (void)lw_pack_clip_read_ahead_only(wave);
-        (void)lw_pack_clip_read_ahead_only(rest);
-#endif
         if (idle != NULL && lw_pack_registry_register(PAIR_BYTES * 3u)) {
             assets.pair_cache = cache;
-            assets.clips[PAIR_IDLE] = idle;
-            assets.clips[PAIR_WAVE] = wave;
-            assets.clips[PAIR_REST] = rest;
+            assets.idle_clip = idle;
+#ifdef ESP_PLATFORM
+            (void)lw_pack_clip_read_ahead_only(idle);
+#endif
+            for (unsigned i = 0; i < sizeof(reaction_names) / sizeof(reaction_names[0]); ++i) {
+                const lw_clip_t *clip = pair_clip(reaction_names[i], &pack);
+                if (clip == NULL) continue;
+#ifdef ESP_PLATFORM
+                (void)lw_pack_clip_read_ahead_only(clip);
+#endif
+                assets.reactions[assets.reaction_count++] = clip;
+            }
             return true;
         }
         (void)lw_pack_registry_reset();
@@ -453,12 +460,14 @@ static bool inside(lv_point_t point, int x, int y, int w, int h)
     return point.x >= x && point.x < x + w && point.y >= y && point.y < y + h;
 }
 
-static void request_pose(pose_t target);
+static void request_pose(const lw_clip_t *clip);
 
-static void let_pair_wave(void)
+static void let_pair_react(void)
 {
-    if (room.pair != NULL && room.variant != ROOM_DARK && assets.clips[PAIR_WAVE] != NULL) {
-        request_pose(PAIR_WAVE);
+    if (room.pair != NULL && assets.reaction_count != 0 &&
+        room.target_clip == assets.idle_clip &&
+        (room.active_clip == NULL || room.active_clip == assets.idle_clip)) {
+        request_pose(assets.reactions[room.next_reaction]);
     }
     dispatch(LW_V51_ROOM_TOUCH);
 }
@@ -504,7 +513,7 @@ static void tap_at(lv_point_t at)
     } else if (inside(at, 849, 140, 165, 228)) {
         dispatch(LW_V51_ROOM_MEMOIR);
     } else if (inside(at, 400, 156, 230, 234)) {
-        let_pair_wave();
+        let_pair_react();
     } else if (inside(at, LW_V51_CLOCK_X, 0, LW_V51_CLOCK_W, 158)) {
         dispatch(LW_V51_ROOM_CLOCK);
     }
@@ -553,29 +562,30 @@ static room_variant_t variant_for(const lw_ui_clock_t *clock, bool night)
     return ROOM_DAY;
 }
 
-static bool paint_pose(void)
+static void advance_reaction(void)
 {
-    if (room.pair == NULL) return false;
-    if (room.pose_ready && room.pose == room.target_pose) return true;
-    const lw_clip_t *clip = assets.clips[room.target_pose];
-    if (clip == NULL && room.target_pose == PAIR_REST) clip = assets.clips[PAIR_IDLE];
-    if (!lw_sprite_play(room.pair, clip)) {
+    if (++room.next_reaction == assets.reaction_count) room.next_reaction = 0;
+}
+
+static void paint_pose(void)
+{
+    if (room.pair == NULL || room.active_clip == room.target_clip) return;
+    if (!lw_sprite_play(room.pair, room.target_clip)) {
         ++room.pair_holds;
-        return false;
+        return;
     }
-    room.pose = room.target_pose;
-    room.pose_ready = true;
+    room.active_clip = room.target_clip;
+    if (room.active_clip != assets.idle_clip) advance_reaction();
     room.pose_elapsed = 0;
     room.pose_updated = lv_tick_get();
     if (room.pair_image != NULL) visible(room.pair_image, false);
-    return true;
 }
 
-static void request_pose(pose_t target)
+static void request_pose(const lw_clip_t *clip)
 {
-    room.target_pose = target;
+    room.target_clip = clip;
     room.pose_requested = lv_tick_get();
-    (void)paint_pose();
+    paint_pose();
 }
 
 static void paint_scene(room_variant_t variant)
@@ -641,7 +651,7 @@ static void paint_scene(room_variant_t variant)
     lv_obj_set_style_bg_opa(room.next, dark ? LV_OPA_70 : LV_OPA_60, 0);
     lv_obj_set_style_bg_color(room.dock_handle, lv_color_hex(dark ? 0xe7c1a6 : 0x50352b), 0);
     lv_obj_set_style_bg_color(room.control_handle, lv_color_hex(dark ? 0xe7c1a6 : 0x583b32), 0);
-    if (revised_phase) request_pose(PAIR_IDLE);
+    if (revised_phase) request_pose(assets.idle_clip);
     else if (room.glass && room.painted[0] != '\0') {
         const uint16_t *pixels = scene == NULL ? NULL : (const uint16_t *)scene->data;
         lw_v51_glass_paint(room.painted, pixels, dark, room.glass_style);
@@ -666,7 +676,7 @@ static void drift_mote(void)
 
 static void breathe_pair(void)
 {
-    lv_obj_t *drawable = room.pose_ready ? lw_sprite_object(room.pair) : room.pair_image;
+    lv_obj_t *drawable = room.active_clip != NULL ? lw_sprite_object(room.pair) : room.pair_image;
     if (drawable == NULL) return;
 
     static const int8_t offsets[] = {0, -1, 0, 1};
@@ -701,16 +711,19 @@ static void motion_tick(lv_timer_t *timer)
         /* The scene keeps the same waking pose after dark. This is a desk
          * ornament, not a bedroom: falling asleep on the sofa read as the
          * room being switched off. */
-        request_pose(PAIR_IDLE);
+        request_pose(assets.idle_clip);
         room.pose_elapsed = 0;
         room.pose_updated = lv_tick_get();
     }
     if (room.pair != NULL) {
-        if (room.target_pose == PAIR_WAVE && room.pose != PAIR_WAVE &&
-            lv_tick_elaps(room.pose_requested) >= WAVE_START_LIMIT_MS) {
-            request_pose(PAIR_IDLE);
+        if (room.target_clip != assets.idle_clip && room.active_clip != room.target_clip &&
+            lv_tick_elaps(room.pose_requested) >= REACTION_START_LIMIT_MS) {
+            /* A missing frame must not block the next available reaction. */
+            advance_reaction();
+            request_pose(assets.idle_clip);
         }
-        if (paint_pose()) {
+        paint_pose();
+        if (room.active_clip != NULL) {
             const uint32_t now = lv_tick_get();
             uint32_t step = now - room.pose_updated;
             room.pose_updated = now;
@@ -718,13 +731,17 @@ static void motion_tick(lv_timer_t *timer)
             /* Night no longer changes the people: same clip, same rate. What
              * changes after dusk is the light in the room, not the pair. */
             const uint32_t elapsed = room.pose_elapsed + step;
-            if (room.pose == PAIR_WAVE && elapsed >= lw_sprite_duration(room.pair)) {
-                request_pose(PAIR_IDLE);
+            const uint32_t duration = lw_sprite_duration(room.pair);
+            /* Leave the reaction if an SD read stalls its playhead for too long. */
+            if (room.active_clip != assets.idle_clip &&
+                (elapsed >= duration ||
+                 lv_tick_elaps(room.pose_requested) >= duration + 2u * REACTION_START_LIMIT_MS)) {
+                if (room.target_clip != assets.idle_clip) request_pose(assets.idle_clip);
             } else if (lw_sprite_seek(room.pair, elapsed)) {
                 room.pose_elapsed = elapsed;
             } else {
                 /* Hold this playhead on an SD miss. Resuming at the wall
-                 * clock could skip the missing pose or strand a whole wave. */
+                 * clock could skip the missing pose or strand a whole reaction. */
                 ++room.pair_holds;
             }
         }
@@ -900,10 +917,13 @@ void lw_v51_room_set_dock(bool show)
 }
 
 bool lw_v51_room_dock_visible(void) { return room.dock_open; }
-bool lw_v51_room_has_pair(void) { return room.pose_ready || room.pair_image != NULL; }
+bool lw_v51_room_has_pair(void) { return room.active_clip != NULL || room.pair_image != NULL; }
 bool lw_v51_room_has_full_scene(void) { return room.using_full_scene; }
-bool lw_v51_room_is_waving(void) { return room.pose_ready && room.pose == PAIR_WAVE; }
-unsigned lw_v51_room_pair_frame(void) { return room.pose_ready ? lw_sprite_frame(room.pair) : 0; }
+const char *lw_v51_room_reaction_asset(void)
+{
+    return room.active_clip != NULL && room.active_clip != assets.idle_clip ? room.active_clip->asset_id : NULL;
+}
+unsigned lw_v51_room_pair_frame(void) { return room.active_clip != NULL ? lw_sprite_frame(room.pair) : 0; }
 uint32_t lw_v51_room_pair_holds(void) { return room.pair_holds; }
 
 /* The room keeps its entries inside the scene, so there is no widget per action.

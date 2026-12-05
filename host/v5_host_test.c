@@ -7,6 +7,7 @@
 
 #include "host_display.h"
 #include "host_runtime.h"
+#include "lw_assets.h"
 #include "lw_content.h"
 #include "lw_ui_clock.h"
 #include "lw_v5.h"
@@ -422,6 +423,76 @@ static void set_home_time(unsigned hour, unsigned minute)
     v5_host_test_advance(1100);
 }
 
+static bool room_reaction_is(const char *asset)
+{
+    const char *active = lw_v51_room_reaction_asset();
+    return active != NULL && strcmp(active, asset) == 0;
+}
+
+static const struct {
+    const char *name, *asset, *capture;
+} sofa_reactions[] = {
+    {"look", "v51.couple.look", "05c-couple-look"},
+    {"fistbump", "v51.couple.fistbump", "05d-couple-fistbump"},
+    {"lean", "v51.couple.lean", "05e-couple-lean"},
+};
+
+static unsigned sofa_fixture_mask(const char *selection)
+{
+    if (strcmp(selection, "full") == 0) return 7;
+    if (strcmp(selection, "sparse") == 0) return 5;
+    unsigned mask = 0;
+    for (;;) {
+        const size_t length = strcspn(selection, ",");
+        unsigned match = 0;
+        for (unsigned i = 0; i < sizeof(sofa_reactions) / sizeof(sofa_reactions[0]); ++i) {
+            const char *name = sofa_reactions[i].name;
+            if (strlen(name) == length && strncmp(selection, name, length) == 0) match = 1u << i;
+        }
+        if (match == 0 || (mask & match) != 0) return 0;
+        mask |= match;
+        if (selection[length] == '\0') return mask;
+        selection += length + 1;
+    }
+}
+
+static void wait_sofa_idle(void)
+{
+    /* LWPX allows 32 frames of up to 2 s each. Wait on the virtual clock. */
+    for (unsigned ms = 0; ms < 70000 && lw_v51_room_reaction_asset() != NULL; ms += 25) {
+        v5_host_test_advance(25);
+    }
+    expect(lw_v51_room_reaction_asset() == NULL, "sofa reaction returns to seated idle");
+}
+
+static void check_sofa_fixture(const char *out, const char *selection)
+{
+    const unsigned mask = sofa_fixture_mask(selection);
+    expect(mask != 0, "sofa fixture names an available test subset");
+    if (mask == 0) return;
+    for (unsigned i = 0; i < sizeof(sofa_reactions) / sizeof(sofa_reactions[0]); ++i) {
+        if (!(mask & (1u << i))) continue;
+        wait_sofa_idle();
+        tap(516, 342);
+        const char *asset = sofa_reactions[i].asset;
+        const lw_asset_spec_t *spec = lw_assets_find(asset);
+        const bool started = room_reaction_is(asset) && spec != NULL && spec->frames > 1;
+        expect(started, "sofa tap plays the next available reaction in order");
+        if (!started) continue;
+        const unsigned midpoint = spec->frames / 2;
+        for (unsigned ms = 0; ms < 70000 && room_reaction_is(asset) &&
+             lw_v51_room_pair_frame() < midpoint; ms += 25) {
+            v5_host_test_advance(25);
+        }
+        const bool reached = room_reaction_is(asset) && lw_v51_room_pair_frame() >= midpoint;
+        expect(reached, "sofa reaction reaches its middle frame");
+        if (reached) screenshot(out, sofa_reactions[i].capture);
+    }
+    wait_sofa_idle();
+    tap(516, 342);
+    expect(room_reaction_is("v51.couple.wave"), "sofa reaction order wraps back to the wave");
+}
+
 static void motion_feedback(void)
 {
     lv_obj_t *obj = lv_obj_create(lw_v5_root());
@@ -529,11 +600,23 @@ int v51_host_test(const char *root, const char *out, lw_system_t *system)
     control(LW_V5_BACK);
 
     tap(516, 342);
-    expect(lw_v51_room_is_waving(), "seated couple hotspot starts the wave pose");
+    expect(room_reaction_is("v51.couple.wave"), "seated couple hotspot starts the wave pose");
     const unsigned frame = lw_v51_room_pair_frame();
     v5_host_test_advance(360);
     expect(lw_v51_room_pair_frame() != frame, "seated couple wave advances real asset frames");
     screenshot(out, "05b-couple-wave");
+    const unsigned waving_frame = lw_v51_room_pair_frame();
+    tap(516, 342);
+    expect(room_reaction_is("v51.couple.wave") && lw_v51_room_pair_frame() > waving_frame,
+           "rapid sofa taps leave the current reaction playing");
+    const char *reaction_fixture = getenv("LW_TEST_SOFA_REACTIONS");
+    if (reaction_fixture != NULL) check_sofa_fixture(out, reaction_fixture);
+    v5_host_test_advance(1800);
+    tap(788, 242);
+    tap(516, 342);
+    expect(lw_v5_page() == LW_V5_NIGHT && lw_v51_room_reaction_asset() != NULL,
+           "the couple responds to sofa taps with the night lamp active");
+    tap(788, 242);
     swipe(512, 587, 0, -100);
     expect(lw_v51_room_dock_visible(), "bottom gesture reveals dock");
     screenshot(out, "05-dock");

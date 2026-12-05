@@ -31,7 +31,7 @@ void lw_v51_room_set_dock(bool visible);
 bool lw_v51_room_dock_visible(void);
 bool lw_v51_room_has_pair(void);
 bool lw_v51_room_has_full_scene(void);
-bool lw_v51_room_is_waving(void);
+const char *lw_v51_room_reaction_asset(void);
 unsigned lw_v51_room_pair_frame(void);
 uint32_t lw_v51_room_pair_holds(void);
 
