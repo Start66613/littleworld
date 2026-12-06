@@ -31,7 +31,7 @@ typedef enum { COUPLE, DOG, CAT, SLIME, DRAGON, ACTORS } actor_id_t;
 static const char *const backgrounds[] = {"courtyard-day.lwr", "courtyard-night.lwr"};
 
 static const struct { const char *name; int x, y; unsigned delay; } actors[] = {
-    {"couple", 544, 413, 7900},
+    {"couple", 565, 320, 7900},
     {"dog", 286, 450, 6500},
     {"cat", 775, 450, 5300},
     {"slime", 659, 504, 4600},
@@ -300,6 +300,8 @@ static void set_light(bool night)
     }
 }
 
+static void pet_reset(void);
+
 static void install_assets(const request_t *request)
 {
     for (unsigned i = 0; i < 2; ++i) {
@@ -334,6 +336,7 @@ static void install_assets(const request_t *request)
     set_light(court.night);
     court.dragon_wait = lv_tick_get();
     build_ambience();
+    pet_reset();
     court.ready = true;
 }
 
@@ -397,10 +400,164 @@ static void animate_flight(void)
     }
 }
 
+/* --- pets that wander the yard -------------------------------------------
+ * The three small creatures used to sit wherever the painting put them. Each
+ * one now settles, picks a spot - paving, bench seat, the window box - walks
+ * there, hops up when the spot is higher, and settles again. Only frames and
+ * positions change; no object is created or destroyed while the yard is up.
+ */
+typedef enum { PET_SETTLE, PET_WALK, PET_HOP } pet_mode_t;
+
+typedef struct {
+    int x, y;
+    int from_x, from_y, to_x, to_y;
+    pet_mode_t mode;
+    uint32_t started;
+    uint32_t wait_ms;
+    int8_t facing;
+    int8_t applied_facing;
+} pet_t;
+
+static pet_t s_pets[ACTORS];
+
+static const int k_ground[][2] = {{300, 470}, {405, 505}, {560, 500}, {700, 505},
+                                  {840, 470}, {252, 424}, {884, 424}};
+static const int k_seat[][2] = {{356, 338}, {468, 338}, {604, 338}, {694, 338}};
+static const int k_sill[][2] = {{112, 232}, {190, 232}};
+
+static unsigned pet_random(unsigned limit)
+{
+    static uint32_t seed = 0x9e3779b9u;
+    seed = seed * 1664525u + 1013904223u + lv_tick_get();
+    return limit ? (seed >> 9) % limit : 0u;
+}
+
+static void pet_reset(void)
+{
+    for (unsigned i = COUPLE; i < ACTORS; ++i) {
+        s_pets[i].x = actors[i].x;
+        s_pets[i].y = actors[i].y;
+        s_pets[i].from_x = s_pets[i].x;
+        s_pets[i].from_y = s_pets[i].y;
+        s_pets[i].to_x = s_pets[i].x;
+        s_pets[i].to_y = s_pets[i].y;
+        s_pets[i].mode = PET_SETTLE;
+        s_pets[i].started = lv_tick_get();
+        s_pets[i].wait_ms = 1400u + pet_random(2200u);
+        s_pets[i].facing = 1;
+        s_pets[i].applied_facing = 0;
+    }
+}
+
+static void pet_choose(actor_id_t id)
+{
+    pet_t *pet = &s_pets[id];
+    const unsigned roll = pet_random(100u);
+    const int(*spot)[2];
+    unsigned count;
+    if (roll < 58u) {
+        spot = k_ground;
+        count = (unsigned)(sizeof(k_ground) / sizeof(k_ground[0]));
+    } else if (roll < 86u) {
+        spot = k_seat;
+        count = (unsigned)(sizeof(k_seat) / sizeof(k_seat[0]));
+    } else {
+        spot = k_sill;
+        count = (unsigned)(sizeof(k_sill) / sizeof(k_sill[0]));
+    }
+    const unsigned pick = pet_random(count);
+    pet->from_x = pet->x;
+    pet->from_y = pet->y;
+    pet->to_x = spot[pick][0];
+    pet->to_y = spot[pick][1];
+    pet->facing = pet->to_x >= pet->x ? 1 : -1;
+    pet->started = lv_tick_get();
+    /* Anything more than a few pixels higher is a hop, not a walk. */
+    pet->mode = (pet->from_y - pet->to_y) > 18 ? PET_HOP : PET_WALK;
+}
+
+static bool pet_busy(actor_id_t id)
+{
+    return s_pets[id].mode != PET_SETTLE;
+}
+
+static int pet_x(actor_id_t id)
+{
+    return (id == CAT || id == DOG || id == SLIME) ? s_pets[id].x : actors[id].x;
+}
+
+static int pet_y(actor_id_t id)
+{
+    return (id == CAT || id == DOG || id == SLIME) ? s_pets[id].y : actors[id].y;
+}
+
+static void pet_mirror(actor_t *actor, pet_t *pet)
+{
+    if (actor->object == NULL) return;
+    if (pet->applied_facing == pet->facing) return;
+    pet->applied_facing = pet->facing;
+    lv_image_set_scale_x(actor->object, pet->facing < 0 ? -256 : 256);
+}
+
+static void animate_wander(actor_id_t id, actor_t *actor, const clip_t *clip)
+{
+    pet_t *pet = &s_pets[id];
+    const unsigned frames = clip->frames ? clip->frames : 1u;
+    const unsigned step = clip->frame_ms ? clip->frame_ms : 120u;
+    const uint32_t elapsed = lv_tick_elaps(pet->started);
+    unsigned frame = 0;
+    int rise = 0;
+
+    if (pet->mode == PET_SETTLE) {
+        /* A one pixel rise every so often keeps them from looking switched off. */
+        rise = (elapsed / 720u) % 2u == 0u ? 0 : 1;
+        if (elapsed >= pet->wait_ms) pet_choose(id);
+    } else if (pet->mode == PET_WALK) {
+        const int dx = pet->to_x - pet->from_x;
+        const int dy = pet->to_y - pet->from_y;
+        const unsigned distance = (unsigned)(dx < 0 ? -dx : dx) + (unsigned)(dy < 0 ? -dy : dy);
+        const unsigned duration = distance * 1000u / 52u;      /* about 52 px/s */
+        frame = (elapsed / step) % frames;
+        if (elapsed >= duration) {
+            pet->x = pet->to_x;
+            pet->y = pet->to_y;
+            pet->mode = PET_SETTLE;
+            pet->started = lv_tick_get();
+            pet->wait_ms = 2400u + pet_random(3200u);
+        } else {
+            pet->x = pet->from_x + (int)((long)dx * (long)elapsed / (long)duration);
+            pet->y = pet->from_y + (int)((long)dy * (long)elapsed / (long)duration);
+        }
+    } else {
+        const uint32_t duration = 620u;
+        if (elapsed >= duration) {
+            pet->x = pet->to_x;
+            pet->y = pet->to_y;
+            pet->mode = PET_SETTLE;
+            pet->started = lv_tick_get();
+            pet->wait_ms = 2600u + pet_random(2600u);
+        } else {
+            const long t = (long)elapsed;
+            const long span = (long)duration;
+            pet->x = pet->from_x + (int)((long)(pet->to_x - pet->from_x) * t / span);
+            /* a parabola reads as a hop and costs one multiply */
+            rise = (int)(4 * 30 * t * (span - t) / (span * span));
+            pet->y = pet->from_y + (int)((long)(pet->to_y - pet->from_y) * t / span);
+        }
+    }
+
+    pet_mirror(actor, pet);
+    pose(actor, clip, frame, pet->x, pet->y - rise);
+}
+
 static void animate_actor(actor_id_t id)
 {
     actor_t *actor = &court.actor[id];
     if (actor->object == NULL) return;
+    if ((id == CAT || id == DOG || id == SLIME) && !actor->reacting) {
+        animate_wander(id, actor, &actor->idle);
+        return;
+    }
     uint32_t elapsed = lv_tick_elaps(actor->last_motion);
     const clip_t *clip = actor->reacting && actor->tap.pixels != NULL ? &actor->tap : &actor->idle;
     const bool has_tap_clip = clip == &actor->tap;
@@ -413,7 +570,7 @@ static void animate_actor(actor_id_t id)
             const unsigned phase = elapsed <= 305 ? elapsed : 610 - elapsed;
             lift = (int)(phase * (id == SLIME ? 23u : 8u) / 305u);
         }
-        if (actor->reacting || (!court.night && id == COUPLE) || clip->frames > 1) {
+        if (actor->reacting || id == COUPLE || clip->frames > 1) {
             frame = (elapsed / clip->frame_ms) % clip->frames;
         } else if (!court.night && (id == CAT || id == DOG || id == SLIME)) {
             lift = elapsed > 240 && elapsed < 740 ? 1 : 0;
@@ -425,7 +582,7 @@ static void animate_actor(actor_id_t id)
     } else if (elapsed >= actors[id].delay + (court.night ? 3100u : 0u)) {
         actor->last_motion = lv_tick_get();
     }
-    pose(actor, clip, frame, actors[id].x, actors[id].y - lift);
+    pose(actor, clip, frame, pet_x(id), pet_y(id) - lift);
 }
 
 
@@ -561,7 +718,7 @@ static void tick(lv_timer_t *timer)
     bool reacting = false;
     for (unsigned i = COUPLE; i < DRAGON; ++i) {
         animate_actor((actor_id_t)i);
-        reacting |= court.actor[i].reacting;
+        reacting |= court.actor[i].reacting || pet_busy((actor_id_t)i);
     }
     if (court.heart_visible) {
         const uint32_t elapsed = lv_tick_elaps(court.heart_started);
