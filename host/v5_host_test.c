@@ -12,6 +12,7 @@
 #include "lw_ui_clock.h"
 #include "lw_v5.h"
 #include "lw_v51_controls.h"
+#include "lw_v51_courtyard.h"
 #include "lw_v51_gift.h"
 #include "lw_v51_motion.h"
 #include "lw_v51_room.h"
@@ -423,6 +424,49 @@ static void set_home_time(unsigned hour, unsigned minute)
     v5_host_test_advance(1100);
 }
 
+static void check_courtyard(const char *out)
+{
+    if (lw_v5_control(LW_V5_OPEN_COURTYARD) == NULL) {
+        tap(132, 98);
+        expect(lw_v5_page() == LW_V5_HOME, "older cards leave the room open at the window");
+        return;
+    }
+
+    control(LW_V5_OPEN_COURTYARD);
+    expect(lw_v5_page() == LW_V5_COURTYARD && lw_v51_courtyard_ready() &&
+           !lw_v51_courtyard_is_night(), "room window opens the daytime courtyard");
+    screenshot(out, "18-courtyard-day");
+
+    tap(785, 78);
+    expect(lw_v51_courtyard_is_night(), "wall lantern switches the courtyard to night");
+    screenshot(out, "19-courtyard-night");
+    tap(785, 78);
+    expect(!lw_v51_courtyard_is_night(), "wall lantern restores daylight");
+
+    tap(286, 416);
+    screenshot(out, "20-courtyard-puppy");
+    v5_host_test_advance(720);
+    tap(965, 245);
+    expect(lw_v51_courtyard_dragon_visible(), "gate calls the dragon");
+    v5_host_test_advance(4200);
+    screenshot(out, "21-courtyard-dragon");
+    v5_host_test_advance(15000);
+    expect(!lw_v51_courtyard_dragon_visible(), "dragon leaves after crossing the courtyard");
+
+    tap(150, 100);
+    expect(lw_v5_page() == LW_V5_HOME && !lw_v51_courtyard_ready(),
+           "courtyard window returns to the room and releases outdoor assets");
+
+    tap(788, 242);
+    control(LW_V5_OPEN_COURTYARD);
+    expect(lw_v5_page() == LW_V5_COURTYARD && lw_v51_courtyard_is_night(),
+           "courtyard enters at night from the dark room");
+    tap(82, 567);
+    expect(lw_v5_page() == LW_V5_NIGHT, "courtyard back button restores the dark room");
+    tap(788, 242);
+    expect(lw_v5_page() == LW_V5_HOME, "night lamp remains usable after returning indoors");
+}
+
 static bool room_reaction_is(const char *asset)
 {
     const char *active = lw_v51_room_reaction_asset();
@@ -465,6 +509,42 @@ static void wait_sofa_idle(void)
     expect(lw_v51_room_reaction_asset() == NULL, "sofa reaction returns to seated idle");
 }
 
+static void check_lean_timing(const char *out, const char *asset)
+{
+    unsigned elapsed = 0;
+    while (elapsed < 900 && room_reaction_is(asset) && lw_v51_room_pair_frame() < 6) {
+        v5_host_test_advance(25);
+        elapsed += 25;
+    }
+    expect(room_reaction_is(asset) && lw_v51_room_pair_frame() == 6,
+           "lean eases in and reaches the shoulder");
+    screenshot(out, "05e-lean-on-shoulder");
+    v5_host_test_advance(1500);
+    expect(room_reaction_is(asset) && lw_v51_room_pair_frame() == 6,
+           "lean holds the shoulder pose for at least one and a half seconds");
+    tap(516, 342);
+    expect(room_reaction_is(asset) && lw_v51_room_pair_frame() == 6,
+           "a second tap leaves the shoulder hold in progress");
+    v5_host_test_advance(400);
+    const unsigned frame = lw_v51_room_pair_frame();
+    expect(room_reaction_is(asset) && frame >= 8 && frame <= 11,
+           "lean straightens gradually through the recovery frames");
+    screenshot(out, "05f-lean-release");
+}
+
+static void check_wave_timing(void)
+{
+    uint32_t seen = 0;
+    for (unsigned ms = 0; ms < 1100 && room_reaction_is("v51.couple.wave"); ms += 25) {
+        const unsigned frame = lw_v51_room_pair_frame();
+        if (frame < 32) seen |= UINT32_C(1) << frame;
+        v5_host_test_advance(25);
+    }
+    expect((seen & (7u << 7)) == 0 && (seen & (1u << 6)) && (seen & (1u << 11)),
+           "wave goes from a short raised-hand gesture into the lowering motion");
+    expect(lw_v51_room_reaction_asset() == NULL, "short wave returns to seated idle");
+}
+
 static void check_sofa_fixture(const char *out, const char *selection)
 {
     const unsigned mask = sofa_fixture_mask(selection);
@@ -479,6 +559,10 @@ static void check_sofa_fixture(const char *out, const char *selection)
         const bool started = room_reaction_is(asset) && spec != NULL && spec->frames > 1;
         expect(started, "sofa tap plays the next available reaction in order");
         if (!started) continue;
+        if (i == 2 && getenv("LW_TEST_SOFA_TIMING") != NULL) {
+            check_lean_timing(out, asset);
+            continue;
+        }
         const unsigned midpoint = spec->frames / 2;
         for (unsigned ms = 0; ms < 70000 && room_reaction_is(asset) &&
              lw_v51_room_pair_frame() < midpoint; ms += 25) {
@@ -491,6 +575,7 @@ static void check_sofa_fixture(const char *out, const char *selection)
     wait_sofa_idle();
     tap(516, 342);
     expect(room_reaction_is("v51.couple.wave"), "sofa reaction order wraps back to the wave");
+    if (getenv("LW_TEST_SOFA_TIMING") != NULL) check_wave_timing();
 }
 
 static void motion_feedback(void)
@@ -595,6 +680,7 @@ int v51_host_test(const char *root, const char *out, lw_system_t *system)
     expect(lw_v5_page() == LW_V5_NIGHT, "lamp brings the room into night mode");
     tap(788, 242);
     expect(lw_v5_page() == LW_V5_HOME, "lamp restores daytime room");
+    check_courtyard(out);
     tap(660, 64);
     expect(lw_v5_page() == LW_V5_SETTINGS, "clock opens date and time settings");
     control(LW_V5_BACK);
