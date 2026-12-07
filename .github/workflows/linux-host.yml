@@ -4,6 +4,7 @@ on:
     branches:
       - main
       - 'codex/**'
+      - 'feature/v52-living-weather'
       - 'release/v5-anniversary-edition'
       - 'release/v5-1-our-little-home'
     paths:
