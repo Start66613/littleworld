@@ -2,7 +2,7 @@
 #pragma once
 #include <stdbool.h>
 #include <stdint.h>
-#include "lw_services.h"
+typedef struct lw_services lw_services_t;
 
 typedef enum {
     LW_WEATHER_UNKNOWN, LW_WEATHER_CLEAR, LW_WEATHER_CLOUDY,

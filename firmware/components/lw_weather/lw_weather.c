@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MIT */
 #include "lw_weather.h"
+#include "lw_services.h"
 #include "sdkconfig.h"
 #include <string.h>
 #if CONFIG_LW_NET_WIFI_ENABLE && CONFIG_MBEDTLS_CERTIFICATE_BUNDLE
@@ -161,7 +162,13 @@ static void worker(void *arg)
         if (!online) {
             was_online=false; last.online=false; last.status=LW_WEATHER_WAIT_NETWORK; publish(&last);
         } else {
-            if (!was_online || strcmp(last_ip,net.ip) || strcmp(last_ssid,net.ssid)) {
+            bool changed_network = strcmp(last_ip,net.ip) || strcmp(last_ssid,net.ssid);
+            if (!was_online || changed_network) {
+                if (changed_network) {
+                    /* Never present the old city's data as the current location. */
+                    last.valid=false;
+                    last.kind=LW_WEATHER_UNKNOWN;
+                }
                 have_location=false; next_at=0; retry=RETRY_MIN;
                 memcpy(last_ip,net.ip,sizeof(last_ip));
                 memcpy(last_ssid,net.ssid,sizeof(last_ssid));
