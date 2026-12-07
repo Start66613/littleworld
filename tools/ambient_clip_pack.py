@@ -129,10 +129,20 @@ def main():
     ap.add_argument("--feather", type=int, default=6)
     ap.add_argument("--anchor", default="top-left", choices=("top-left", "bottom-center", "center"))
     ap.add_argument("--pad", type=int, default=0, help="extra pixels around the union box")
+    ap.add_argument("--crop", default="",
+                    help="x0,y0,x1,y1 in patch coordinates. Overrides the measured union box; "
+                         "use it when a neighbouring animated object must not be covered")
     a = ap.parse_args()
 
     origin = tuple(int(v) for v in a.origin.split(","))
     holes = [tuple(int(v) for v in h.split(",")) for h in a.hole]
+
+    # The LWFA record key field is 12 bytes and the firmware compares it with
+    # strcmp, so a longer key would be silently truncated and the clip would
+    # never be found at run time.
+    if len(a.key.encode("ascii")) > 12:
+        raise SystemExit(f"key {a.key!r} is {len(a.key)} characters; the LWFA record "
+                         f"field holds at most 12")
 
     frames, durations, (pw, ph) = read_animation(a.clip)
     total_source_ms = sum(durations)
@@ -159,11 +169,19 @@ def main():
         box = (int(xs.min()), int(ys.min()), int(xs.max()) + 1, int(ys.max()) + 1)
         union = box if union is None else (min(union[0], box[0]), min(union[1], box[1]),
                                             max(union[2], box[2]), max(union[3], box[3]))
-    if union is None:
+    if union is None and not a.crop:
         raise SystemExit("no frame differs from the first frame: nothing to animate")
 
-    ux0 = max(0, union[0] - a.pad); uy0 = max(0, union[1] - a.pad)
-    ux1 = min(pw, union[2] + a.pad); uy1 = min(ph, union[3] + a.pad)
+    if a.crop:
+        cx0, cy0, cx1, cy1 = [int(v) for v in a.crop.split(",")]
+        ux0, uy0, ux1, uy1 = cx0, cy0, cx1, cy1
+        measured_union = union
+    else:
+        ux0 = max(0, union[0] - a.pad); uy0 = max(0, union[1] - a.pad)
+        ux1 = min(pw, union[2] + a.pad); uy1 = min(ph, union[3] + a.pad)
+        measured_union = union
+    if not (0 <= ux0 < ux1 <= pw and 0 <= uy0 < uy1 <= ph):
+        raise SystemExit(f"crop {ux0},{uy0},{ux1},{uy1} is outside the {pw}x{ph} patch")
     cw, ch = ux1 - ux0, uy1 - uy0
     if cw > MAX_CLIP_W or ch > MAX_CLIP_H:
         raise SystemExit(f"clip {cw}x{ch} exceeds the {MAX_CLIP_W}x{MAX_CLIP_H} limit")
@@ -220,7 +238,9 @@ def main():
         "source_canvas": [pw, ph],
         "scene_origin": list(origin),
         "scene_position": [origin[0] + ux0, origin[1] + uy0],
-        "union_change_box_in_patch": [ux0, uy0, ux1, uy1],
+        "crop_box_in_patch": [ux0, uy0, ux1, uy1],
+        "crop_is_explicit": bool(a.crop),
+        "measured_union_change_box_in_patch": list(measured_union) if measured_union else None,
         "clip_size": [cw, ch],
         "frames": n,
         "kept_source_frames": kept,
