@@ -1,0 +1,23 @@
+{
+  "job_id": "job_3c5416e2c0f848c891133c821b455062",
+  "status": "success",
+  "outputs": [
+    {
+      "output_key": "primary",
+      "role": "primary",
+      "media_type": "image",
+      "mime_type": "image/webp",
+      "path": "D:\\LittleWorld-V5-Anniversary\\private\\courtyard-2026-12-06\\motion-v2\\girl-idle-night\\meowa_animation-job_3c54\\01_primary.webp",
+      "rendering_mode": "smooth"
+    },
+    {
+      "output_key": "auxiliary:baked_patch_path:0",
+      "role": "alternate",
+      "media_type": "image",
+      "mime_type": "image/webp",
+      "path": "D:\\LittleWorld-V5-Anniversary\\private\\courtyard-2026-12-06\\motion-v2\\girl-idle-night\\meowa_animation-job_3c54\\02_auxiliary_baked_patch_path_0.webp",
+      "rendering_mode": "smooth"
+    }
+  ],
+  "workflow_name": "meowa_animation"
+}

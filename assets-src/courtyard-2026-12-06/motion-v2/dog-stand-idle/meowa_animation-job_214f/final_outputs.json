@@ -1,0 +1,23 @@
+{
+  "job_id": "job_214f67e25bfb44d0b9d88401b423671b",
+  "status": "success",
+  "outputs": [
+    {
+      "output_key": "output:0",
+      "role": "primary",
+      "media_type": "image",
+      "mime_type": "image/webp",
+      "path": "D:\\LittleWorld-V5-Anniversary\\private\\courtyard-2026-12-06\\motion-v2\\dog-stand-idle\\meowa_animation-job_214f\\01_output_0.webp",
+      "rendering_mode": "smooth"
+    },
+    {
+      "output_key": "output:1",
+      "role": "alternate",
+      "media_type": "image",
+      "mime_type": "image/webp",
+      "path": "D:\\LittleWorld-V5-Anniversary\\private\\courtyard-2026-12-06\\motion-v2\\dog-stand-idle\\meowa_animation-job_214f\\02_output_1.webp",
+      "rendering_mode": "smooth"
+    }
+  ],
+  "workflow_name": "meowa_animation"
+}
