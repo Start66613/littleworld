@@ -7,7 +7,7 @@
 typedef enum {
     LW_V51_ROOM_ALBUM, LW_V51_ROOM_MEMOIR, LW_V51_ROOM_LETTER, LW_V51_ROOM_REMINDERS,
     LW_V51_ROOM_CLOCK, LW_V51_ROOM_NIGHT, LW_V51_ROOM_CONTROL, LW_V51_ROOM_SETTINGS,
-    LW_V51_ROOM_TOUCH
+    LW_V51_ROOM_TOUCH, LW_V51_ROOM_COURTYARD
 } lw_v51_room_action_t;
 
 typedef enum {
@@ -17,7 +17,7 @@ typedef enum {
 void lw_v51_room_set_embedded(const uint8_t *room, size_t room_bytes,
                              const uint8_t *pair, size_t pair_bytes);
 void lw_v51_room_set_fallback_root(const char *root);
-bool lw_v51_room_mount(lv_obj_t *parent, const char *resource_root,
+bool lw_v51_room_mount(lv_obj_t *parent, const char *resource_root, bool courtyard_available,
                        void (*action)(lw_v51_room_action_t));
 void lw_v51_room_tick(const lw_ui_clock_t *clock, bool night);
 void lw_v51_room_pause(bool pause);

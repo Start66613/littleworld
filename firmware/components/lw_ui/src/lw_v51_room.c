@@ -41,7 +41,9 @@ enum {
     FRAME_X = 423, FRAME_Y = 63, FRAME_W = 87, FRAME_H = 75,
     TODO_X = 749, TODO_Y = 442, TODO_W = 257, TODO_ROW_H = 31, TODO_LIMIT = 3,
     DOCK_X = 268, DOCK_Y = 506, DOCK_W = 474, DOCK_H = 57, DOCK_ITEM_W = 92,
-    ROOM_MOTES = 3, ROOM_TICK_MS = 25, MOTE_STEP_MS = 75, PAIR_CACHE_FRAMES = 8,
+    WINDOW_X = 34, WINDOW_Y = 12, WINDOW_W = 196, WINDOW_H = 175,
+    ROOM_MOTES = 3, ROOM_IDLE_TICK_MS = 25, ROOM_REACTION_TICK_MS = 16,
+    MOTE_TICK_MS = 25, PAIR_CACHE_FRAMES = 8,
     REACTION_START_LIMIT_MS = 700, SCENE_POLL_MS = 100, SCENE_RETRY_MS = 3000
 };
 
@@ -84,6 +86,7 @@ static struct {
     lw_file_cache_t *scene_cache;
     const lw_clip_t *idle_clip;
     const lw_clip_t *reactions[sizeof(reaction_names) / sizeof(reaction_names[0])];
+    lw_clip_t wave, lean;
     unsigned reaction_count;
 } assets;
 
@@ -95,7 +98,7 @@ static struct {
     uint16_t *thumbnail_pixels;
     lv_timer_t *motion;
     lw_sprite_t *pair;
-    lv_obj_t *proxy[LW_V51_ROOM_TOUCH + 1];
+    lv_obj_t *proxy[LW_V51_ROOM_COURTYARD + 1];
     /* A few motes drifting through the window light. Three 3 px dots cost a
      * handful of dirty pixels per tick, but they are what tells the eye the
      * room is alive even when the two of them are sitting still. */
@@ -117,7 +120,7 @@ static struct {
     const lw_clip_t *active_clip, *target_clip;
     unsigned next_reaction;
     bool phase_set, tracking, glass, dock_open, using_full_scene, motion_suspended, pause;
-    bool scene_pending;
+    bool scene_pending, courtyard_available;
 } room;
 
 static void *pixel_alloc(size_t bytes)
@@ -248,6 +251,46 @@ static const lw_clip_t *pair_clip(const char *name, const lw_pack_t *pack)
     return NULL;
 }
 
+static const lw_clip_t *time_reaction(const char *name, const lw_clip_t *source)
+{
+    static const uint16_t wave_source_ms[] = {
+        100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100,
+    };
+    static const uint16_t lean_source_ms[] = {
+        102, 101, 102, 101, 102, 101, 102, 101, 102, 102, 101, 102, 101, 102, 101, 102,
+    };
+    /* The shipped wave reads as a shrug while both forearms are stretched
+     * outward. Keep the lift, the small gesture by their faces, and the return. */
+    static const uint16_t wave_frames[] = {0, 2, 3, 4, 5, 6, 10, 11, 12, 13, 14, 15};
+    static const uint16_t wave_ms[] = {65, 85, 90, 90, 100, 105, 105, 120, 95, 90, 80, 130};
+    /* Frame 6 is the settled cheek-to-temple contact. Keep the approach and
+     * release around it, including the blink and the easing back to neutral. */
+    static const uint16_t lean_ms[] = {
+        70, 85, 101, 110, 125, 170, 1820, 145, 110, 125, 115, 120, 75, 40, 30, 30,
+    };
+    _Static_assert(sizeof(wave_frames) == sizeof(wave_ms), "one delay per wave frame");
+    _Static_assert(sizeof(lean_source_ms) == sizeof(lean_ms), "one delay per lean frame");
+
+    /* Match the reviewed clips' source timing so alternate card packs can
+     * continue using their own choreography. The LWPX loader uses sequential
+     * source indices for every clip. */
+    if (source->count != sizeof(wave_source_ms) / sizeof(wave_source_ms[0]) || source->loop) return source;
+    if (strcmp(name, "couple.wave") == 0 &&
+        memcmp(source->duration_ms, wave_source_ms, sizeof(wave_source_ms)) == 0) {
+        assets.wave = (lw_clip_t){
+            source->asset_id, wave_frames, wave_ms, sizeof(wave_frames) / sizeof(wave_frames[0]), false,
+        };
+        return &assets.wave;
+    }
+    if (strcmp(name, "couple.lean") == 0 &&
+        memcmp(source->duration_ms, lean_source_ms, sizeof(lean_source_ms)) == 0) {
+        assets.lean = *source;
+        assets.lean.duration_ms = lean_ms;
+        return &assets.lean;
+    }
+    return source;
+}
+
 static bool open_pair_pack(const char *root, const char *name)
 {
     if (root == NULL || root[0] == '\0') return false;
@@ -273,7 +316,7 @@ static bool open_pair_pack(const char *root, const char *name)
 #ifdef ESP_PLATFORM
                 (void)lw_pack_clip_read_ahead_only(clip);
 #endif
-                assets.reactions[assets.reaction_count++] = clip;
+                assets.reactions[assets.reaction_count++] = time_reaction(reaction_names[i], clip);
             }
             return true;
         }
@@ -461,6 +504,7 @@ static bool inside(lv_point_t point, int x, int y, int w, int h)
 }
 
 static void request_pose(const lw_clip_t *clip);
+static void breathe_pair(void);
 
 static void let_pair_react(void)
 {
@@ -504,7 +548,9 @@ static void tap_at(lv_point_t at)
             return;
         }
     }
-    if (inside(at, 401, 126, 130, 30) || inside(at, 969, 61, 51, 78)) {
+    if (room.courtyard_available && inside(at, WINDOW_X, WINDOW_Y, WINDOW_W, WINDOW_H)) {
+        dispatch(LW_V51_ROOM_COURTYARD);
+    } else if (inside(at, 401, 126, 130, 30) || inside(at, 969, 61, 51, 78)) {
         dispatch(LW_V51_ROOM_ALBUM);
     } else if (inside(at, 745, 108, 94, 254)) {
         dispatch(LW_V51_ROOM_NIGHT);
@@ -575,7 +621,14 @@ static void paint_pose(void)
         return;
     }
     room.active_clip = room.target_clip;
-    if (room.active_clip != assets.idle_clip) advance_reaction();
+    breathe_pair();
+    if (room.active_clip != assets.idle_clip) {
+        advance_reaction();
+    } else if (assets.reaction_count != 0) {
+        /* Give the SD worker the next opening pose while the pair is idle.
+         * A tap can then start without waiting for a cold frame read. */
+        (void)lw_sprite_prefetch_head(assets.reactions[room.next_reaction]);
+    }
     room.pose_elapsed = 0;
     room.pose_updated = lv_tick_get();
     if (room.pair_image != NULL) visible(room.pair_image, false);
@@ -585,6 +638,11 @@ static void request_pose(const lw_clip_t *clip)
 {
     room.target_clip = clip;
     room.pose_requested = lv_tick_get();
+    /* Poll ready reaction frames near display cadence. Idle art and motes
+     * retain their own slower timing and do not drive extra redraws. */
+    if (room.motion != NULL) {
+        lv_timer_set_period(room.motion, clip == assets.idle_clip ? ROOM_IDLE_TICK_MS : ROOM_REACTION_TICK_MS);
+    }
     paint_pose();
 }
 
@@ -660,8 +718,12 @@ static void paint_scene(room_variant_t variant)
 
 static void drift_mote(void)
 {
-    if (lv_tick_elaps(room.mote_updated) < MOTE_STEP_MS / ROOM_MOTES) return;
-    room.mote_updated = lv_tick_get();
+    const uint32_t now = lv_tick_get();
+    const uint32_t elapsed = now - room.mote_updated;
+    if (elapsed < MOTE_TICK_MS) return;
+    /* Keep drift speed independent of the reaction timer, and do not play
+     * catch-up after the room has been asleep or blocked by a render. */
+    room.mote_updated = elapsed < 2 * MOTE_TICK_MS ? room.mote_updated + MOTE_TICK_MS : now;
     const unsigned i = room.mote_index;
     room.mote_index = (i + 1) % ROOM_MOTES;
     /* Only one tiny rectangle moves per refresh. Dots stay confined to
@@ -680,7 +742,10 @@ static void breathe_pair(void)
     if (drawable == NULL) return;
 
     static const int8_t offsets[] = {0, -1, 0, 1};
-    const int8_t offset = offsets[(lv_tick_get() % 3200u) / 800u];
+    /* Reaction poses already carry their own movement. Keep their source
+     * anchor fixed, including when holding a pose beside the sofa. */
+    const bool reacting = room.active_clip != NULL && room.active_clip != assets.idle_clip;
+    const int8_t offset = reacting ? 0 : offsets[(lv_tick_get() % 3200u) / 800u];
     /* Even assigning the same local style invalidates the sprite in LVGL. */
     if (drawable == room.breathing_pair && offset == room.breathing_offset) return;
     room.breathing_pair = drawable;
@@ -727,7 +792,7 @@ static void motion_tick(lv_timer_t *timer)
             const uint32_t now = lv_tick_get();
             uint32_t step = now - room.pose_updated;
             room.pose_updated = now;
-            if (step > 2 * ROOM_TICK_MS) step = 2 * ROOM_TICK_MS;
+            if (step > 2 * ROOM_IDLE_TICK_MS) step = 2 * ROOM_IDLE_TICK_MS;
             /* Night no longer changes the people: same clip, same rate. What
              * changes after dusk is the light in the room, not the pair. */
             const uint32_t elapsed = room.pose_elapsed + step;
@@ -766,11 +831,13 @@ void lw_v51_room_set_fallback_root(const char *root)
     fallback_root = root;
 }
 
-bool lw_v51_room_mount(lv_obj_t *parent, const char *root, void (*action)(lw_v51_room_action_t))
+bool lw_v51_room_mount(lv_obj_t *parent, const char *root, bool courtyard_available,
+                       void (*action)(lw_v51_room_action_t))
 {
     if (parent == NULL || room.container != NULL) return false;
     configure_assets(root);
     room.action = action;
+    room.courtyard_available = courtyard_available;
     room.glass_style = LW_V51_GLASS_REFRACTED;
     room.container = panel(parent, 0, 0, ROOM_W, ROOM_H, 0x805742, LV_OPA_COVER, 0);
     lv_obj_add_flag(room.container, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_PRESS_LOCK);
@@ -813,10 +880,15 @@ bool lw_v51_room_mount(lv_obj_t *parent, const char *root, void (*action)(lw_v51
             lw_sprite_set_read_ahead(room.pair, 3);
         }
     }
+    if (courtyard_available) {
+        lv_obj_t *entry = panel(room.container, 93, 154, 77, 28, 0x392b2a, LV_OPA_70, 10);
+        lv_obj_t *label = text(entry, "去外面", &lw_font_18, 4, 3, 69, 0xfff0da);
+        lv_obj_set_style_text_align(label, LV_TEXT_ALIGN_CENTER, 0);
+    }
     build_todo();
     build_dock();
     room.todo_count = TODO_LIMIT + 1; /* Force the first update for the empty state too. */
-    room.motion = lv_timer_create(motion_tick, ROOM_TICK_MS, NULL);
+    room.motion = lv_timer_create(motion_tick, ROOM_IDLE_TICK_MS, NULL);
     return true;
 }
 
@@ -933,7 +1005,7 @@ uint32_t lw_v51_room_pair_holds(void) { return room.pair_holds; }
  * that matches the hit test in tap_at(). */
 lv_obj_t *lw_v51_room_control(lw_v51_room_action_t action)
 {
-    if (action < LW_V51_ROOM_ALBUM || action > LW_V51_ROOM_TOUCH) return NULL;
+    if (action < LW_V51_ROOM_ALBUM || action > LW_V51_ROOM_COURTYARD) return NULL;
     if (room.container == NULL) return NULL;
     if (room.proxy[action] == NULL) {
         int x = 0, y = 0, w = 0, h = 0;
@@ -954,6 +1026,10 @@ lv_obj_t *lw_v51_room_control(lw_v51_room_action_t action)
             x = DOCK_X + 7 + 4 * DOCK_ITEM_W; y = DOCK_Y; w = DOCK_ITEM_W; h = DOCK_H;
             break;
         case LW_V51_ROOM_TOUCH: x = 462; y = 565; w = 100; h = 35; break;
+        case LW_V51_ROOM_COURTYARD:
+            if (!room.courtyard_available) return NULL;
+            x = WINDOW_X; y = WINDOW_Y; w = WINDOW_W; h = WINDOW_H;
+            break;
         default: return NULL;
         }
         lv_obj_t *proxy = lv_obj_create(room.container);

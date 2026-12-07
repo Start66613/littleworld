@@ -22,26 +22,57 @@ LV_FONT_DECLARE(lw_font_22);
 enum {
     WIDTH = 1024, HEIGHT = 600, ROOM_HEADER = 16,
     ROOM_SIZE = ROOM_HEADER + WIDTH * HEIGHT * 2,
-    PACK_HEADER = 16, PACK_RECORD = 32, PACK_LIMIT = 4 * 1024 * 1024,
-    PATH_LIMIT = 512, IDLE_TICK_MS = 55, MOTION_TICK_MS = 16
+    PACK_HEADER = 16, PACK_RECORD = 32, PACK_LIMIT = 8 * 1024 * 1024,
+    PATH_LIMIT = 512, AMBIENT_TICK_MS = 32, MOTION_TICK_MS = 16
 };
 
-typedef enum { COUPLE, DOG, CAT, SLIME, DRAGON, ACTORS } actor_id_t;
+typedef enum { DOG, CAT, SLIME, PETS, DRAGON = PETS, COUPLE, ACTORS } actor_id_t;
 
 static const char *const backgrounds[] = {"courtyard-day.lwr", "courtyard-night.lwr"};
 
-static const struct { const char *name; int x, y; unsigned delay; } actors[] = {
-    {"couple", 565, 320, 7900},
-    {"dog", 286, 450, 6500},
-    {"cat", 775, 450, 5300},
-    {"slime", 659, 504, 4600},
-    {"dragon", 0, 75, 0},
+typedef struct {
+    int x, y;
+    unsigned rest_ms;
+} perch_t;
+
+/* Foot contacts in the finished 1024x600 artwork. */
+static const perch_t dog_route[] = {
+    {286, 450, 3600}, {329, 464, 1300}, {440, 491, 2200},
+    {344, 459, 650}, {371, 319, 2400}, {344, 459, 650},
+    {359, 484, 1700}, {298, 472, 2450},
 };
+static const perch_t cat_route[] = {
+    {775, 450, 1400}, {701, 454, 650}, {696, 319, 2600},
+    {702, 451, 1400}, {521, 466, 950}, {372, 451, 750}, {253, 442, 600},
+    {234, 223, 2900}, {253, 442, 850}, {411, 469, 1000},
+    {591, 466, 1450}, {747, 464, 600},
+};
+static const perch_t slime_route[] = {
+    {659, 504, 4500}, {578, 527, 2000}, {505, 485, 2000},
+    {368, 460, 920}, {371, 319, 2100}, {370, 463, 1550}, {525, 518, 2000},
+};
+
+static const struct {
+    const char *name;
+    const perch_t *route;
+    unsigned count;
+} pets[PETS] = {
+    {"dog", dog_route, sizeof(dog_route) / sizeof(dog_route[0])},
+    {"cat", cat_route, sizeof(cat_route) / sizeof(cat_route[0])},
+    {"slime", slime_route, sizeof(slime_route) / sizeof(slime_route[0])},
+};
+
+/* The cat's window approach runs behind the dog's paving route. */
+static const actor_id_t pet_layers[PETS] = {CAT, DOG, SLIME};
 
 typedef struct {
     const uint8_t *pixels;
     unsigned width, height, anchor_x, anchor_y, frames, frame_ms;
 } clip_t;
+
+typedef struct {
+    unsigned x, y, width, height;
+} frame_bounds_t;
 
 typedef struct {
     char root[PATH_LIMIT];
@@ -54,15 +85,22 @@ typedef struct {
 #endif
 } request_t;
 
+typedef enum {
+    PET_STANDING, PET_LYING, PET_RISING, PET_LOWERING
+} pet_phase_t;
+
 typedef struct {
     lv_obj_t *object;
     lv_image_dsc_t picture;
-    clip_t idle, tap;
+    clip_t idle, idle_left, walk, walk_left, tap;
+    clip_t stand, stand_left, rest, rest_left, rise, rise_left, jump, jump_left;
     const clip_t *shown;
-    unsigned frame;
+    uint8_t *frame_pixels;
+    unsigned frame, perch, travel_ms;
     int x, y;
     uint32_t last_motion;
-    bool reacting;
+    pet_phase_t phase;
+    bool left, shown_mirrored, reacting, settle, ready_to_move, react_after_rise;
 } actor_t;
 
 #ifdef ESP_PLATFORM
@@ -76,19 +114,16 @@ static struct {
     request_t *request;
     lv_image_dsc_t backgrounds[2];
     actor_t actor[ACTORS];
+    actor_t face[2];
+    frame_bounds_t slime_bounds[32];
+    clip_t breathing[2];
+    clip_t faces[2][2];
     void (*return_room)(void);
     lv_point_t pressed;
-    uint32_t dragon_started, dragon_wait, heart_started;
-    uint32_t glow_started, pollen_started;
-    lv_obj_t *lantern_glow, *pollen[3], *wing_shadow;
-    int pollen_x[3], pollen_y[3];
-    int glow_opa;
-    bool pollen_ready;
+    uint32_t dragon_started, dragon_wait, heart_started, breath_started;
     int heart_y;
     bool night, ready, failed, tracking, flying, heart_visible, fast_timer;
 } court;
-
-static void build_ambience(void);
 
 static unsigned u16(const uint8_t *p)
 {
@@ -231,7 +266,7 @@ static clip_t find_clip(const request_t *request, const char *name)
         u16(pack + 8) != 1 || u32(pack + 12) != size) return (clip_t){0};
     const unsigned records = u16(pack + 10);
     const size_t first_frame = PACK_HEADER + (size_t)records * PACK_RECORD;
-    if (records == 0 || records > 24 || first_frame > size) return (clip_t){0};
+    if (records == 0 || records > 48 || first_frame > size) return (clip_t){0};
     for (unsigned i = 0; i < records; ++i) {
         const uint8_t *record = pack + PACK_HEADER + i * PACK_RECORD;
         char key[13] = {0};
@@ -264,21 +299,101 @@ static lv_image_dsc_t picture(const uint8_t *data, unsigned w, unsigned h, bool 
 static void pose(actor_t *actor, const clip_t *clip, unsigned frame, int x, int y)
 {
     if (actor->object == NULL || clip->pixels == NULL) return;
-    if (actor->shown != clip || actor->frame != frame) {
+    const bool mirror = actor != &court.actor[SLIME] && actor->left && actor->frame_pixels != NULL &&
+                        (clip == &actor->stand || clip == &actor->rest ||
+                         clip == &actor->rise || clip == &actor->jump);
+    const bool compact = actor == &court.actor[SLIME] && clip == &actor->walk &&
+                         actor->frame_pixels != NULL;
+    const frame_bounds_t bounds = compact ? court.slime_bounds[frame] :
+                                  (frame_bounds_t){0, 0, clip->width, clip->height};
+    if (actor->shown != clip || actor->frame != frame || actor->shown_mirrored != mirror) {
         if (actor->picture.data != NULL) lv_image_cache_drop(&actor->picture);
-        actor->picture = picture(clip->pixels + (size_t)clip->width * clip->height * 3 * frame,
-                                 clip->width, clip->height, true);
+        const size_t pixels = (size_t)clip->width * clip->height;
+        const uint8_t *source = clip->pixels + pixels * 3u * frame;
+        if (mirror) {
+            const uint16_t *src_color = (const uint16_t *)source;
+            uint16_t *dst_color = (uint16_t *)actor->frame_pixels;
+            const uint8_t *src_alpha = source + pixels * 2u;
+            uint8_t *dst_alpha = actor->frame_pixels + pixels * 2u;
+            for (unsigned row = 0; row < clip->height; ++row) {
+                const size_t offset = (size_t)row * clip->width;
+                for (unsigned col = 0; col < clip->width; ++col) {
+                    const size_t src = offset + clip->width - 1u - col;
+                    dst_color[offset + col] = src_color[src];
+                    dst_alpha[offset + col] = src_alpha[src];
+                }
+            }
+            source = actor->frame_pixels;
+        } else if (compact) {
+            const uint8_t *src_alpha = source + pixels * 2u;
+            const size_t compact_pixels = (size_t)bounds.width * bounds.height;
+            uint8_t *dst_alpha = actor->frame_pixels + compact_pixels * 2u;
+            for (unsigned row = 0; row < bounds.height; ++row) {
+                const size_t source_row = (size_t)(bounds.y + row) * clip->width + bounds.x;
+                const size_t target_row = (size_t)row * bounds.width;
+                memcpy(actor->frame_pixels + target_row * 2u, source + source_row * 2u, bounds.width * 2u);
+                memcpy(dst_alpha + target_row, src_alpha + source_row, bounds.width);
+            }
+            source = actor->frame_pixels;
+        }
+        actor->picture = picture(source, bounds.width, bounds.height, true);
         lv_image_set_src(actor->object, &actor->picture);
         lv_obj_invalidate(actor->object);
         actor->shown = clip;
         actor->frame = frame;
+        actor->shown_mirrored = mirror;
     }
-    x -= (int)clip->anchor_x;
-    y -= (int)clip->anchor_y;
+    x -= mirror ? (int)clip->width - 1 - (int)clip->anchor_x : (int)clip->anchor_x - (int)bounds.x;
+    y -= (int)clip->anchor_y - (int)bounds.y;
     if (x != actor->x || y != actor->y) {
         lv_obj_set_pos(actor->object, x, y);
         actor->x = x;
         actor->y = y;
+    }
+}
+
+static void breathe(void)
+{
+    actor_t *couple = &court.actor[COUPLE];
+    const clip_t *clip = &court.breathing[court.night];
+    if (couple->object == NULL) return;
+    if (clip->pixels == NULL || court.backgrounds[court.night].data == NULL) {
+        lv_obj_add_flag(couple->object, LV_OBJ_FLAG_HIDDEN);
+        return;
+    }
+    if (lv_obj_has_flag(couple->object, LV_OBJ_FLAG_HIDDEN)) {
+        lv_obj_remove_flag(couple->object, LV_OBJ_FLAG_HIDDEN);
+    }
+    const unsigned frame = (lv_tick_elaps(court.breath_started) / clip->frame_ms) % clip->frames;
+    pose(couple, clip, frame, 533, 278);
+}
+
+static void animate_faces(void)
+{
+    static const struct {
+        int x, y;
+        unsigned period, offset;
+    } people[] = {
+        {420, 145, 5700, 1000},
+        {532, 150, 7300, 3400},
+    };
+    const uint32_t elapsed = lv_tick_elaps(court.breath_started);
+    for (unsigned i = 0; i < 2; ++i) {
+        actor_t *face = &court.face[i];
+        const clip_t *clip = &court.faces[i][court.night];
+        if (face->object == NULL) continue;
+        if (clip->pixels == NULL || court.backgrounds[court.night].data == NULL) {
+            if (!lv_obj_has_flag(face->object, LV_OBJ_FLAG_HIDDEN)) {
+                lv_obj_add_flag(face->object, LV_OBJ_FLAG_HIDDEN);
+            }
+            continue;
+        }
+        if (lv_obj_has_flag(face->object, LV_OBJ_FLAG_HIDDEN)) {
+            lv_obj_remove_flag(face->object, LV_OBJ_FLAG_HIDDEN);
+        }
+        const unsigned time = (elapsed + people[i].offset) % people[i].period;
+        const unsigned frame = time < clip->frames * clip->frame_ms ? time / clip->frame_ms : 0;
+        pose(face, clip, frame, people[i].x, people[i].y);
     }
 }
 
@@ -291,16 +406,55 @@ static void set_light(bool night)
     const bool tint_backdrop = backdrop->data != NULL && court.backgrounds[night].data == NULL;
     lv_obj_set_style_image_recolor(court.backdrop, lv_color_hex(night ? 0x253354 : 0xffca92), 0);
     lv_obj_set_style_image_recolor_opa(court.backdrop, tint_backdrop ? LV_OPA_40 : LV_OPA_TRANSP, 0);
-    for (unsigned i = 0; i < ACTORS; ++i) {
+    for (unsigned i = 0; i < PETS; ++i) {
         lv_obj_t *object = court.actor[i].object;
         if (object == NULL) continue;
         lv_obj_set_style_image_recolor(object, lv_color_hex(0x454561), 0);
-        /* Keep the large moving layer on the straight native-scale blend path. */
-        lv_obj_set_style_image_recolor_opa(object, night && i != DRAGON ? LV_OPA_30 : LV_OPA_TRANSP, 0);
+        lv_obj_set_style_image_recolor_opa(object, night ? LV_OPA_30 : LV_OPA_TRANSP, 0);
     }
+    breathe();
+    animate_faces();
 }
 
-static void pet_reset(void);
+static lv_obj_t *actor_image(void)
+{
+    lv_obj_t *image = lv_image_create(court.scene);
+    lv_obj_remove_flag(image, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+    lv_image_set_antialias(image, false);
+    return image;
+}
+
+static clip_t pet_clip(const request_t *request, actor_id_t id, const char *suffix)
+{
+    char name[13];
+    snprintf(name, sizeof(name), "%s%s", pets[id].name, suffix);
+    return find_clip(request, name);
+}
+
+static void prepare_slime_frames(actor_t *actor)
+{
+    const clip_t *clip = &actor->walk;
+    if (clip->pixels == NULL) return;
+    const size_t pixels = (size_t)clip->width * clip->height;
+    actor->frame_pixels = pixel_buffer(pixels * 3u);
+    if (actor->frame_pixels == NULL) return;
+    for (unsigned frame = 0; frame < clip->frames; ++frame) {
+        const uint8_t *alpha = clip->pixels + pixels * (3u * frame + 2u);
+        unsigned left = clip->width, top = clip->height, right = 0, bottom = 0;
+        for (unsigned y = 0; y < clip->height; ++y) {
+            for (unsigned x = 0; x < clip->width; ++x) {
+                if (alpha[(size_t)y * clip->width + x] == 0) continue;
+                if (x < left) left = x;
+                if (y < top) top = y;
+                if (x + 1 > right) right = x + 1;
+                if (y + 1 > bottom) bottom = y + 1;
+            }
+        }
+        court.slime_bounds[frame] = right > left && bottom > top ?
+            (frame_bounds_t){left, top, right - left, bottom - top} :
+            (frame_bounds_t){0, 0, 1, 1};
+    }
+}
 
 static void install_assets(const request_t *request)
 {
@@ -314,29 +468,73 @@ static void install_assets(const request_t *request)
         court.failed = true;
         return;
     }
-    for (unsigned i = 0; i < ACTORS; ++i) {
-        actor_t *actor = &court.actor[i];
-        actor->idle = find_clip(request, actors[i].name);
+    court.breathing[0] = find_clip(request, "couple.day");
+    court.breathing[1] = find_clip(request, "couple.night");
+    if (court.breathing[0].pixels != NULL || court.breathing[1].pixels != NULL) {
+        court.actor[COUPLE].object = actor_image();
+    }
+    court.breath_started = lv_tick_get();
+    static const char *const face_names[2][2] = {
+        {"boy.day", "boy.night"}, {"girl.day", "girl.night"}
+    };
+    for (unsigned i = 0; i < 2; ++i) {
+        for (unsigned j = 0; j < 2; ++j) court.faces[i][j] = find_clip(request, face_names[i][j]);
+        if (court.faces[i][0].pixels != NULL || court.faces[i][1].pixels != NULL) {
+            court.face[i].object = actor_image();
+        }
+    }
+    actor_t *dragon = &court.actor[DRAGON];
+    dragon->idle = find_clip(request, "dragon.flap");
+    if (dragon->idle.pixels == NULL) dragon->idle = find_clip(request, "dragon.glide");
+    if (dragon->idle.pixels == NULL) dragon->idle = find_clip(request, "dragon");
+    if (dragon->idle.pixels != NULL) {
+        dragon->object = actor_image();
+        lv_obj_add_flag(dragon->object, LV_OBJ_FLAG_HIDDEN);
+    }
+    for (unsigned i = 0; i < PETS; ++i) {
+        const actor_id_t id = pet_layers[i];
+        actor_t *actor = &court.actor[id];
+        actor->idle = pet_clip(request, id, "");
         if (actor->idle.pixels == NULL) continue;
-        char tap_name[13];
-        snprintf(tap_name, sizeof(tap_name), "%s.tap", actors[i].name);
-        actor->tap = find_clip(request, tap_name);
-        actor->object = lv_image_create(court.scene);
-        lv_obj_remove_flag(actor->object, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
-        lv_image_set_antialias(actor->object, false);
-        actor->last_motion = lv_tick_get();
-        if (i == DRAGON) {
-            lv_obj_add_flag(actor->object, LV_OBJ_FLAG_HIDDEN);
+        actor->walk = pet_clip(request, id, ".walk");
+        actor->walk_left = pet_clip(request, id, ".left");
+        actor->idle_left = pet_clip(request, id, ".idleL");
+        actor->tap = pet_clip(request, id, ".tap");
+        actor->stand = pet_clip(request, id, ".stand");
+        actor->stand_left = pet_clip(request, id, ".standL");
+        actor->rest = pet_clip(request, id, ".rest");
+        actor->rest_left = pet_clip(request, id, ".restL");
+        actor->rise = pet_clip(request, id, ".rise");
+        actor->rise_left = pet_clip(request, id, ".riseL");
+        actor->jump = pet_clip(request, id, ".jump");
+        actor->jump_left = pet_clip(request, id, ".jumpL");
+        if (id != SLIME) {
+            const clip_t *directions[] = {&actor->stand, &actor->rest, &actor->rise, &actor->jump};
+            size_t largest = 0;
+            for (unsigned j = 0; j < sizeof(directions) / sizeof(directions[0]); ++j) {
+                const size_t bytes = (size_t)directions[j]->width * directions[j]->height * 3u;
+                if (bytes > largest) largest = bytes;
+            }
+            if (largest > 0) actor->frame_pixels = pixel_buffer(largest);
         } else {
-            pose(actor, &actor->idle, 0, actors[i].x, actors[i].y);
+            prepare_slime_frames(actor);
+        }
+        actor->object = actor_image();
+        actor->last_motion = lv_tick_get();
+        const perch_t *where = pets[id].route;
+        if (id == DOG && actor->rest.pixels != NULL && actor->rise.pixels != NULL) {
+            actor->phase = PET_LYING;
+            pose(actor, &actor->rest, 0, where->x, where->y);
+        } else {
+            const clip_t *initial = actor->stand.pixels != NULL ? &actor->stand : &actor->idle;
+            pose(actor, initial, 0, where->x, where->y);
         }
     }
     lv_obj_add_flag(court.message, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_move_to_index(court.heart, -1);
     lv_obj_move_to_index(court.return_label, -1);
     set_light(court.night);
     court.dragon_wait = lv_tick_get();
-    build_ambience();
-    pet_reset();
     court.ready = true;
 }
 
@@ -344,7 +542,7 @@ static void motion_period(bool fast)
 {
     if (court.timer == NULL || fast == court.fast_timer) return;
     court.fast_timer = fast;
-    lv_timer_set_period(court.timer, fast ? MOTION_TICK_MS : IDLE_TICK_MS);
+    lv_timer_set_period(court.timer, fast ? MOTION_TICK_MS : AMBIENT_TICK_MS);
     if (fast) lv_timer_ready(court.timer);
 }
 
@@ -354,315 +552,188 @@ static void start_flight(void)
     court.flying = true;
     court.dragon_started = lv_tick_get();
     lv_obj_remove_flag(court.actor[DRAGON].object, LV_OBJ_FLAG_HIDDEN);
-    lv_image_set_scale(court.actor[DRAGON].object, 116);   /* ~45%: a bird, not a prop */
     motion_period(true);
 }
 
-/* The garden has one pocket of open sky, above the gate on the right. The
- * dragon keeps to it: small, translucent, drifting in and out of the leaves
- * rather than crossing the whole picture. Gliding at that distance is a mood,
- * and it is also what the painting can carry without looking pasted on. */
 static void animate_flight(void)
 {
-    enum { GLIDE_MS = 18000, POCKET_LEFT = 930, POCKET_RIGHT = 1034, POCKET_TOP = 30, POCKET_DROP = 64 };
+    static const struct { unsigned at; int x, y; } path[] = {
+        {0, 1175, 160}, {1150, 1020, 162}, {2250, 925, 160},
+        {3350, 866, 158}, {4350, 830, 152}, {5700, 805, -170},
+    };
     actor_t *dragon = &court.actor[DRAGON];
     if (dragon->object == NULL) return;
     if (!court.flying) {
-        if (lv_tick_elaps(court.dragon_wait) >= (court.night ? 52000u : 38000u)) start_flight();
+        if (lv_tick_elaps(court.dragon_wait) >= (court.night ? 87000u : 65000u)) start_flight();
         return;
     }
-    const uint32_t elapsed = lv_tick_elaps(court.dragon_started);
-    if (elapsed >= GLIDE_MS) {
+    uint32_t elapsed = lv_tick_elaps(court.dragon_started);
+    if (elapsed >= path[sizeof(path) / sizeof(path[0]) - 1].at) {
         lv_obj_add_flag(dragon->object, LV_OBJ_FLAG_HIDDEN);
-        lv_obj_add_flag(court.wing_shadow, LV_OBJ_FLAG_HIDDEN);
         court.flying = false;
         court.dragon_wait = lv_tick_get();
         return;
     }
-    /* Back and forth inside the pocket: it never leaves the picture, so there is
-     * no pop at the edges to hide behind a fade. */
-    const uint32_t phase = elapsed < GLIDE_MS / 2u ? elapsed : GLIDE_MS - elapsed;
-    const uint32_t half = GLIDE_MS / 2u;
-    const int x = POCKET_RIGHT - (int)((POCKET_RIGHT - POCKET_LEFT) * phase / half);
-    const int y = POCKET_TOP + (int)(POCKET_DROP * phase / half);
-    const unsigned beat = (elapsed / (dragon->idle.frame_ms ? dragon->idle.frame_ms : 220u)) %
-                          (dragon->idle.frames ? dragon->idle.frames : 1u);
-    pose(dragon, &dragon->idle, beat, x, y);
-
-    /* The shadow swings across the paving on the same clock, well below the body
-     * so the eye links the two without them touching. */
-    if (court.wing_shadow != NULL) {
-        const int sx = 900 - (int)(640u * elapsed / GLIDE_MS);
-        const int sy = 322 + (int)(120u * elapsed / GLIDE_MS);
-        lv_obj_remove_flag(court.wing_shadow, LV_OBJ_FLAG_HIDDEN);
-        lv_obj_set_pos(court.wing_shadow, sx, sy);
-        lv_obj_set_style_bg_opa(court.wing_shadow, 22, 0);
-    }
+    unsigned leg = 0;
+    while (elapsed >= path[leg + 1].at) ++leg;
+    const int duration = (int)(path[leg + 1].at - path[leg].at);
+    const int passed = (int)(elapsed - path[leg].at);
+    const int x = path[leg].x + (path[leg + 1].x - path[leg].x) * passed / duration;
+    const unsigned phase = elapsed % 740u;
+    const int bob = (int)(phase < 370u ? phase : 740u - phase) / 66;
+    const int y = path[leg].y + (path[leg + 1].y - path[leg].y) * passed / duration - bob;
+    const unsigned frame = dragon->idle.frames > 3 ?
+                           (elapsed / dragon->idle.frame_ms) % dragon->idle.frames :
+                           (elapsed > 3300u ? (elapsed - 3300u) / dragon->idle.frame_ms : 0u);
+    pose(dragon, &dragon->idle, frame < dragon->idle.frames ? frame : dragon->idle.frames - 1, x, y);
 }
 
-/* --- pets that wander the yard -------------------------------------------
- * The three small creatures used to sit wherever the painting put them. Each
- * one now settles, picks a spot - paving, bench seat, the window box - walks
- * there, hops up when the spot is higher, and settles again. Only frames and
- * positions change; no object is created or destroyed while the yard is up.
- */
-typedef enum { PET_SETTLE, PET_WALK, PET_HOP } pet_mode_t;
-
-typedef struct {
-    int x, y;
-    int from_x, from_y, to_x, to_y;
-    pet_mode_t mode;
-    uint32_t started;
-    uint32_t wait_ms;
-    int8_t facing;
-    int8_t applied_facing;
-} pet_t;
-
-static pet_t s_pets[ACTORS];
-
-static const int k_ground[][2] = {{300, 470}, {405, 505}, {560, 500}, {700, 505},
-                                  {840, 470}, {252, 424}, {884, 424}};
-static const int k_seat[][2] = {{356, 338}, {468, 338}, {604, 338}, {694, 338}};
-static const int k_sill[][2] = {{112, 232}, {190, 232}};
-
-static unsigned pet_random(unsigned limit)
+static const clip_t *pet_idle(const actor_t *actor)
 {
-    static uint32_t seed = 0x9e3779b9u;
-    seed = seed * 1664525u + 1013904223u + lv_tick_get();
-    return limit ? (seed >> 9) % limit : 0u;
+    if (actor->left && actor->stand_left.pixels != NULL) return &actor->stand_left;
+    if (actor->stand.pixels != NULL) return &actor->stand;
+    return actor->left && actor->idle_left.pixels != NULL ? &actor->idle_left : &actor->idle;
 }
 
-static void pet_reset(void)
+static const clip_t *pet_rest(const actor_t *actor)
 {
-    for (unsigned i = COUPLE; i < ACTORS; ++i) {
-        s_pets[i].x = actors[i].x;
-        s_pets[i].y = actors[i].y;
-        s_pets[i].from_x = s_pets[i].x;
-        s_pets[i].from_y = s_pets[i].y;
-        s_pets[i].to_x = s_pets[i].x;
-        s_pets[i].to_y = s_pets[i].y;
-        s_pets[i].mode = PET_SETTLE;
-        s_pets[i].started = lv_tick_get();
-        s_pets[i].wait_ms = 1400u + pet_random(2200u);
-        s_pets[i].facing = 1;
-        s_pets[i].applied_facing = 0;
-    }
+    if (actor->left && actor->rest_left.pixels != NULL) return &actor->rest_left;
+    return actor->rest.pixels != NULL ? &actor->rest : pet_idle(actor);
 }
 
-static void pet_choose(actor_id_t id)
+static const clip_t *pet_rise(const actor_t *actor)
 {
-    pet_t *pet = &s_pets[id];
-    const unsigned roll = pet_random(100u);
-    const int(*spot)[2];
-    unsigned count;
-    if (roll < 58u) {
-        spot = k_ground;
-        count = (unsigned)(sizeof(k_ground) / sizeof(k_ground[0]));
-    } else if (roll < 86u) {
-        spot = k_seat;
-        count = (unsigned)(sizeof(k_seat) / sizeof(k_seat[0]));
-    } else {
-        spot = k_sill;
-        count = (unsigned)(sizeof(k_sill) / sizeof(k_sill[0]));
-    }
-    const unsigned pick = pet_random(count);
-    pet->from_x = pet->x;
-    pet->from_y = pet->y;
-    pet->to_x = spot[pick][0];
-    pet->to_y = spot[pick][1];
-    pet->facing = pet->to_x >= pet->x ? 1 : -1;
-    pet->started = lv_tick_get();
-    /* Anything more than a few pixels higher is a hop, not a walk. */
-    pet->mode = (pet->from_y - pet->to_y) > 18 ? PET_HOP : PET_WALK;
+    return actor->left && actor->rise_left.pixels != NULL ? &actor->rise_left : &actor->rise;
 }
 
-static bool pet_busy(actor_id_t id)
+static const clip_t *pet_jump(const actor_t *actor)
 {
-    return s_pets[id].mode != PET_SETTLE;
+    return actor->left && actor->jump_left.pixels != NULL ? &actor->jump_left : &actor->jump;
 }
 
-static int pet_x(actor_id_t id)
+static unsigned loop_frame(const clip_t *clip, uint32_t elapsed)
 {
-    return (id == CAT || id == DOG || id == SLIME) ? s_pets[id].x : actors[id].x;
+    return (elapsed / clip->frame_ms) % clip->frames;
 }
 
-static int pet_y(actor_id_t id)
-{
-    return (id == CAT || id == DOG || id == SLIME) ? s_pets[id].y : actors[id].y;
-}
-
-static void pet_mirror(actor_t *actor, pet_t *pet)
-{
-    if (actor->object == NULL) return;
-    if (pet->applied_facing == pet->facing) return;
-    pet->applied_facing = pet->facing;
-    lv_image_set_scale_x(actor->object, pet->facing < 0 ? -256 : 256);
-}
-
-static void animate_wander(actor_id_t id, actor_t *actor, const clip_t *clip)
-{
-    pet_t *pet = &s_pets[id];
-    const unsigned frames = clip->frames ? clip->frames : 1u;
-    const unsigned step = clip->frame_ms ? clip->frame_ms : 120u;
-    const uint32_t elapsed = lv_tick_elaps(pet->started);
-    unsigned frame = 0;
-    int rise = 0;
-
-    if (pet->mode == PET_SETTLE) {
-        /* A one pixel rise every so often keeps them from looking switched off. */
-        rise = (elapsed / 720u) % 2u == 0u ? 0 : 1;
-        if (elapsed >= pet->wait_ms) pet_choose(id);
-    } else if (pet->mode == PET_WALK) {
-        const int dx = pet->to_x - pet->from_x;
-        const int dy = pet->to_y - pet->from_y;
-        const unsigned distance = (unsigned)(dx < 0 ? -dx : dx) + (unsigned)(dy < 0 ? -dy : dy);
-        const unsigned duration = distance * 1000u / 52u;      /* about 52 px/s */
-        frame = (elapsed / step) % frames;
-        if (elapsed >= duration) {
-            pet->x = pet->to_x;
-            pet->y = pet->to_y;
-            pet->mode = PET_SETTLE;
-            pet->started = lv_tick_get();
-            pet->wait_ms = 2400u + pet_random(3200u);
-        } else {
-            pet->x = pet->from_x + (int)((long)dx * (long)elapsed / (long)duration);
-            pet->y = pet->from_y + (int)((long)dy * (long)elapsed / (long)duration);
-        }
-    } else {
-        const uint32_t duration = 620u;
-        if (elapsed >= duration) {
-            pet->x = pet->to_x;
-            pet->y = pet->to_y;
-            pet->mode = PET_SETTLE;
-            pet->started = lv_tick_get();
-            pet->wait_ms = 2600u + pet_random(2600u);
-        } else {
-            const long t = (long)elapsed;
-            const long span = (long)duration;
-            pet->x = pet->from_x + (int)((long)(pet->to_x - pet->from_x) * t / span);
-            /* a parabola reads as a hop and costs one multiply */
-            rise = (int)(4 * 30 * t * (span - t) / (span * span));
-            pet->y = pet->from_y + (int)((long)(pet->to_y - pet->from_y) * t / span);
-        }
-    }
-
-    pet_mirror(actor, pet);
-    pose(actor, clip, frame, pet->x, pet->y - rise);
-}
-
-static void animate_actor(actor_id_t id)
+static void animate_pet(actor_id_t id)
 {
     actor_t *actor = &court.actor[id];
     if (actor->object == NULL) return;
-    if ((id == CAT || id == DOG || id == SLIME) && !actor->reacting) {
-        animate_wander(id, actor, &actor->idle);
+    const uint32_t now = lv_tick_get();
+    const perch_t *route = pets[id].route;
+    const unsigned next = (actor->perch + 1u) % pets[id].count;
+    const perch_t *from = &route[actor->perch];
+    const perch_t *to = &route[next];
+    uint32_t elapsed = now - actor->last_motion;
+    if (actor->reacting) {
+        const clip_t *clip = pet_jump(actor);
+        if (clip->pixels == NULL && id == SLIME) clip = &actor->walk;
+        if (clip->pixels == NULL && !actor->left) clip = &actor->tap;
+        const bool authored = clip->pixels != NULL;
+        const unsigned duration = authored ? clip->frames * clip->frame_ms : 460u;
+        if (elapsed < duration) {
+            const int phase = (int)elapsed * 256 / (int)duration;
+            const int lift = authored ? 0 : (id == SLIME ? 23 : 7) * phase * (256 - phase) / 16384;
+            pose(actor, authored ? clip : pet_idle(actor), authored ? elapsed / clip->frame_ms : 0,
+                 from->x, from->y - lift);
+            return;
+        }
+        actor->reacting = false;
+        actor->last_motion = now;
+        elapsed = 0;
+    }
+    if (actor->phase == PET_LYING) {
+        const clip_t *rest = pet_rest(actor);
+        if (elapsed < from->rest_ms + (court.night ? 340u : 0u)) {
+            pose(actor, rest, loop_frame(rest, elapsed), from->x, from->y);
+            return;
+        }
+        actor->phase = PET_RISING;
+        actor->last_motion = now;
+        elapsed = 0;
+    }
+    if (actor->phase == PET_RISING || actor->phase == PET_LOWERING) {
+        const clip_t *rise = pet_rise(actor);
+        const unsigned duration = rise->frames * rise->frame_ms;
+        if (rise->pixels != NULL && elapsed < duration) {
+            const unsigned step = elapsed / rise->frame_ms;
+            const unsigned frame = actor->phase == PET_LOWERING ? rise->frames - 1u - step : step;
+            pose(actor, rise, frame, from->x, from->y);
+            return;
+        }
+        if (actor->phase == PET_LOWERING) {
+            actor->phase = PET_LYING;
+            actor->last_motion = now;
+            pose(actor, pet_rest(actor), 0, from->x, from->y);
+            return;
+        }
+        actor->phase = PET_STANDING;
+        actor->ready_to_move = true;
+        actor->last_motion = now;
+        if (actor->react_after_rise) {
+            actor->react_after_rise = false;
+            actor->reacting = true;
+            actor->ready_to_move = false;
+        }
+        pose(actor, pet_idle(actor), 0, from->x, from->y);
         return;
     }
-    uint32_t elapsed = lv_tick_elaps(actor->last_motion);
-    const clip_t *clip = actor->reacting && actor->tap.pixels != NULL ? &actor->tap : &actor->idle;
-    const bool has_tap_clip = clip == &actor->tap;
-    const unsigned movement_ms = has_tap_clip ? clip->frames * clip->frame_ms :
-                                 actor->reacting ? 610u : 1020u;
+    const int dx = to->x - from->x;
+    const int dy = to->y - from->y;
+    const bool climbing = abs(dy) > 45;
+    if (actor->travel_ms == 0) {
+        const unsigned wait = actor->ready_to_move ? 200u :
+                              actor->settle ? 350u : from->rest_ms + (court.night ? 340u : 0u);
+        if (elapsed < wait) {
+            const clip_t *idle = pet_idle(actor);
+            pose(actor, idle, loop_frame(idle, elapsed), from->x, from->y);
+            return;
+        }
+        if (actor->settle) {
+            actor->settle = false;
+            actor->phase = PET_LOWERING;
+            actor->last_motion = now;
+            return;
+        }
+        actor->travel_ms = climbing ? (dy < -160 ? 1000u : 800u) :
+                           280u + (unsigned)abs(dx) * (id == DOG ? 9u : 7u);
+        actor->last_motion = now;
+        actor->ready_to_move = false;
+        if (dx != 0) actor->left = dx < 0;
+        elapsed = 0;
+    }
+    if (elapsed >= actor->travel_ms) {
+        actor->perch = next;
+        actor->travel_ms = 0;
+        actor->last_motion = now;
+        actor->settle = pet_rise(actor)->pixels != NULL && pet_rest(actor) != pet_idle(actor) &&
+                        ((id == DOG && (next == 2u || next == 7u)) || (id == CAT && next == 7u));
+        pose(actor, pet_idle(actor), 0, to->x, to->y);
+        return;
+    }
+    const int phase = (int)elapsed * 256 / (int)actor->travel_ms;
+    int stride = phase;
     int lift = 0;
+    if (climbing) {
+        lift = (abs(dy) / 3 + 20) * phase * (256 - phase) / 16384;
+    } else if (id == SLIME) {
+        const int cycles = abs(dx) >= 100 ? 3 : 2;
+        stride = (phase * cycles) % 256;
+        lift = 15 * stride * (256 - stride) / 16384;
+    }
+    const clip_t *walk = climbing && id != SLIME ? pet_jump(actor) :
+                         actor->left && id != SLIME ? &actor->walk_left : &actor->walk;
+    if (walk->pixels == NULL) walk = actor->left && id != SLIME ? &actor->walk_left : &actor->walk;
     unsigned frame = 0;
-    if (elapsed < movement_ms) {
-        if (actor->reacting && !has_tap_clip && id != COUPLE) {
-            const unsigned phase = elapsed <= 305 ? elapsed : 610 - elapsed;
-            lift = (int)(phase * (id == SLIME ? 23u : 8u) / 305u);
-        }
-        if (actor->reacting || id == COUPLE || clip->frames > 1) {
-            frame = (elapsed / clip->frame_ms) % clip->frames;
-        } else if (!court.night && (id == CAT || id == DOG || id == SLIME)) {
-            lift = elapsed > 240 && elapsed < 740 ? 1 : 0;
-        }
-    } else if (actor->reacting) {
-        actor->reacting = false;
-        actor->last_motion = lv_tick_get() - 1020u;
-        clip = &actor->idle;
-    } else if (elapsed >= actors[id].delay + (court.night ? 3100u : 0u)) {
-        actor->last_motion = lv_tick_get();
+    if (walk->pixels == NULL) {
+        walk = pet_idle(actor);
+    } else if (id == SLIME || climbing) {
+        frame = (unsigned)stride * walk->frames / 256u;
+    } else {
+        frame = (elapsed / walk->frame_ms) % walk->frames;
     }
-    pose(actor, clip, frame, pet_x(id), pet_y(id) - lift);
-}
-
-
-/* Three specks of pollen by day, three fireflies by night, plus the lamp's halo.
- * Each is a few pixels: the scene needed a pulse, not a second animation layer. */
-static void build_ambience(void)
-{
-    court.wing_shadow = lv_obj_create(court.scene);
-    lv_obj_remove_style_all(court.wing_shadow);
-    lv_obj_remove_flag(court.wing_shadow, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_set_size(court.wing_shadow, 260, 120);
-    lv_obj_set_style_radius(court.wing_shadow, 120, 0);
-    lv_obj_set_style_bg_color(court.wing_shadow, lv_color_hex(0x2c2230), 0);
-    lv_obj_set_style_bg_opa(court.wing_shadow, 0, 0);
-    lv_obj_add_flag(court.wing_shadow, LV_OBJ_FLAG_HIDDEN);
-    lv_obj_move_to_index(court.wing_shadow, 1);
-
-    court.lantern_glow = lv_obj_create(court.scene);
-    lv_obj_remove_style_all(court.lantern_glow);
-    lv_obj_remove_flag(court.lantern_glow, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_set_pos(court.lantern_glow, 676, 6);
-    lv_obj_set_size(court.lantern_glow, 132, 132);
-    lv_obj_set_style_radius(court.lantern_glow, LV_RADIUS_CIRCLE, 0);
-    lv_obj_set_style_bg_color(court.lantern_glow, lv_color_hex(0xffd9a0), 0);
-    lv_obj_set_style_bg_opa(court.lantern_glow, 20, 0);
-    court.glow_opa = 20;
-    court.glow_started = lv_tick_get();
-
-    for (unsigned i = 0; i < 3; ++i) {
-        court.pollen[i] = lv_obj_create(court.scene);
-        lv_obj_remove_style_all(court.pollen[i]);
-        lv_obj_remove_flag(court.pollen[i], LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
-        lv_obj_set_size(court.pollen[i], 5, 5);
-        lv_obj_set_style_radius(court.pollen[i], LV_RADIUS_CIRCLE, 0);
-        lv_obj_set_style_bg_color(court.pollen[i], lv_color_hex(0xfff2c8), 0);
-        lv_obj_set_style_bg_opa(court.pollen[i], 120, 0);
-        court.pollen_x[i] = 160 + (int)i * 268;
-        court.pollen_y[i] = 120 + (int)i * 118;
-        lv_obj_set_pos(court.pollen[i], court.pollen_x[i], court.pollen_y[i]);
-    }
-    court.pollen_started = lv_tick_get();
-    court.pollen_ready = true;
-}
-
-static void animate_ambience(void)
-{
-    if (!court.pollen_ready) return;
-    /* The halo breathes over ~5 s. Only the opacity changes, and only when the
-     * rounded step actually moves, so this costs a few thousand pixels a second. */
-    const uint32_t glow_phase = (lv_tick_elaps(court.glow_started) / 240u) % 21u;
-    const int glow_step = glow_phase <= 10u ? (int)glow_phase : 20 - (int)glow_phase;
-    const int glow = (court.night ? 26 : 12) + glow_step * (court.night ? 3 : 2);
-    if (glow != court.glow_opa) {
-        court.glow_opa = glow;
-        lv_obj_set_style_bg_opa(court.lantern_glow, (lv_opa_t)glow, 0);
-    }
-
-    const uint32_t step = lv_tick_elaps(court.pollen_started) / 55u;
-    for (unsigned i = 0; i < 3; ++i) {
-        int x = court.pollen_x[i];
-        int y = court.pollen_y[i];
-        if (court.night) {
-            /* Fireflies wander around a lamp-lit patch and blink. */
-            const int phase = (int)((step + i * 37u) % 140u);
-            x = 180 + (int)i * 250 + (int)((step / 9u + i * 33u) % 90u) - 45;
-            y = 300 + (int)i * 74 + (int)((step / 13u + i * 21u) % 60u) - 30;
-            if (phase == 0) lv_obj_set_style_bg_opa(court.pollen[i], 190, 0);
-            else if (phase == 70) lv_obj_set_style_bg_opa(court.pollen[i], 30, 0);
-        } else {
-            x = (x + 1 + (int)(i % 2)) % (WIDTH + 40) - 20;
-            y += 1;
-            if (y > 512) y = 96 + (int)i * 40;
-            if (step % 1u == 0u) { /* every tick is too often for opacity work */ }
-        }
-        if (x != court.pollen_x[i] || y != court.pollen_y[i]) {
-            court.pollen_x[i] = x;
-            court.pollen_y[i] = y;
-            lv_obj_set_pos(court.pollen[i], x, y);
-        }
-    }
+    pose(actor, walk, frame, from->x + dx * phase / 256, from->y + dy * phase / 256 - lift);
 }
 
 static void draw_heart(lv_event_t *event)
@@ -696,7 +767,6 @@ static void show_heart(void)
     court.heart_y = 132;
     lv_obj_set_y(court.heart, court.heart_y);
     lv_obj_remove_flag(court.heart, LV_OBJ_FLAG_HIDDEN);
-    lv_obj_move_to_index(court.heart, -1);
     motion_period(true);
 }
 
@@ -714,11 +784,13 @@ static void tick(lv_timer_t *timer)
     }
     if (!court.ready) return;
     animate_flight();
-    animate_ambience();
-    bool reacting = false;
-    for (unsigned i = COUPLE; i < DRAGON; ++i) {
-        animate_actor((actor_id_t)i);
-        reacting |= court.actor[i].reacting || pet_busy((actor_id_t)i);
+    breathe();
+    animate_faces();
+    bool animating = false;
+    for (unsigned i = 0; i < PETS; ++i) {
+        animate_pet((actor_id_t)i);
+        animating |= court.actor[i].reacting || court.actor[i].travel_ms != 0 ||
+                     court.actor[i].phase == PET_RISING || court.actor[i].phase == PET_LOWERING;
     }
     if (court.heart_visible) {
         const uint32_t elapsed = lv_tick_elaps(court.heart_started);
@@ -733,7 +805,7 @@ static void tick(lv_timer_t *timer)
             }
         }
     }
-    motion_period(court.flying || court.heart_visible || reacting);
+    motion_period(court.flying || court.heart_visible || animating);
 }
 
 static bool in_box(lv_point_t at, int x, int y, int w, int h)
@@ -745,14 +817,22 @@ static bool in_actor(lv_point_t at, actor_id_t id)
 {
     const actor_t *actor = &court.actor[id];
     if (actor->object == NULL || actor->shown == NULL) return false;
-    return in_box(at, actor->x - 8, actor->y - 8, (int)actor->shown->width + 16,
-                  (int)actor->shown->height + 16);
+    return in_box(at, actor->x - 8, actor->y - 8, (int)actor->picture.header.w + 16,
+                  (int)actor->picture.header.h + 16);
 }
 
 static void react(actor_t *actor)
 {
-    if (!actor->reacting) {
-        actor->reacting = true;
+    if (!actor->reacting && actor->travel_ms == 0) {
+        if (actor->phase == PET_LYING) {
+            actor->phase = PET_RISING;
+            actor->react_after_rise = true;
+        } else if (actor->phase == PET_STANDING) {
+            actor->reacting = true;
+            actor->settle = false;
+        } else {
+            return;
+        }
         actor->last_motion = lv_tick_get();
         motion_period(true);
     }
@@ -760,7 +840,7 @@ static void react(actor_t *actor)
 
 static void tap(lv_point_t at)
 {
-    if (in_box(at, 26, 14, 252, 216) || in_box(at, 0, 516, 156, 84)) {
+    if (in_box(at, 0, 516, 156, 84)) {
         if (court.return_room != NULL) court.return_room();
         return;
     }
@@ -768,16 +848,23 @@ static void tap(lv_point_t at)
         set_light(!court.night);
         return;
     }
+    if (court.ready) {
+        for (unsigned i = PETS; i > 0; --i) {
+            const actor_id_t id = pet_layers[i - 1];
+            if (in_actor(at, id)) {
+                react(&court.actor[id]);
+                return;
+            }
+        }
+    }
+    if (in_box(at, 26, 14, 252, 216)) {
+        if (court.return_room != NULL) court.return_room();
+        return;
+    }
     if (!court.ready) return;
     if (in_box(at, 909, 183, 98, 166) || in_box(at, 904, 0, 120, 169)) {
         start_flight();
         return;
-    }
-    for (int i = SLIME; i >= COUPLE; --i) {
-        if (in_actor(at, (actor_id_t)i)) {
-            react(&court.actor[i]);
-            return;
-        }
     }
     if (in_box(at, 346, 145, 394, 261)) show_heart();
 }
@@ -819,6 +906,12 @@ static void detach(lv_event_t *event)
         actor_t *actor = &court.actor[i];
         if (actor->object != NULL) lv_image_set_src(actor->object, NULL);
         if (actor->picture.data != NULL) lv_image_cache_drop(&actor->picture);
+        free(actor->frame_pixels);
+    }
+    for (unsigned i = 0; i < 2; ++i) {
+        actor_t *face = &court.face[i];
+        if (face->object != NULL) lv_image_set_src(face->object, NULL);
+        if (face->picture.data != NULL) lv_image_cache_drop(&face->picture);
     }
     if (court.request != NULL) {
 #ifdef ESP_PLATFORM
@@ -888,7 +981,7 @@ bool lw_v51_courtyard_open(lv_obj_t *parent, const char *root, bool night, void 
     lv_obj_set_style_pad_ver(court.return_label, 6, 0);
     lv_obj_set_style_radius(court.return_label, 8, 0);
     lv_obj_set_pos(court.return_label, 27, 548);
-    court.timer = lv_timer_create(tick, IDLE_TICK_MS, NULL);
+    court.timer = lv_timer_create(tick, AMBIENT_TICK_MS, NULL);
     if (court.timer == NULL) {
         lw_v51_courtyard_close();
         return false;
