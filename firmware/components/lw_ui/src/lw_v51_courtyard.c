@@ -952,18 +952,24 @@ bool lw_v51_courtyard_available(const char *root)
     return false;
 }
 
-/* ---- developer strip ------------------------------------------------------
- * Four buttons in the top-right corner so the weather can be driven by hand:
- * clear, rain, day, night. They only change what the yard draws; the weather
- * service and the environment model are not consulted, which is the point -
- * the art path can be judged before the network path exists.
+/* ---- developer controls ---------------------------------------------------
+ * The weather can be driven by hand: clear, rain, day, night. These only change
+ * what the yard draws; the weather service and the environment model are not
+ * consulted, which is the point - the art path can be judged before the network
+ * path exists.
  *
- * Compile with -DLW_COURT_DEBUG=0 to ship without them. */
+ * The board has no buttons for this. A tap plus a 460 KB screenshot over 115200
+ * baud costs forty seconds per look, so the board is driven from the desktop
+ * ("w rain" on the serial REPL) through the same two functions. The host build
+ * keeps the strip because the suite should click what a person would. */
 #ifndef LW_COURT_DEBUG
+#if defined(ESP_PLATFORM)
+#define LW_COURT_DEBUG 0
+#else
 #define LW_COURT_DEBUG 1
 #endif
+#endif
 
-#if LW_COURT_DEBUG
 static void debug_apply(bool rain, bool night)
 {
     if (court.scene == NULL) return;
@@ -971,6 +977,7 @@ static void debug_apply(bool rain, bool night)
     set_light(night);
 }
 
+#if LW_COURT_DEBUG
 static void debug_clear(lv_event_t *event) { (void)event; debug_apply(false, court.night); }
 static void debug_rain(lv_event_t *event) { (void)event; debug_apply(true, court.night); }
 static void debug_day(lv_event_t *event) { (void)event; debug_apply(court.rain, false); }
@@ -1056,13 +1063,8 @@ void lw_v51_courtyard_close(void)
     if (court.scene != NULL) lv_obj_delete(court.scene);
 }
 
-#if LW_COURT_DEBUG
 void lw_v51_courtyard_debug_weather(bool rain) { debug_apply(rain, court.night); }
 void lw_v51_courtyard_debug_night(bool night) { debug_apply(court.rain, night); }
-#else
-void lw_v51_courtyard_debug_weather(bool rain) { (void)rain; }
-void lw_v51_courtyard_debug_night(bool night) { (void)night; }
-#endif
 bool lw_v51_courtyard_is_rain(void) { return court.rain; }
 
 bool lw_v51_courtyard_ready(void) { return court.ready; }

@@ -22,8 +22,11 @@ void lw_boot_start(void);
 #if CONFIG_LW_BOOT_MODE_V5 && CONFIG_ESP_LVGL_ADAPTER_ENABLE_FPS_STATS
 #include "esp_timer.h"
 #include "lw_v51_perf.h"
-#elif !CONFIG_LW_BOOT_MODE_V5
+#endif
+#if !CONFIG_LW_BOOT_MODE_V5
 #include "lw_capture.h"
+#elif CONFIG_LW_V51_DEBUG_CONSOLE
+#include "lw_v51_console.h"
 #endif
 #include "lw_net_esp.h"
 
@@ -66,7 +69,12 @@ static void report_display(lv_timer_t *timer)
 static void console_task(void *arg)
 {
     (void)arg;
-    if (!lw_capture_console_start()) {
+#if !CONFIG_LW_BOOT_MODE_V5
+    const bool started = lw_capture_console_start();
+#else
+    const bool started = lw_v51_console_start();
+#endif
+    if (!started) {
         ESP_LOGW(TAG, "console REPL unavailable");
     }
     /* The stack of this task came from PSRAM (see the create call), so it has to

@@ -2,10 +2,13 @@ idf_build_get_property(lw_legacy_firmware LW_LEGACY_FIRMWARE)
 if(NOT lw_legacy_firmware)
     idf_component_register(
         SRCS "app_main.c" "lw_boot.c" "lw_time_boot.c"
+        # The hand-testing REPL is opt-in (CONFIG_LW_V51_DEBUG_CONSOLE); the file
+        # compiles to nothing when the option is off.
+        SRCS "lw_v51_console.c"
         INCLUDE_DIRS "."
         REQUIRES esp32_p4_wifi6_touch_lcd_7b lvgl__lvgl lw_ui lw_system lw_backend
                  lw_net lw_storage lw_content lw_engine lw_weather lw_environment
-                 nvs_flash esp_timer
+                 nvs_flash esp_timer console
     )
 else()
 idf_component_register(
