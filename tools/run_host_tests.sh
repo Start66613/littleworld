@@ -8,7 +8,13 @@ build=build/host_tests
 mkdir -p -- "$build"
 flags=(-std=c11 -O2 -g -Wall -Wextra -Werror -pthread)
 if [[ ${LW_SANITIZE:-0} == 1 ]]; then
-    flags+=(-O1 -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer -fno-pie -no-pie)
+    flags+=(-O1 -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer)
+    # -fno-pie/-no-pie only exist for the Linux/ELF toolchain. Apple clang
+    # rejects them as unused arguments and -Werror turns that into a failure,
+    # so the sanitized run never started on macOS.
+    if [[ "$(uname -s)" == Linux ]]; then
+        flags+=(-fno-pie -no-pie)
+    fi
 fi
 
 components=firmware/components
