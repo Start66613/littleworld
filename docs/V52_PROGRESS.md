@@ -57,6 +57,8 @@
 - [x] macOS 上跑通宿主纯 C 测试与 ASan/UBSan
 - [x] 验证生态模型分支的主机测试可编译通过
 - [x] 写 `docs/V52_ASSET_MANIFEST.md`
+- [x] 阶段二：统一环境模型 `lw_environment`（纯 C + 101 项测试）
+- [x] 阶段二：`lw_weather` 补 P0 缺口（启用开关 / 手动城市覆盖 / 风向与阵风）
 
 ## 4. 最新测试结果（macOS / Apple clang 21.0.0）
 
@@ -79,7 +81,8 @@
 | content | 178 checks, 0 failures |
 | Wi-Fi bridge | 153 checks, 0 failures |
 | reminders | passed |
-| weather model | 13 checks passed |
+| weather model | 22 checks passed |
+| environment model | 101 checks passed |
 
 ### 4.2 `LW_SANITIZE=1 bash tools/run_host_tests.sh` — 全部通过
 
@@ -118,6 +121,50 @@
    且明确标注「写卡后未复测，不能据此判定庭院回归」。
    → 在庭院基线收口之前叠加更多动态区域有明确风险。
 
+## 5b. 阶段二：天气逻辑（已完成模型层）
+
+### 5b.1 新组件 `lw_environment`（纯 C，无 LVGL / 无 I/O / 无分配 / 无墙钟）
+
+`firmware/components/lw_environment/`：
+
+- **诚实的分类**：`lw_env_sky_t` 把 WMO 细分为 clear / partly-cloudy / cloudy /
+  **overcast** / fog / drizzle / rain / heavy-rain / freezing / snow / thunderstorm / unknown。
+  原来的 `lw_weather_classify()` 把 WMO 3（阴天）并进了 CLOUDY，V5.2 需要独立的阴天状态。
+- **美术状态与真实天气分离**：`lw_env_art_t` 只有五种已交付美术。
+  雾、冻降水、雪、未知一律回退到 `LW_ENV_ART_OVERCAST`（中性），
+  **绝不回退成晴天**；`lw_env_art_is_fallback()` 让调用方知道这是回退。
+- **连续量**（全部 0..1000，与 `lw_ecology` 输入契约一致）：
+  `cloud_cover` / `wind_speed` / `wind_gust` / `wind_dir_deg` / `rain` /
+  `light` / `warmth` / `wetness` / `puddles` / `thunder_level`。
+- **渐变**：每个量有独立的上升/下降速率上限，所以「下雨」是
+  云量↑ → 光线↓ → 风↑ → 雨滴出现 → 地面湿润 → 水坑积水 的连续过程；
+  雨停后 `wetness` 约 250 s 变干，`puddles` 约 17 分钟才排空。
+- **观测只会把状态推高，不会推回平静**：`wind_kmh` / `precipitation_mm` /
+  `wind_gust_kmh` 只在高于美术基线时生效，晴天 + 45 km/h 依然显示强风。
+- **模式**：`OFF` / `AUTO` / `MANUAL`。`AUTO` 且无可用观测时回退到阴天（中性）。
+- **追赶上限**：`LW_ENV_MAX_CATCHUP_SECONDS = 600`，待机回来不会重放几小时的雨。
+- 测试 `tests/host/test_lw_environment.c`：**101 项**，普通与 ASan/UBSan 均通过。
+
+### 5b.2 `lw_weather` 的 P0 缺口（已补）
+
+| 缺口 | 修复 |
+|---|---|
+| **没有启用控制**：Wi-Fi 构建下 `lw_weather_start()` 直接开始向 `ipapi.co` 发位置查询 | 新增 `lw_weather_set_enabled()` / `lw_weather_is_enabled()`，**默认关闭**；未启用时 worker 不发任何请求，只发布 `LW_WEATHER_DISABLED` |
+| **没有手动城市覆盖** | 新增 `lw_weather_set_manual_location()` / `clear_manual_location()` / `manual_location_active()`；手动生效时**完全跳过 IP 定位**，并把旧城市数据置为无效 |
+| **没有风向与阵风** | 快照新增 `wind_gust_kmh` / `wind_direction_deg`（负值 = 未上报，绝不当成「无风」或「北风」）；Open-Meteo 查询加上 `wind_direction_10m,wind_gusts_10m`，**这两个字段是可选的**，服务不返回时不会让整个预报失败 |
+| **切换来源后仍显示旧城市** | 启用/手动状态发生跳变时重置位置缓存与退避，并置 `valid=false` |
+| 手动城市名校验不可宿主测试 | 校验提到 `lw_weather_model.c` 的 `lw_weather_manual_location_valid()`，并新增 `LW_WEATHER_CITY_MAX`；拒绝空串、纯空白和超长名字 |
+
+`tests/host/test_lw_weather.c` 从 13 项增加到 **22 项**。
+
+### 5b.3 验证方式与限制
+
+- `lw_weather.c` 的 Wi-Fi 分支在本机无法真正编译（无 ESP-IDF）。
+  已用一组最小桩头文件（`/tmp/lwstubs`，**不入库**）做
+  `-std=c11 -Wall -Wextra -Werror -fsyntax-only`，确认改动语法与类型正确。
+- **这不等于固件构建通过**：`firmware-p4.yml` 的 CI 才是真验证，标记为 **CI 待验证**。
+- 渲染层（LVGL）**尚未接入** `lw_environment`，按要求「先纯 C 模型 + 单元测试，再接渲染」。
+
 ## 6. 现有风险
 
 | # | 风险 | 影响 |
@@ -142,7 +189,7 @@
 | 已完成报价 | 24 笔（`build/meowa-study/ledger/quotes.jsonl`，该目录被 git 忽略） |
 | 在途任务 | 无 |
 
-## 8. 修改文件（阶段一）
+## 8. 修改文件（阶段一 + 阶段二）
 
 | 文件 | 说明 |
 |---|---|
@@ -150,17 +197,27 @@
 | `docs/V52_PROGRESS.md` | 本文件（新增） |
 | `docs/V52_ASSET_MANIFEST.md` | 素材清单（新增） |
 | （merge） | 整合 `release/v5-1-our-little-home` 的 153 个新文件 + 2 个修改 |
+| `firmware/components/lw_environment/` | 新组件：`include/lw_environment.h`、`src/lw_environment.c`、`CMakeLists.txt` |
+| `tests/host/test_lw_environment.c` | 新测试，101 项 |
+| `firmware/components/lw_weather/include/lw_weather.h` | 启用开关、手动位置、风向/阵风、`LW_WEATHER_CITY_MAX` |
+| `firmware/components/lw_weather/lw_weather_model.c` | `lw_weather_manual_location_valid()` |
+| `firmware/components/lw_weather/lw_weather.c` | 启用闸门、手动位置、可选风向/阵风、非 Wi-Fi 桩 |
+| `tests/host/test_lw_weather.c` | 13 → 22 项 |
+| `firmware/main/CMakeLists.txt` | V5 分支 REQUIRES 增加 `lw_environment` |
+| `tools/run_host_tests.sh` | 新增 environment 套件与 include 路径 |
 
-## 9. 下一步行动（阶段二：天气逻辑）
+## 9. 下一步行动（阶段三：最小动态场景闭环）
 
-1. 审查 `firmware/components/lw_weather/`（编译、Wi-Fi 依赖、证书、系统时间、异常处理）。
-2. 设计 `lw_environment`：天气类型 / 昼夜 / 云量 / 风向 / 风力 / 阵风 / 降雨强度 /
-   环境光照 / 色温 / 地面湿润 / 积水 / 雷雨事件 / 特效质量等级，室内外共享。
-3. WMO 分类：0 晴；1、2 少云/多云；3 阴；51–67、80–82 降水；95、96、99 雷暴；
-   雪/雾/冻降水必须显式分类并回退，**不得当作晴天**。
-4. 三种模式：真实天气自动 / 手动选择 / 关闭联网；**未经用户启用不自动发位置查询**。
-5. 纯 C 模型 + 单元测试先行，再接渲染。
-6. 阶段提交并推送。
+阶段二已完成模型层，剩下的是把模型接到渲染与 UI：
+
+1. `lw_environment` 接入 `lw_v51_room.c` / `lw_v51_courtyard.c`（共享同一份环境状态）。
+2. 天气设置页：自动 / 手动 / 关闭三档、启用开关、手动城市、缓存过期提示。
+3. 特效质量三档（完整 / 精简 / 关闭）接到雨滴数量、粒子密度、动画帧率、同时活跃区域数。
+4. 环境音效：先降采样（3 s 立体声 529 KB → 16 kHz 单声道约 96 KB），但 ES8311 仍未出声。
+5. 最小动态场景闭环（阶段三）：雨天庭院底图、藤蔓风动、水坑倒影与涟漪、室内玻璃雨滴，
+   资源转换、LVGL 局部动画接入、模拟器截图。
+6. 生态对接（阶段五）：合入 `feature/v52-ecology-model`，把 `rain` / `wind` / `wetness`
+   直接喂给它，不重复实现规则。
 
 ## 10. 美术批次（等授权）
 

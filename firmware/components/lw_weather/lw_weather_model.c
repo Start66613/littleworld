@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 #include "lw_weather.h"
 #include <math.h>
+#include <string.h>
 lw_weather_kind_t lw_weather_classify(int wmo)
 {
     switch (wmo) {
@@ -24,4 +25,16 @@ bool lw_weather_coordinates_valid(double lat, double lon)
 bool lw_weather_is_stale(uint64_t now, uint64_t fetched)
 {
     return now < fetched || now - fetched >= 3600000ULL;
+}
+bool lw_weather_manual_location_valid(double latitude, double longitude, const char *city)
+{
+    if (!lw_weather_coordinates_valid(latitude, longitude)) return false;
+    if (city == NULL) return false;
+    const size_t length = strlen(city);
+    if (length == 0 || length >= LW_WEATHER_CITY_MAX) return false;
+    /* A name made only of blanks would render as an empty city line. */
+    for (size_t i = 0; i < length; i++) {
+        if (city[i] != ' ' && city[i] != '\t' && city[i] != '\n' && city[i] != '\r') return true;
+    }
+    return false;
 }

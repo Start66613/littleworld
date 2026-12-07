@@ -18,7 +18,7 @@ if [[ ${LW_SANITIZE:-0} == 1 ]]; then
 fi
 
 components=firmware/components
-for component in lw_core lw_backend lw_content lw_storage lw_system lw_net lw_engine lw_duo lw_weather; do
+for component in lw_core lw_backend lw_content lw_storage lw_system lw_net lw_engine lw_duo lw_weather lw_environment; do
     flags+=("-I$components/$component/include")
 done
 flags+=(-Irpg/include -Irpg/data "-I$components/lw_ui/src")
@@ -59,3 +59,4 @@ run_suite bridge test_wifi_bridge.c "${backend[@]}"
 run_suite reminders test_lw_v5_reminders.c "${backend[@]}" "$components/lw_ui/src/lw_v5_reminders.c"
 
 run_suite weather test_lw_weather.c "$components/lw_weather/lw_weather_model.c"
+run_suite environment test_lw_environment.c "$components/lw_environment/src/lw_environment.c"
