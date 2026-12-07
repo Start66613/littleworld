@@ -1,0 +1,2060 @@
+{
+  "version": 1,
+  "canvas": [
+    1024,
+    600
+  ],
+  "format": "LWR RGB565 and LWFA RGB565+A8",
+  "clear_day_night": "reuse V5.1 room/courtyard backgrounds",
+  "resources": [
+    {
+      "file": "weather/courtyard-cloudy-day.lwr",
+      "bytes": 1228816,
+      "sha256": "69c40755d9f68873e606eddca31be7948d0dbba71f7bfd2b2bd3572a6192ec86",
+      "scene": "courtyard",
+      "weather": "cloudy",
+      "daypart": "day",
+      "dimensions": [
+        1024,
+        600
+      ],
+      "frames": 1,
+      "frame_interval_ms": 0,
+      "position": [
+        0,
+        0
+      ],
+      "anchor": [
+        0,
+        0
+      ],
+      "frame_memory_bytes": 1228800,
+      "meowa_job_id": "job_96179b4232f841d5bf6e50b01ed76b3c",
+      "credits": 10,
+      "source": "Meowa official image edit",
+      "acceptance": "source inspected; LVGL integration pending"
+    },
+    {
+      "file": "weather/courtyard-cloudy-night.lwr",
+      "bytes": 1228816,
+      "sha256": "877fadab28693866d96c47b17ee96354ad28b0e98d738cb1351598685ac44ed5",
+      "scene": "courtyard",
+      "weather": "cloudy",
+      "daypart": "night",
+      "dimensions": [
+        1024,
+        600
+      ],
+      "frames": 1,
+      "frame_interval_ms": 0,
+      "position": [
+        0,
+        0
+      ],
+      "anchor": [
+        0,
+        0
+      ],
+      "frame_memory_bytes": 1228800,
+      "meowa_job_id": "job_ac5f47ce038a46ff8eeca3bec8c839a4",
+      "credits": 10,
+      "source": "Meowa official image edit",
+      "acceptance": "source inspected; LVGL integration pending"
+    },
+    {
+      "file": "weather/courtyard-overcast-day.lwr",
+      "bytes": 1228816,
+      "sha256": "65feb6775394af9e2b2975456a2663f9588483eedcf7b8fb2342a28b4577fd83",
+      "scene": "courtyard",
+      "weather": "overcast",
+      "daypart": "day",
+      "dimensions": [
+        1024,
+        600
+      ],
+      "frames": 1,
+      "frame_interval_ms": 0,
+      "position": [
+        0,
+        0
+      ],
+      "anchor": [
+        0,
+        0
+      ],
+      "frame_memory_bytes": 1228800,
+      "meowa_job_id": "job_d8749688a7024f1cb8cbdbb912f1eba6",
+      "credits": 10,
+      "source": "Meowa official image edit",
+      "acceptance": "source inspected; LVGL integration pending"
+    },
+    {
+      "file": "weather/courtyard-overcast-night.lwr",
+      "bytes": 1228816,
+      "sha256": "3c0bf7499c1d39b2220202e3072d3bf06805a050be65305f4625b864f678f780",
+      "scene": "courtyard",
+      "weather": "overcast",
+      "daypart": "night",
+      "dimensions": [
+        1024,
+        600
+      ],
+      "frames": 1,
+      "frame_interval_ms": 0,
+      "position": [
+        0,
+        0
+      ],
+      "anchor": [
+        0,
+        0
+      ],
+      "frame_memory_bytes": 1228800,
+      "meowa_job_id": "job_8dbd0985f692460d8d1689c77d7bcb3e",
+      "credits": 10,
+      "source": "Meowa official image edit",
+      "acceptance": "source inspected; LVGL integration pending"
+    },
+    {
+      "file": "weather/courtyard-rain-day.lwr",
+      "bytes": 1228816,
+      "sha256": "d2f45c86cd51afe6aded30408bcb62eb37f9d1cdfbc34555a469b672060ec1e0",
+      "scene": "courtyard",
+      "weather": "rain",
+      "daypart": "day",
+      "dimensions": [
+        1024,
+        600
+      ],
+      "frames": 1,
+      "frame_interval_ms": 0,
+      "position": [
+        0,
+        0
+      ],
+      "anchor": [
+        0,
+        0
+      ],
+      "frame_memory_bytes": 1228800,
+      "meowa_job_id": "job_3618021d08214e09a1580f6dfb86095e",
+      "credits": 10,
+      "source": "Meowa official image edit",
+      "acceptance": "source inspected; LVGL integration pending"
+    },
+    {
+      "file": "weather/courtyard-rain-night.lwr",
+      "bytes": 1228816,
+      "sha256": "74820eb710e14ff80c62ec2f845fb17faec6c3d1ab0ef27562dafac8688dd3b2",
+      "scene": "courtyard",
+      "weather": "rain",
+      "daypart": "night",
+      "dimensions": [
+        1024,
+        600
+      ],
+      "frames": 1,
+      "frame_interval_ms": 0,
+      "position": [
+        0,
+        0
+      ],
+      "anchor": [
+        0,
+        0
+      ],
+      "frame_memory_bytes": 1228800,
+      "meowa_job_id": "job_f28f356e60bf470892dcfc61d096db86",
+      "credits": 10,
+      "source": "Meowa official image edit",
+      "acceptance": "source inspected; LVGL integration pending"
+    },
+    {
+      "file": "weather/courtyard-storm-day.lwr",
+      "bytes": 1228816,
+      "sha256": "f6661a068d9846fc69b3aae3a348e7ba37a4e6dc0e4e5dfe7f6fab488d2de0fb",
+      "scene": "courtyard",
+      "weather": "storm",
+      "daypart": "day",
+      "dimensions": [
+        1024,
+        600
+      ],
+      "frames": 1,
+      "frame_interval_ms": 0,
+      "position": [
+        0,
+        0
+      ],
+      "anchor": [
+        0,
+        0
+      ],
+      "frame_memory_bytes": 1228800,
+      "meowa_job_id": "job_de8179d02d7f49b29716054d4a9b4665",
+      "credits": 10,
+      "source": "Meowa official image edit",
+      "acceptance": "source inspected; LVGL integration pending"
+    },
+    {
+      "file": "weather/courtyard-storm-night.lwr",
+      "bytes": 1228816,
+      "sha256": "a2a13b844fa1acafbc52e97b6f6846d9f7ced151ddc8b605dcb2ed67ffc82675",
+      "scene": "courtyard",
+      "weather": "storm",
+      "daypart": "night",
+      "dimensions": [
+        1024,
+        600
+      ],
+      "frames": 1,
+      "frame_interval_ms": 0,
+      "position": [
+        0,
+        0
+      ],
+      "anchor": [
+        0,
+        0
+      ],
+      "frame_memory_bytes": 1228800,
+      "meowa_job_id": "job_3e97bc49af524d99a8dea6ac4a6934a7",
+      "credits": 10,
+      "source": "Meowa official image edit",
+      "acceptance": "source inspected; LVGL integration pending"
+    },
+    {
+      "file": "weather/room-cloudy-day.lwr",
+      "bytes": 1228816,
+      "sha256": "e784b994e9bf881b68ddb2c166bfdf03cfaff008879a5af3350cfefa93add219",
+      "scene": "room",
+      "weather": "cloudy",
+      "daypart": "day",
+      "dimensions": [
+        1024,
+        600
+      ],
+      "frames": 1,
+      "frame_interval_ms": 0,
+      "position": [
+        0,
+        0
+      ],
+      "anchor": [
+        0,
+        0
+      ],
+      "frame_memory_bytes": 1228800,
+      "meowa_job_id": "job_42391dc328b44fc0b119f48ff06a8565",
+      "credits": 10,
+      "source": "Meowa official image edit",
+      "acceptance": "source inspected; LVGL integration pending"
+    },
+    {
+      "file": "weather/room-cloudy-night.lwr",
+      "bytes": 1228816,
+      "sha256": "5911dc4a0f1d1d7509921435606e1f8200d27252583cc045603159bfe3f2fee6",
+      "scene": "room",
+      "weather": "cloudy",
+      "daypart": "night",
+      "dimensions": [
+        1024,
+        600
+      ],
+      "frames": 1,
+      "frame_interval_ms": 0,
+      "position": [
+        0,
+        0
+      ],
+      "anchor": [
+        0,
+        0
+      ],
+      "frame_memory_bytes": 1228800,
+      "meowa_job_id": "job_f246e4d69d30407ca0502cb34e423e0a",
+      "credits": 10,
+      "source": "Meowa official image edit",
+      "acceptance": "source inspected; LVGL integration pending"
+    },
+    {
+      "file": "weather/room-overcast-day.lwr",
+      "bytes": 1228816,
+      "sha256": "7dbba777bb8794ce554bfd3b74bc9cc8c22d08b23ccf2136e770acd3470b6597",
+      "scene": "room",
+      "weather": "overcast",
+      "daypart": "day",
+      "dimensions": [
+        1024,
+        600
+      ],
+      "frames": 1,
+      "frame_interval_ms": 0,
+      "position": [
+        0,
+        0
+      ],
+      "anchor": [
+        0,
+        0
+      ],
+      "frame_memory_bytes": 1228800,
+      "meowa_job_id": "job_440c88c2642741079e027c609599a095",
+      "credits": 10,
+      "source": "Meowa official image edit",
+      "acceptance": "source inspected; LVGL integration pending"
+    },
+    {
+      "file": "weather/room-overcast-night.lwr",
+      "bytes": 1228816,
+      "sha256": "318af86ae51bf25997215b31d3be0c3bbbc2ea7fc22f4f2ff88a3559f1220e1e",
+      "scene": "room",
+      "weather": "overcast",
+      "daypart": "night",
+      "dimensions": [
+        1024,
+        600
+      ],
+      "frames": 1,
+      "frame_interval_ms": 0,
+      "position": [
+        0,
+        0
+      ],
+      "anchor": [
+        0,
+        0
+      ],
+      "frame_memory_bytes": 1228800,
+      "meowa_job_id": "job_3af9d5ae789640efa77ec9b890250c7c",
+      "credits": 10,
+      "source": "Meowa official image edit",
+      "acceptance": "source inspected; LVGL integration pending"
+    },
+    {
+      "file": "weather/room-rain-day.lwr",
+      "bytes": 1228816,
+      "sha256": "48ec5e02425cc45d140acda4b154ef56cc2524deaea940026f4e088a82d84444",
+      "scene": "room",
+      "weather": "rain",
+      "daypart": "day",
+      "dimensions": [
+        1024,
+        600
+      ],
+      "frames": 1,
+      "frame_interval_ms": 0,
+      "position": [
+        0,
+        0
+      ],
+      "anchor": [
+        0,
+        0
+      ],
+      "frame_memory_bytes": 1228800,
+      "meowa_job_id": "job_9c8395bcba1c4c428fdec827519bb607",
+      "credits": 10,
+      "source": "Meowa official image edit",
+      "acceptance": "source inspected; LVGL integration pending"
+    },
+    {
+      "file": "weather/room-rain-night.lwr",
+      "bytes": 1228816,
+      "sha256": "161a967e8342a855c5564540cbb51e5a97b919796de13417ada42c9a2c7c1558",
+      "scene": "room",
+      "weather": "rain",
+      "daypart": "night",
+      "dimensions": [
+        1024,
+        600
+      ],
+      "frames": 1,
+      "frame_interval_ms": 0,
+      "position": [
+        0,
+        0
+      ],
+      "anchor": [
+        0,
+        0
+      ],
+      "frame_memory_bytes": 1228800,
+      "meowa_job_id": "job_01af92c16cf646488472186734a8699a",
+      "credits": 10,
+      "source": "Meowa official image edit",
+      "acceptance": "source inspected; LVGL integration pending"
+    },
+    {
+      "file": "weather/room-storm-day.lwr",
+      "bytes": 1228816,
+      "sha256": "ac60ec42b13587d693212ff1af6c3237af153238c352f004a52ffdde590cddb2",
+      "scene": "room",
+      "weather": "storm",
+      "daypart": "day",
+      "dimensions": [
+        1024,
+        600
+      ],
+      "frames": 1,
+      "frame_interval_ms": 0,
+      "position": [
+        0,
+        0
+      ],
+      "anchor": [
+        0,
+        0
+      ],
+      "frame_memory_bytes": 1228800,
+      "meowa_job_id": "job_fbd5653b1b6f414081c445076d5f7508",
+      "credits": 10,
+      "source": "Meowa official image edit",
+      "acceptance": "source inspected; LVGL integration pending"
+    },
+    {
+      "file": "weather/room-storm-night.lwr",
+      "bytes": 1228816,
+      "sha256": "d7ef88af93419a61de573c155352f513e2f862c7c1c9126e3cba765d3c814ff9",
+      "scene": "room",
+      "weather": "storm",
+      "daypart": "night",
+      "dimensions": [
+        1024,
+        600
+      ],
+      "frames": 1,
+      "frame_interval_ms": 0,
+      "position": [
+        0,
+        0
+      ],
+      "anchor": [
+        0,
+        0
+      ],
+      "frame_memory_bytes": 1228800,
+      "meowa_job_id": "job_defdddc01aa64b6988253d3390b3c11b",
+      "credits": 10,
+      "source": "Meowa official image edit",
+      "acceptance": "source inspected; LVGL integration pending"
+    },
+    {
+      "file": "weather/courtyard-clear-day-vine.lwfa",
+      "bytes": 1662600,
+      "sha256": "2d0d956e5e567076f3d3ca927cdc214a37ab6eb85c12faea6ca331e07a06f452",
+      "scene": "courtyard",
+      "weather": "clear",
+      "daypart": "day",
+      "element": "vine",
+      "position": [
+        248,
+        0
+      ],
+      "anchor": [
+        0,
+        0
+      ],
+      "meowa_job_id": "job_7468fed639384555a54df1622b39d796",
+      "credits": 10,
+      "source": "Meowa official local-region animation with feathered alpha",
+      "acceptance": "sampled source frames inspected; LVGL integration pending",
+      "original_frames": 37,
+      "sampled_indices": [
+        0,
+        4,
+        9,
+        13,
+        18,
+        23,
+        27,
+        32
+      ],
+      "frames": 8,
+      "frame_interval_ms": 193,
+      "dimensions": [
+        179,
+        387
+      ],
+      "frame_memory_bytes": 207819,
+      "alpha": "A8 feathered local-region patch"
+    },
+    {
+      "file": "weather/courtyard-rain-day-vine.lwfa",
+      "bytes": 1662600,
+      "sha256": "4f54f3d4e4edfc8b2340a89e1c5043262021b84bbd3fb19638c6d8528adcc9b4",
+      "scene": "courtyard",
+      "weather": "rain",
+      "daypart": "day",
+      "element": "vine",
+      "position": [
+        248,
+        0
+      ],
+      "anchor": [
+        0,
+        0
+      ],
+      "meowa_job_id": "job_a8d227bb859f4fa588a3ba72e5cd63e1",
+      "credits": 10,
+      "source": "Meowa official local-region animation with feathered alpha",
+      "acceptance": "sampled source frames inspected; LVGL integration pending",
+      "original_frames": 37,
+      "sampled_indices": [
+        0,
+        4,
+        9,
+        13,
+        18,
+        23,
+        27,
+        32
+      ],
+      "frames": 8,
+      "frame_interval_ms": 193,
+      "dimensions": [
+        179,
+        387
+      ],
+      "frame_memory_bytes": 207819,
+      "alpha": "A8 feathered local-region patch"
+    },
+    {
+      "file": "weather/courtyard-rain-day-puddle.lwfa",
+      "bytes": 662592,
+      "sha256": "c06b7a4e684b2811456e2d32762927174bb4cf7ee04ec9cf1efbb5fd68d4993c",
+      "scene": "courtyard",
+      "weather": "rain",
+      "daypart": "day",
+      "element": "puddle",
+      "position": [
+        368,
+        406
+      ],
+      "anchor": [
+        0,
+        0
+      ],
+      "meowa_job_id": "job_d8e98ab905454dea8c39c2ae6bab326b",
+      "credits": 10,
+      "source": "Meowa official local-region animation with feathered alpha",
+      "acceptance": "sampled source frames inspected; LVGL integration pending",
+      "original_frames": 37,
+      "sampled_indices": [
+        0,
+        4,
+        9,
+        13,
+        18,
+        23,
+        27,
+        32
+      ],
+      "frames": 8,
+      "frame_interval_ms": 193,
+      "dimensions": [
+        214,
+        129
+      ],
+      "frame_memory_bytes": 82818,
+      "alpha": "A8 feathered local-region patch"
+    },
+    {
+      "file": "weather/room-clear-day-curtain.lwfa",
+      "bytes": 1938864,
+      "sha256": "576f50422847b4540c2c0a012822871dda4f4ec1623be7ee6c0423a3a27ab321",
+      "scene": "room",
+      "weather": "clear",
+      "daypart": "day",
+      "element": "curtain",
+      "position": [
+        0,
+        0
+      ],
+      "anchor": [
+        0,
+        0
+      ],
+      "meowa_job_id": "job_ef4dcdc0f79244cc9da5ae4ba00e97f6",
+      "credits": 10,
+      "source": "Meowa official local-region animation with feathered alpha",
+      "acceptance": "sampled source frames inspected; LVGL integration pending",
+      "original_frames": 37,
+      "sampled_indices": [
+        0,
+        4,
+        9,
+        13,
+        18,
+        23,
+        27,
+        32
+      ],
+      "frames": 8,
+      "frame_interval_ms": 193,
+      "dimensions": [
+        297,
+        272
+      ],
+      "frame_memory_bytes": 242352,
+      "alpha": "A8 feathered local-region patch"
+    },
+    {
+      "file": "weather/room-clear-day-vine.lwfa",
+      "bytes": 1923816,
+      "sha256": "49533415965dc97aa5bc306f0b68bf69deb88f37cd5cbede81bd44b5aff50d73",
+      "scene": "room",
+      "weather": "clear",
+      "daypart": "day",
+      "element": "vine",
+      "position": [
+        793,
+        0
+      ],
+      "anchor": [
+        0,
+        0
+      ],
+      "meowa_job_id": "job_77faeb57332145f996b7fbda227ac842",
+      "credits": 10,
+      "source": "Meowa official local-region animation with feathered alpha",
+      "acceptance": "sampled source frames inspected; LVGL integration pending",
+      "original_frames": 37,
+      "sampled_indices": [
+        0,
+        4,
+        9,
+        13,
+        18,
+        23,
+        27,
+        32
+      ],
+      "frames": 8,
+      "frame_interval_ms": 193,
+      "dimensions": [
+        231,
+        347
+      ],
+      "frame_memory_bytes": 240471,
+      "alpha": "A8 feathered local-region patch"
+    },
+    {
+      "file": "weather/courtyard-cloudy-day-couple.lwfa",
+      "bytes": 2922672,
+      "sha256": "34036455b2fd7303d51f7fa0f269592ae197cdef1f1329ab7717eb21ec8ba5de",
+      "scene": "courtyard",
+      "weather": "cloudy",
+      "daypart": "day",
+      "element": "couple",
+      "position": [
+        348,
+        108
+      ],
+      "anchor": [
+        0,
+        0
+      ],
+      "meowa_job_id": "job_044f53c878a945a098f40795dde3993f",
+      "credits": 10,
+      "source": "Meowa official local-region animation with feathered alpha",
+      "acceptance": "sampled source frames inspected; LVGL integration pending",
+      "original_frames": 37,
+      "sampled_indices": [
+        0,
+        4,
+        9,
+        13,
+        18,
+        23,
+        27,
+        32
+      ],
+      "frames": 8,
+      "frame_interval_ms": 193,
+      "dimensions": [
+        344,
+        354
+      ],
+      "frame_memory_bytes": 365328,
+      "alpha": "A8 feathered local-region patch"
+    },
+    {
+      "file": "weather/courtyard-cloudy-night-couple.lwfa",
+      "bytes": 2922672,
+      "sha256": "17aba1fd3b753cc30b78899c19faf01ad77698c7779b22fd7ed1e2c2b9bc1815",
+      "scene": "courtyard",
+      "weather": "cloudy",
+      "daypart": "night",
+      "element": "couple",
+      "position": [
+        348,
+        108
+      ],
+      "anchor": [
+        0,
+        0
+      ],
+      "meowa_job_id": "job_5234ca52f35342eaa4d97e5204e041e3",
+      "credits": 10,
+      "source": "Meowa official local-region animation with feathered alpha",
+      "acceptance": "sampled source frames inspected; LVGL integration pending",
+      "original_frames": 37,
+      "sampled_indices": [
+        0,
+        4,
+        9,
+        13,
+        18,
+        23,
+        27,
+        32
+      ],
+      "frames": 8,
+      "frame_interval_ms": 193,
+      "dimensions": [
+        344,
+        354
+      ],
+      "frame_memory_bytes": 365328,
+      "alpha": "A8 feathered local-region patch"
+    },
+    {
+      "file": "weather/courtyard-overcast-day-couple.lwfa",
+      "bytes": 2922672,
+      "sha256": "6ac7631b216a03599958c9b1fc50c668af257cd34524dadf7df47b0f9ea9af66",
+      "scene": "courtyard",
+      "weather": "overcast",
+      "daypart": "day",
+      "element": "couple",
+      "position": [
+        348,
+        108
+      ],
+      "anchor": [
+        0,
+        0
+      ],
+      "meowa_job_id": "job_5beb5e728923402893b22a61cc3384d8",
+      "credits": 10,
+      "source": "Meowa official local-region animation with feathered alpha",
+      "acceptance": "sampled source frames inspected; LVGL integration pending",
+      "original_frames": 37,
+      "sampled_indices": [
+        0,
+        4,
+        9,
+        13,
+        18,
+        23,
+        27,
+        32
+      ],
+      "frames": 8,
+      "frame_interval_ms": 193,
+      "dimensions": [
+        344,
+        354
+      ],
+      "frame_memory_bytes": 365328,
+      "alpha": "A8 feathered local-region patch"
+    },
+    {
+      "file": "weather/courtyard-overcast-night-couple.lwfa",
+      "bytes": 2922672,
+      "sha256": "ca075c15c28a388ef37c176577f308d085da2f743435b24afba71f0a3a9d8c84",
+      "scene": "courtyard",
+      "weather": "overcast",
+      "daypart": "night",
+      "element": "couple",
+      "position": [
+        348,
+        108
+      ],
+      "anchor": [
+        0,
+        0
+      ],
+      "meowa_job_id": "job_dc233b6c3c7f4d98a4450182ed384562",
+      "credits": 10,
+      "source": "Meowa official local-region animation with feathered alpha",
+      "acceptance": "sampled source frames inspected; LVGL integration pending",
+      "original_frames": 37,
+      "sampled_indices": [
+        0,
+        4,
+        9,
+        13,
+        18,
+        23,
+        27,
+        32
+      ],
+      "frames": 8,
+      "frame_interval_ms": 193,
+      "dimensions": [
+        344,
+        354
+      ],
+      "frame_memory_bytes": 365328,
+      "alpha": "A8 feathered local-region patch"
+    },
+    {
+      "file": "weather/courtyard-rain-day-couple.lwfa",
+      "bytes": 2922672,
+      "sha256": "c2dde16be5efa47e01d10b5584e61374ca3743e3e771ad15f962abbfdb307d07",
+      "scene": "courtyard",
+      "weather": "rain",
+      "daypart": "day",
+      "element": "couple",
+      "position": [
+        348,
+        108
+      ],
+      "anchor": [
+        0,
+        0
+      ],
+      "meowa_job_id": "job_ad6ee46bf9114e77a98fbfd445c57c7d",
+      "credits": 10,
+      "source": "Meowa official local-region animation with feathered alpha",
+      "acceptance": "sampled source frames inspected; LVGL integration pending",
+      "original_frames": 37,
+      "sampled_indices": [
+        0,
+        4,
+        9,
+        13,
+        18,
+        23,
+        27,
+        32
+      ],
+      "frames": 8,
+      "frame_interval_ms": 193,
+      "dimensions": [
+        344,
+        354
+      ],
+      "frame_memory_bytes": 365328,
+      "alpha": "A8 feathered local-region patch"
+    },
+    {
+      "file": "weather/courtyard-rain-night-couple.lwfa",
+      "bytes": 2922672,
+      "sha256": "a3ea351ca21fb1615781a55e6ee1b402b5f6cb746bde3dbca57f125ae8aafc92",
+      "scene": "courtyard",
+      "weather": "rain",
+      "daypart": "night",
+      "element": "couple",
+      "position": [
+        348,
+        108
+      ],
+      "anchor": [
+        0,
+        0
+      ],
+      "meowa_job_id": "job_a5f9803a631048a8b2d6b6208986fda7",
+      "credits": 10,
+      "source": "Meowa official local-region animation with feathered alpha",
+      "acceptance": "sampled source frames inspected; LVGL integration pending",
+      "original_frames": 37,
+      "sampled_indices": [
+        0,
+        4,
+        9,
+        13,
+        18,
+        23,
+        27,
+        32
+      ],
+      "frames": 8,
+      "frame_interval_ms": 193,
+      "dimensions": [
+        344,
+        354
+      ],
+      "frame_memory_bytes": 365328,
+      "alpha": "A8 feathered local-region patch"
+    },
+    {
+      "file": "weather/courtyard-storm-day-couple.lwfa",
+      "bytes": 2922672,
+      "sha256": "cc9cdfe9d36614cc885163dcf91c7e72bb18ae6abd65ee98b9ddd1a2c1a47123",
+      "scene": "courtyard",
+      "weather": "storm",
+      "daypart": "day",
+      "element": "couple",
+      "position": [
+        348,
+        108
+      ],
+      "anchor": [
+        0,
+        0
+      ],
+      "meowa_job_id": "job_6983aa7c609140e2adb8a5ef9b1dc463",
+      "credits": 10,
+      "source": "Meowa official local-region animation with feathered alpha",
+      "acceptance": "sampled source frames inspected; LVGL integration pending",
+      "original_frames": 37,
+      "sampled_indices": [
+        0,
+        4,
+        9,
+        13,
+        18,
+        23,
+        27,
+        32
+      ],
+      "frames": 8,
+      "frame_interval_ms": 193,
+      "dimensions": [
+        344,
+        354
+      ],
+      "frame_memory_bytes": 365328,
+      "alpha": "A8 feathered local-region patch"
+    },
+    {
+      "file": "weather/courtyard-storm-night-couple.lwfa",
+      "bytes": 2922672,
+      "sha256": "2381b6e7817b6541feb53571c9a2c8f7ff483ba4c9eae7c43396a2ac5c1242cf",
+      "scene": "courtyard",
+      "weather": "storm",
+      "daypart": "night",
+      "element": "couple",
+      "position": [
+        348,
+        108
+      ],
+      "anchor": [
+        0,
+        0
+      ],
+      "meowa_job_id": "job_5e3a3bd606e34e9091df9828a5211873",
+      "credits": 10,
+      "source": "Meowa official local-region animation with feathered alpha",
+      "acceptance": "sampled source frames inspected; LVGL integration pending",
+      "original_frames": 37,
+      "sampled_indices": [
+        0,
+        4,
+        9,
+        13,
+        18,
+        23,
+        27,
+        32
+      ],
+      "frames": 8,
+      "frame_interval_ms": 193,
+      "dimensions": [
+        344,
+        354
+      ],
+      "frame_memory_bytes": 365328,
+      "alpha": "A8 feathered local-region patch"
+    },
+    {
+      "file": "weather/rain.wav",
+      "bytes": 132344,
+      "sha256": "b000a95d29d961ab2e49d552c70a780dd00143c3218ac731b2503e3fc12dbcc4",
+      "scene": "shared",
+      "weather": "rain/storm",
+      "daypart": "both",
+      "element": "steady rain loop",
+      "frames": 1,
+      "frame_interval_ms": 0,
+      "position": null,
+      "anchor": null,
+      "meowa_job_id": null,
+      "credits": 0,
+      "source": "Meowa offline SFX library, PlinkFX CC0",
+      "acceptance": "format validated; device playback pending",
+      "sample_rate_hz": 22050,
+      "channels": 1,
+      "bits_per_sample": 16,
+      "samples": 66150,
+      "frame_memory_bytes": 132300
+    },
+    {
+      "file": "weather/thunder.wav",
+      "bytes": 124640,
+      "sha256": "a0afcb11a2feab8463dfb941ed14eb7aac320d7c88c3a528026aa62d4fcc83e0",
+      "scene": "shared",
+      "weather": "rain/storm",
+      "daypart": "both",
+      "element": "distant thunder",
+      "frames": 1,
+      "frame_interval_ms": 0,
+      "position": null,
+      "anchor": null,
+      "meowa_job_id": null,
+      "credits": 0,
+      "source": "Meowa offline SFX library, PlinkFX CC0",
+      "acceptance": "format validated; device playback pending",
+      "sample_rate_hz": 22050,
+      "channels": 1,
+      "bits_per_sample": 16,
+      "samples": 62298,
+      "frame_memory_bytes": 124596
+    },
+    {
+      "file": "weather/courtyard-clear-day-flowers.lwfa",
+      "bytes": 1282512,
+      "sha256": "2077dae78ff22c93b0bf68e57cea2c1ed5ea48a33f354671a02e75e92ff8efb4",
+      "scene": "courtyar",
+      "weather": "clear",
+      "daypart": "day",
+      "element": "flowers",
+      "dimensions": [
+        244,
+        219
+      ],
+      "frames": 8,
+      "frame_interval_ms": 193,
+      "position": [
+        703,
+        173
+      ],
+      "anchor": [
+        0,
+        0
+      ],
+      "frame_memory_bytes": 160308,
+      "meowa_job_id": "job_c84c2d8824f445598a03a5b39249ab41",
+      "credits": 10,
+      "source": "Meowa official animation, local region"
+    },
+    {
+      "file": "weather/courtyard-clear-night-flowers.lwfa",
+      "bytes": 1282512,
+      "sha256": "34bd8131e32da38f9a95263fd27ed3f31605a9245097555a98351ce071cb10d5",
+      "scene": "courtyar",
+      "weather": "clear",
+      "daypart": "night",
+      "element": "flowers",
+      "dimensions": [
+        244,
+        219
+      ],
+      "frames": 8,
+      "frame_interval_ms": 193,
+      "position": [
+        703,
+        173
+      ],
+      "anchor": [
+        0,
+        0
+      ],
+      "frame_memory_bytes": 160308,
+      "meowa_job_id": "job_a5de9d8f2d624007908164da9147bfc9",
+      "credits": 10,
+      "source": "Meowa official animation, local region"
+    },
+    {
+      "file": "weather/courtyard-clear-night-vine.lwfa",
+      "bytes": 1662600,
+      "sha256": "61f1606b3c9358da9423828b9c2d96fe9204f4c7c676cab249e6084f049903e7",
+      "scene": "courtyar",
+      "weather": "clear",
+      "daypart": "night",
+      "element": "vine",
+      "dimensions": [
+        179,
+        387
+      ],
+      "frames": 8,
+      "frame_interval_ms": 193,
+      "position": [
+        248,
+        0
+      ],
+      "anchor": [
+        0,
+        0
+      ],
+      "frame_memory_bytes": 207819,
+      "meowa_job_id": "job_f8795c7c372041d6919a5fb9d1c6f6f3",
+      "credits": 10,
+      "source": "Meowa official animation, local region"
+    },
+    {
+      "file": "weather/courtyard-cloudy-day-flowers.lwfa",
+      "bytes": 1282512,
+      "sha256": "30c8687df055309cb534150690df442708b26548265e53d5ad9b8b2be9347295",
+      "scene": "courtyar",
+      "weather": "cloudy",
+      "daypart": "day",
+      "element": "flowers",
+      "dimensions": [
+        244,
+        219
+      ],
+      "frames": 8,
+      "frame_interval_ms": 193,
+      "position": [
+        703,
+        173
+      ],
+      "anchor": [
+        0,
+        0
+      ],
+      "frame_memory_bytes": 160308,
+      "meowa_job_id": "job_f2b8492caae64c2ca70503f80aca59c0",
+      "credits": 10,
+      "source": "Meowa official animation, local region"
+    },
+    {
+      "file": "weather/courtyard-cloudy-day-vine.lwfa",
+      "bytes": 1662600,
+      "sha256": "9369c9815fc2faf9f2dbf2acd94371ad4090335ff8f6770ca3f2a7565fe765e2",
+      "scene": "courtyar",
+      "weather": "cloudy",
+      "daypart": "day",
+      "element": "vine",
+      "dimensions": [
+        179,
+        387
+      ],
+      "frames": 8,
+      "frame_interval_ms": 193,
+      "position": [
+        248,
+        0
+      ],
+      "anchor": [
+        0,
+        0
+      ],
+      "frame_memory_bytes": 207819,
+      "meowa_job_id": "job_2b8fbd7dc73f45b391431373fc100e49",
+      "credits": 10,
+      "source": "Meowa official animation, local region"
+    },
+    {
+      "file": "weather/courtyard-cloudy-night-flowers.lwfa",
+      "bytes": 1282512,
+      "sha256": "40ab001352fb15acdeba2423526d6db471e32a465013b2bb24afa172ca098e47",
+      "scene": "courtyar",
+      "weather": "cloudy",
+      "daypart": "night",
+      "element": "flowers",
+      "dimensions": [
+        244,
+        219
+      ],
+      "frames": 8,
+      "frame_interval_ms": 193,
+      "position": [
+        703,
+        173
+      ],
+      "anchor": [
+        0,
+        0
+      ],
+      "frame_memory_bytes": 160308,
+      "meowa_job_id": "job_0fdc107955d1462486b065546bdb8fd6",
+      "credits": 10,
+      "source": "Meowa official animation, local region"
+    },
+    {
+      "file": "weather/courtyard-cloudy-night-vine.lwfa",
+      "bytes": 1662600,
+      "sha256": "fdbdfbc311c57b53814aed23f6055c9f268a5af0fc4f2f34ff06bd66b67a82cf",
+      "scene": "courtyar",
+      "weather": "cloudy",
+      "daypart": "night",
+      "element": "vine",
+      "dimensions": [
+        179,
+        387
+      ],
+      "frames": 8,
+      "frame_interval_ms": 193,
+      "position": [
+        248,
+        0
+      ],
+      "anchor": [
+        0,
+        0
+      ],
+      "frame_memory_bytes": 207819,
+      "meowa_job_id": "job_db46316c4fba46fa8a40d25982ab41bb",
+      "credits": 10,
+      "source": "Meowa official animation, local region"
+    },
+    {
+      "file": "weather/courtyard-overcast-day-flowers.lwfa",
+      "bytes": 1282512,
+      "sha256": "2495998dd46da29c0aa9e51f72e2b9b7d1862fb8019885faca07cb1de7b5c334",
+      "scene": "courtyar",
+      "weather": "overcast",
+      "daypart": "day",
+      "element": "flowers",
+      "dimensions": [
+        244,
+        219
+      ],
+      "frames": 8,
+      "frame_interval_ms": 193,
+      "position": [
+        703,
+        173
+      ],
+      "anchor": [
+        0,
+        0
+      ],
+      "frame_memory_bytes": 160308,
+      "meowa_job_id": "job_a506dc3b25ab45b19ef1b5074c382fc6",
+      "credits": 10,
+      "source": "Meowa official animation, local region"
+    },
+    {
+      "file": "weather/courtyard-overcast-day-vine.lwfa",
+      "bytes": 1662600,
+      "sha256": "a0c805ed88ec49046127b77afa9a42d6c8c94f6030996a60b3ea452a05d09e00",
+      "scene": "courtyar",
+      "weather": "overcast",
+      "daypart": "day",
+      "element": "vine",
+      "dimensions": [
+        179,
+        387
+      ],
+      "frames": 8,
+      "frame_interval_ms": 193,
+      "position": [
+        248,
+        0
+      ],
+      "anchor": [
+        0,
+        0
+      ],
+      "frame_memory_bytes": 207819,
+      "meowa_job_id": "job_c3eba17ea5d84d1383b6955e06f2b87e",
+      "credits": 10,
+      "source": "Meowa official animation, local region"
+    },
+    {
+      "file": "weather/courtyard-overcast-night-flowers.lwfa",
+      "bytes": 1282512,
+      "sha256": "48aa45010848209ac2b7713e0d8a1a9291abb835d44cb8ac35424dba8c544fe3",
+      "scene": "courtyar",
+      "weather": "overcast",
+      "daypart": "night",
+      "element": "flowers",
+      "dimensions": [
+        244,
+        219
+      ],
+      "frames": 8,
+      "frame_interval_ms": 193,
+      "position": [
+        703,
+        173
+      ],
+      "anchor": [
+        0,
+        0
+      ],
+      "frame_memory_bytes": 160308,
+      "meowa_job_id": "job_f5850dbd5e6746a3af0a350d1ef79d8b",
+      "credits": 10,
+      "source": "Meowa official animation, local region"
+    },
+    {
+      "file": "weather/courtyard-overcast-night-vine.lwfa",
+      "bytes": 1662600,
+      "sha256": "17ff44e08b0cb14c7c24a44c73a4f3c73352e3120cdc195cc1f3260d32644e67",
+      "scene": "courtyar",
+      "weather": "overcast",
+      "daypart": "night",
+      "element": "vine",
+      "dimensions": [
+        179,
+        387
+      ],
+      "frames": 8,
+      "frame_interval_ms": 193,
+      "position": [
+        248,
+        0
+      ],
+      "anchor": [
+        0,
+        0
+      ],
+      "frame_memory_bytes": 207819,
+      "meowa_job_id": "job_fd354e511970440cb9859f72c120476b",
+      "credits": 10,
+      "source": "Meowa official animation, local region"
+    },
+    {
+      "file": "weather/courtyard-rain-day-flowers.lwfa",
+      "bytes": 1282512,
+      "sha256": "d59d74d4fea105f27b792a83552baeef27604badbc5628051c3a144997b57f2e",
+      "scene": "courtyar",
+      "weather": "rain",
+      "daypart": "day",
+      "element": "flowers",
+      "dimensions": [
+        244,
+        219
+      ],
+      "frames": 8,
+      "frame_interval_ms": 193,
+      "position": [
+        703,
+        173
+      ],
+      "anchor": [
+        0,
+        0
+      ],
+      "frame_memory_bytes": 160308,
+      "meowa_job_id": "job_0fd01ffd17484ed9a391da8662b3140b",
+      "credits": 10,
+      "source": "Meowa official animation, local region"
+    },
+    {
+      "file": "weather/courtyard-rain-night-flowers.lwfa",
+      "bytes": 1282512,
+      "sha256": "165a3ca88b49e9e68f4d1028034298df8195daf43c2168bb259acb4568a9e9f4",
+      "scene": "courtyar",
+      "weather": "rain",
+      "daypart": "night",
+      "element": "flowers",
+      "dimensions": [
+        244,
+        219
+      ],
+      "frames": 8,
+      "frame_interval_ms": 193,
+      "position": [
+        703,
+        173
+      ],
+      "anchor": [
+        0,
+        0
+      ],
+      "frame_memory_bytes": 160308,
+      "meowa_job_id": "job_36c229d63e9244aaba14f5700c0f5518",
+      "credits": 10,
+      "source": "Meowa official animation, local region"
+    },
+    {
+      "file": "weather/courtyard-rain-night-puddle.lwfa",
+      "bytes": 662592,
+      "sha256": "89f0d188ea05175c80dd43c009db01e17e66869f8972cb72d1728fc0ee60abe8",
+      "scene": "courtyar",
+      "weather": "rain",
+      "daypart": "night",
+      "element": "puddle",
+      "dimensions": [
+        214,
+        129
+      ],
+      "frames": 8,
+      "frame_interval_ms": 193,
+      "position": [
+        368,
+        406
+      ],
+      "anchor": [
+        0,
+        0
+      ],
+      "frame_memory_bytes": 82818,
+      "meowa_job_id": "job_e2ca103f501b465ba72e73b276be83e0",
+      "credits": 10,
+      "source": "Meowa official animation, local region"
+    },
+    {
+      "file": "weather/courtyard-rain-night-vine.lwfa",
+      "bytes": 1662600,
+      "sha256": "8293be87f7d02882291e22a3871efad4f39fa838fdcfa2430f4163ab89d30390",
+      "scene": "courtyar",
+      "weather": "rain",
+      "daypart": "night",
+      "element": "vine",
+      "dimensions": [
+        179,
+        387
+      ],
+      "frames": 8,
+      "frame_interval_ms": 193,
+      "position": [
+        248,
+        0
+      ],
+      "anchor": [
+        0,
+        0
+      ],
+      "frame_memory_bytes": 207819,
+      "meowa_job_id": "job_61dfee8f66634ed0bbaba94697814161",
+      "credits": 10,
+      "source": "Meowa official animation, local region"
+    },
+    {
+      "file": "weather/courtyard-storm-day-flowers.lwfa",
+      "bytes": 1282512,
+      "sha256": "b3498e79b0d7aef689a07c2167ec5f591811cd1a3d37ec7a8c724a5a348a75a8",
+      "scene": "courtyar",
+      "weather": "storm",
+      "daypart": "day",
+      "element": "flowers",
+      "dimensions": [
+        244,
+        219
+      ],
+      "frames": 8,
+      "frame_interval_ms": 193,
+      "position": [
+        703,
+        173
+      ],
+      "anchor": [
+        0,
+        0
+      ],
+      "frame_memory_bytes": 160308,
+      "meowa_job_id": "job_9d78b81492274fdaa097c9327dc2c962",
+      "credits": 10,
+      "source": "Meowa official animation, local region"
+    },
+    {
+      "file": "weather/courtyard-storm-day-puddle.lwfa",
+      "bytes": 662592,
+      "sha256": "0ec3a87613f52756afc5191bf9654acd7874f1476c779053d57255e87fbf8ed1",
+      "scene": "courtyar",
+      "weather": "storm",
+      "daypart": "day",
+      "element": "puddle",
+      "dimensions": [
+        214,
+        129
+      ],
+      "frames": 8,
+      "frame_interval_ms": 193,
+      "position": [
+        368,
+        406
+      ],
+      "anchor": [
+        0,
+        0
+      ],
+      "frame_memory_bytes": 82818,
+      "meowa_job_id": "job_20b08fc9aa614d88bfa7a74cedfe7e9d",
+      "credits": 10,
+      "source": "Meowa official animation, local region"
+    },
+    {
+      "file": "weather/courtyard-storm-day-vine.lwfa",
+      "bytes": 1662600,
+      "sha256": "e9ed06cb2c711f9a7762f2440f1e39957e0e088ffa55783ec1fcff99cf95da2f",
+      "scene": "courtyar",
+      "weather": "storm",
+      "daypart": "day",
+      "element": "vine",
+      "dimensions": [
+        179,
+        387
+      ],
+      "frames": 8,
+      "frame_interval_ms": 193,
+      "position": [
+        248,
+        0
+      ],
+      "anchor": [
+        0,
+        0
+      ],
+      "frame_memory_bytes": 207819,
+      "meowa_job_id": "job_2c274ab949d448f3b85b7a094e7f2ba8",
+      "credits": 10,
+      "source": "Meowa official animation, local region"
+    },
+    {
+      "file": "weather/courtyard-storm-night-flowers.lwfa",
+      "bytes": 1282512,
+      "sha256": "4b0fa8769d1640aa14948fc1084180244ff8eb6be8d772d78b4e709181e3e468",
+      "scene": "courtyar",
+      "weather": "storm",
+      "daypart": "night",
+      "element": "flowers",
+      "dimensions": [
+        244,
+        219
+      ],
+      "frames": 8,
+      "frame_interval_ms": 193,
+      "position": [
+        703,
+        173
+      ],
+      "anchor": [
+        0,
+        0
+      ],
+      "frame_memory_bytes": 160308,
+      "meowa_job_id": "job_0e0e46f3fe6946faafec2bdd472b890a",
+      "credits": 10,
+      "source": "Meowa official animation, local region"
+    },
+    {
+      "file": "weather/courtyard-storm-night-puddle.lwfa",
+      "bytes": 662592,
+      "sha256": "d27b2add23c2c037f6346cd46b0e620646b4781713320268b55b37988d41d8e3",
+      "scene": "courtyar",
+      "weather": "storm",
+      "daypart": "night",
+      "element": "puddle",
+      "dimensions": [
+        214,
+        129
+      ],
+      "frames": 8,
+      "frame_interval_ms": 193,
+      "position": [
+        368,
+        406
+      ],
+      "anchor": [
+        0,
+        0
+      ],
+      "frame_memory_bytes": 82818,
+      "meowa_job_id": "job_d4683e1f721d444492c1f36223a933ff",
+      "credits": 10,
+      "source": "Meowa official animation, local region"
+    },
+    {
+      "file": "weather/courtyard-storm-night-vine.lwfa",
+      "bytes": 1662600,
+      "sha256": "1811d8fc704b7748144c0b35102cfce6b9582893c7c200f369b8a839e6d36a92",
+      "scene": "courtyar",
+      "weather": "storm",
+      "daypart": "night",
+      "element": "vine",
+      "dimensions": [
+        179,
+        387
+      ],
+      "frames": 8,
+      "frame_interval_ms": 193,
+      "position": [
+        248,
+        0
+      ],
+      "anchor": [
+        0,
+        0
+      ],
+      "frame_memory_bytes": 207819,
+      "meowa_job_id": "job_fdc8aa2543464177945a5906f9a9cadb",
+      "credits": 10,
+      "source": "Meowa official animation, local region"
+    },
+    {
+      "file": "weather/room-clear-night-curtain.lwfa",
+      "bytes": 1938864,
+      "sha256": "d61913c6dde3f8c5bfdd5e7e5eb283fe5a18cfa8da61d25512d52b37218f0c78",
+      "scene": "roo",
+      "weather": "clear",
+      "daypart": "night",
+      "element": "curtain",
+      "dimensions": [
+        297,
+        272
+      ],
+      "frames": 8,
+      "frame_interval_ms": 193,
+      "position": [
+        0,
+        0
+      ],
+      "anchor": [
+        0,
+        0
+      ],
+      "frame_memory_bytes": 242352,
+      "meowa_job_id": "job_eec330d7c0e14e179475b47f2867d131",
+      "credits": 10,
+      "source": "Meowa official animation, local region"
+    },
+    {
+      "file": "weather/room-clear-night-vine.lwfa",
+      "bytes": 1923816,
+      "sha256": "37344ec1cd4796ac537c167a528bde4d876f0b5922c8cc02d52d9d140f483bc1",
+      "scene": "roo",
+      "weather": "clear",
+      "daypart": "night",
+      "element": "vine",
+      "dimensions": [
+        231,
+        347
+      ],
+      "frames": 8,
+      "frame_interval_ms": 193,
+      "position": [
+        793,
+        0
+      ],
+      "anchor": [
+        0,
+        0
+      ],
+      "frame_memory_bytes": 240471,
+      "meowa_job_id": "job_9ece55a89e5a48f4a5afade070ff4227",
+      "credits": 10,
+      "source": "Meowa official animation, local region"
+    },
+    {
+      "file": "weather/room-cloudy-day-curtain.lwfa",
+      "bytes": 1938864,
+      "sha256": "d822fbbbfe3e72498c9ad12661dce7ec0e2971fb6edca91d26490ae341c592c7",
+      "scene": "roo",
+      "weather": "cloudy",
+      "daypart": "day",
+      "element": "curtain",
+      "dimensions": [
+        297,
+        272
+      ],
+      "frames": 8,
+      "frame_interval_ms": 193,
+      "position": [
+        0,
+        0
+      ],
+      "anchor": [
+        0,
+        0
+      ],
+      "frame_memory_bytes": 242352,
+      "meowa_job_id": "job_c08481e2d31c477294b1310bcb18741e",
+      "credits": 10,
+      "source": "Meowa official animation, local region"
+    },
+    {
+      "file": "weather/room-cloudy-day-vine.lwfa",
+      "bytes": 1923816,
+      "sha256": "391601951979619e819c471538ef17b452fbd4dfb9a3bbe9e581fd22daf76054",
+      "scene": "roo",
+      "weather": "cloudy",
+      "daypart": "day",
+      "element": "vine",
+      "dimensions": [
+        231,
+        347
+      ],
+      "frames": 8,
+      "frame_interval_ms": 193,
+      "position": [
+        793,
+        0
+      ],
+      "anchor": [
+        0,
+        0
+      ],
+      "frame_memory_bytes": 240471,
+      "meowa_job_id": "job_8632d7938b6c4e02a2d1245f6ccbcef0",
+      "credits": 10,
+      "source": "Meowa official animation, local region"
+    },
+    {
+      "file": "weather/room-cloudy-night-curtain.lwfa",
+      "bytes": 1938864,
+      "sha256": "ebe6025fa0803158b6c2950a1b02a71a259f3f77ac2c3b8cbc304f32843fe02e",
+      "scene": "roo",
+      "weather": "cloudy",
+      "daypart": "night",
+      "element": "curtain",
+      "dimensions": [
+        297,
+        272
+      ],
+      "frames": 8,
+      "frame_interval_ms": 193,
+      "position": [
+        0,
+        0
+      ],
+      "anchor": [
+        0,
+        0
+      ],
+      "frame_memory_bytes": 242352,
+      "meowa_job_id": "job_58027417f54f49f78978ef7c1a46f7ca",
+      "credits": 10,
+      "source": "Meowa official animation, local region"
+    },
+    {
+      "file": "weather/room-cloudy-night-vine.lwfa",
+      "bytes": 1923816,
+      "sha256": "a7357ec1e97cdd3bb748e695f6b41ae621299589f38eb1d7b393eb04be8dd68c",
+      "scene": "roo",
+      "weather": "cloudy",
+      "daypart": "night",
+      "element": "vine",
+      "dimensions": [
+        231,
+        347
+      ],
+      "frames": 8,
+      "frame_interval_ms": 193,
+      "position": [
+        793,
+        0
+      ],
+      "anchor": [
+        0,
+        0
+      ],
+      "frame_memory_bytes": 240471,
+      "meowa_job_id": "job_3075c0e45e514086b32a7f0d8dc0c556",
+      "credits": 10,
+      "source": "Meowa official animation, local region"
+    },
+    {
+      "file": "weather/room-overcast-day-curtain.lwfa",
+      "bytes": 1938864,
+      "sha256": "c42f8c2078029469b36934ae6bc3b76d57a30a8c785425645800166942a23456",
+      "scene": "roo",
+      "weather": "overcast",
+      "daypart": "day",
+      "element": "curtain",
+      "dimensions": [
+        297,
+        272
+      ],
+      "frames": 8,
+      "frame_interval_ms": 193,
+      "position": [
+        0,
+        0
+      ],
+      "anchor": [
+        0,
+        0
+      ],
+      "frame_memory_bytes": 242352,
+      "meowa_job_id": "job_6a55c1ca1cdd4593a1f16a5a3a49ad8c",
+      "credits": 10,
+      "source": "Meowa official animation, local region"
+    },
+    {
+      "file": "weather/room-overcast-day-vine.lwfa",
+      "bytes": 1923816,
+      "sha256": "66a8e57e43af92c925df2e599435da2c2d43c32f397cc985a258c89324c51c1c",
+      "scene": "roo",
+      "weather": "overcast",
+      "daypart": "day",
+      "element": "vine",
+      "dimensions": [
+        231,
+        347
+      ],
+      "frames": 8,
+      "frame_interval_ms": 193,
+      "position": [
+        793,
+        0
+      ],
+      "anchor": [
+        0,
+        0
+      ],
+      "frame_memory_bytes": 240471,
+      "meowa_job_id": "job_5fea93714e7e40a8b463c42ff891b0c6",
+      "credits": 10,
+      "source": "Meowa official animation, local region"
+    },
+    {
+      "file": "weather/room-overcast-night-curtain.lwfa",
+      "bytes": 1938864,
+      "sha256": "ee71cc0e64b92789c5f94056fd613a6c857f01554d686311efe3d9a68e7e0e91",
+      "scene": "roo",
+      "weather": "overcast",
+      "daypart": "night",
+      "element": "curtain",
+      "dimensions": [
+        297,
+        272
+      ],
+      "frames": 8,
+      "frame_interval_ms": 193,
+      "position": [
+        0,
+        0
+      ],
+      "anchor": [
+        0,
+        0
+      ],
+      "frame_memory_bytes": 242352,
+      "meowa_job_id": "job_103a340a3d294589ada5d865cfeafb5a",
+      "credits": 10,
+      "source": "Meowa official animation, local region"
+    },
+    {
+      "file": "weather/room-overcast-night-vine.lwfa",
+      "bytes": 1923816,
+      "sha256": "3bf6c92da000f650c8847f695a7c85f35a5c835f8e3674bec9af88aef077da0c",
+      "scene": "roo",
+      "weather": "overcast",
+      "daypart": "night",
+      "element": "vine",
+      "dimensions": [
+        231,
+        347
+      ],
+      "frames": 8,
+      "frame_interval_ms": 193,
+      "position": [
+        793,
+        0
+      ],
+      "anchor": [
+        0,
+        0
+      ],
+      "frame_memory_bytes": 240471,
+      "meowa_job_id": "job_6337c1dc7828436f9124ab72917292c4",
+      "credits": 10,
+      "source": "Meowa official animation, local region"
+    },
+    {
+      "file": "weather/room-rain-day-curtain.lwfa",
+      "bytes": 1938864,
+      "sha256": "f0e59844dd5eb10115b46692f16e78e42abe4ecc2418de72b38f9f06cbe4b881",
+      "scene": "roo",
+      "weather": "rain",
+      "daypart": "day",
+      "element": "curtain",
+      "dimensions": [
+        297,
+        272
+      ],
+      "frames": 8,
+      "frame_interval_ms": 193,
+      "position": [
+        0,
+        0
+      ],
+      "anchor": [
+        0,
+        0
+      ],
+      "frame_memory_bytes": 242352,
+      "meowa_job_id": "job_1c2b993b14784992b99c06cef386d9b4",
+      "credits": 10,
+      "source": "Meowa official animation, local region"
+    },
+    {
+      "file": "weather/room-rain-day-vine.lwfa",
+      "bytes": 1923816,
+      "sha256": "4b62e72316206d4ade6447c04a3ac4b3593c29a4fb8bb87e955293b41e548c6f",
+      "scene": "roo",
+      "weather": "rain",
+      "daypart": "day",
+      "element": "vine",
+      "dimensions": [
+        231,
+        347
+      ],
+      "frames": 8,
+      "frame_interval_ms": 193,
+      "position": [
+        793,
+        0
+      ],
+      "anchor": [
+        0,
+        0
+      ],
+      "frame_memory_bytes": 240471,
+      "meowa_job_id": "job_1b7e63a241bf41819f995433eb8a7023",
+      "credits": 10,
+      "source": "Meowa official animation, local region"
+    },
+    {
+      "file": "weather/room-rain-night-curtain.lwfa",
+      "bytes": 1938864,
+      "sha256": "bda061408bfe69297be52843c09baabf2b9719b797fbc82d5441b60ee98e2575",
+      "scene": "roo",
+      "weather": "rain",
+      "daypart": "night",
+      "element": "curtain",
+      "dimensions": [
+        297,
+        272
+      ],
+      "frames": 8,
+      "frame_interval_ms": 193,
+      "position": [
+        0,
+        0
+      ],
+      "anchor": [
+        0,
+        0
+      ],
+      "frame_memory_bytes": 242352,
+      "meowa_job_id": "job_e4639990962245b1a68362e3eb94c43e",
+      "credits": 10,
+      "source": "Meowa official animation, local region"
+    },
+    {
+      "file": "weather/room-rain-night-vine.lwfa",
+      "bytes": 1923816,
+      "sha256": "db9eec1d1eb2e5f576b86f7dba716a995591f02d6285cf4d6c8e4becbdfa9755",
+      "scene": "roo",
+      "weather": "rain",
+      "daypart": "night",
+      "element": "vine",
+      "dimensions": [
+        231,
+        347
+      ],
+      "frames": 8,
+      "frame_interval_ms": 193,
+      "position": [
+        793,
+        0
+      ],
+      "anchor": [
+        0,
+        0
+      ],
+      "frame_memory_bytes": 240471,
+      "meowa_job_id": "job_e9c804dc8992472587b9508dcff29524",
+      "credits": 10,
+      "source": "Meowa official animation, local region"
+    },
+    {
+      "file": "weather/room-storm-day-curtain.lwfa",
+      "bytes": 1938864,
+      "sha256": "d4374ec5919a62d4f63be51a128f53880055618a3fc336095696eb2cdb6c855b",
+      "scene": "roo",
+      "weather": "storm",
+      "daypart": "day",
+      "element": "curtain",
+      "dimensions": [
+        297,
+        272
+      ],
+      "frames": 8,
+      "frame_interval_ms": 193,
+      "position": [
+        0,
+        0
+      ],
+      "anchor": [
+        0,
+        0
+      ],
+      "frame_memory_bytes": 242352,
+      "meowa_job_id": "job_2fca300f16124e1787cd9fb9b0327102",
+      "credits": 10,
+      "source": "Meowa official animation, local region"
+    },
+    {
+      "file": "weather/room-storm-day-vine.lwfa",
+      "bytes": 1923816,
+      "sha256": "18fdc3b5034d4a6e392c733b3a8aa272c8c37f1ec64a4ac306d56e6fb2c08eed",
+      "scene": "roo",
+      "weather": "storm",
+      "daypart": "day",
+      "element": "vine",
+      "dimensions": [
+        231,
+        347
+      ],
+      "frames": 8,
+      "frame_interval_ms": 193,
+      "position": [
+        793,
+        0
+      ],
+      "anchor": [
+        0,
+        0
+      ],
+      "frame_memory_bytes": 240471,
+      "meowa_job_id": "job_7d695dde4faa4de89ef66c33ab2dcc4e",
+      "credits": 10,
+      "source": "Meowa official animation, local region"
+    },
+    {
+      "file": "weather/room-storm-night-curtain.lwfa",
+      "bytes": 1938864,
+      "sha256": "28004459913226c4f87c3762b4920ef5313419576c4c1e1c85f807e08ae8ec9c",
+      "scene": "roo",
+      "weather": "storm",
+      "daypart": "night",
+      "element": "curtain",
+      "dimensions": [
+        297,
+        272
+      ],
+      "frames": 8,
+      "frame_interval_ms": 193,
+      "position": [
+        0,
+        0
+      ],
+      "anchor": [
+        0,
+        0
+      ],
+      "frame_memory_bytes": 242352,
+      "meowa_job_id": "job_5b77f82f043040dbb9d21a2dd9ce07ea",
+      "credits": 10,
+      "source": "Meowa official animation, local region"
+    },
+    {
+      "file": "weather/room-storm-night-vine.lwfa",
+      "bytes": 1923816,
+      "sha256": "1c7f6d1ae9799e4fa3ec899204e256545e46fe0bf136cc69b90d05631194433a",
+      "scene": "roo",
+      "weather": "storm",
+      "daypart": "night",
+      "element": "vine",
+      "dimensions": [
+        231,
+        347
+      ],
+      "frames": 8,
+      "frame_interval_ms": 193,
+      "position": [
+        793,
+        0
+      ],
+      "anchor": [
+        0,
+        0
+      ],
+      "frame_memory_bytes": 240471,
+      "meowa_job_id": "job_1b2c6513b19f4d8f96b4cb2984fa33ea",
+      "credits": 10,
+      "source": "Meowa official animation, local region"
+    }
+  ]
+}
