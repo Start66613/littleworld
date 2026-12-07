@@ -15,6 +15,8 @@
 #include "lw_v51_gift.h"
 #include "lw_v51_glass.h"
 #include "lw_v51_motion.h"
+#include "lw_v52_weather_art.h"
+#include "lw_v52_effects.h"
 
 #include "lw_path.h"
 #include "src/misc/cache/instance/lv_image_cache.h"
@@ -116,6 +118,7 @@ static struct {
     int8_t breathing_offset;
     uint32_t pair_holds;
     room_variant_t variant;
+    lw_env_art_t weather;            /* what the sky is doing right now */
     lw_v51_glass_style_t glass_style;
     const lw_clip_t *active_clip, *target_clip;
     unsigned next_reaction;
@@ -630,9 +633,15 @@ static void request_pose(const lw_clip_t *clip)
 static void paint_scene(room_variant_t variant)
 {
     const bool revised_phase = !room.phase_set || room.variant != variant;
-    if (!revised_phase && !room.scene_pending) return;
+    const lw_env_state_t *env = lw_v52_environment();
+    const lw_env_art_t weather = env != NULL ? env->art : LW_ENV_ART_CLEAR;
+    if (!revised_phase && !room.scene_pending && room.weather == weather) return;
+    room.weather = weather;
 
-    const lv_image_dsc_t *scene = find_room(variant);
+    /* Weather first: the worker swaps the painted sky in when the pack is
+     * ready, and this falls back to the shipped room art until then. */
+    const lv_image_dsc_t *weather_scene = lw_v52_weather_art_get(false, weather, variant == ROOM_DARK);
+    const lv_image_dsc_t *scene = weather_scene != NULL ? weather_scene : find_room(variant);
     const bool exact = scene != NULL;
 #ifdef ESP_PLATFORM
     room.scene_pending = !exact && assets.scenes[variant].available;
@@ -736,6 +745,14 @@ static void breathe_pair(void)
 
 static void motion_tick(lv_timer_t *timer)
 {
+    /* The loops run on their own clocks; this only tells them what the sky is
+     * doing and whether the painted backdrop is up yet. */
+    {
+        const lw_env_state_t *env = lw_v52_environment();
+        lw_v52_effects_update(env != NULL ? env->art : LW_ENV_ART_CLEAR,
+                              room.variant == ROOM_DARK,
+                              room.scene_image != NULL);
+    }
     (void)timer;
     if (room.dock_open && lv_tick_elaps(room.dock_opened) >= 6500) lw_v51_room_set_dock(false);
     /* Only the blank screen may stop the room. Guessing "am I covered?" from the
@@ -826,6 +843,8 @@ bool lw_v51_room_mount(lv_obj_t *parent, const char *root, bool courtyard_availa
     lv_obj_add_event_cb(room.container, input, LV_EVENT_PRESS_LOST, NULL);
     lv_obj_add_event_cb(room.container, input, LV_EVENT_RELEASED, NULL);
     room.background = image(room.container, 0, 0, NULL);
+    lw_v52_weather_art_start(root);
+    lw_v52_effects_mount(room.container, false);
     for (int i = 0; i < ROOM_MOTES; ++i) {
         room.mote_x[i] = 242 + i * 33;
         room.mote_dx[i] = i % 2 ? -1 : 1;
@@ -1034,6 +1053,8 @@ void lw_v51_room_unmount(void)
         lv_image_cache_drop(&room.thumbnail);
     }
     lw_v51_glass_clear();
+    lw_v52_effects_unmount();
+    lw_v52_weather_art_stop();
     lv_obj_delete(room.container);
 #ifdef ESP_PLATFORM
     release_scene(room.scene_image);

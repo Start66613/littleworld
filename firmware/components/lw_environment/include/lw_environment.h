@@ -121,6 +121,10 @@ bool lw_env_art_is_fallback(lw_env_sky_t sky);
 const char *lw_env_sky_name(lw_env_sky_t sky);
 const char *lw_env_art_name(lw_env_art_t art);
 
+/* The session's one live state. The UI does not own the weather; it reads
+ * this. Tests keep driving their own lw_env_state_t through lw_env_step(). */
+lw_env_state_t *lw_environment_shared(void);
+
 /* A fully formed, rain-free, calm starting point. Useful for tests and for the
  * very first frame before any observation exists. */
 void lw_env_neutral(lw_env_state_t *env);

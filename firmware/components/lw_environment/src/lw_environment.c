@@ -158,6 +158,18 @@ const char *lw_env_art_name(lw_env_art_t art)
     }
 }
 
+static lw_env_state_t s_shared;
+static bool s_shared_ready;
+
+lw_env_state_t *lw_environment_shared(void)
+{
+    if (!s_shared_ready) {
+        lw_env_init(&s_shared, 0x5702u);   /* v5.2 */
+        s_shared_ready = true;
+    }
+    return &s_shared;
+}
+
 void lw_env_neutral(lw_env_state_t *env)
 {
     if (env == NULL) return;

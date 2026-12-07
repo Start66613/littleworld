@@ -13,6 +13,7 @@
 #include "lw_v5.h"
 #include "lw_v51_controls.h"
 #include "lw_v51_courtyard.h"
+#include "lw_v52_effects.h"
 #include "lw_v51_gift.h"
 #include "lw_v51_motion.h"
 #include "lw_v51_room.h"
@@ -974,6 +975,9 @@ int v51_host_test(const char *root, const char *out, lw_system_t *system)
         }
     }
 
+    /* The weather pack is only worth its megabytes if the room mounts the
+     * loops it ships; a still room means the effects layer is not wired. */
+    expect(lw_v52_effects_loop_count() > 0, "the room mounts the weather loops it ships");
     chinese_input(root, out);
     lw_v5_reminders_open();
     screenshot(out, "14-todo-list");

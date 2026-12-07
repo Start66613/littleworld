@@ -53,6 +53,8 @@ add_executable(LittleWorldAnniversary
     ${LW_COMPONENTS}/lw_ui/src/lw_v51_ime.c
     ${LW_COMPONENTS}/lw_ui/src/lw_v51_pinyin_dict.c
     ${LW_COMPONENTS}/lw_ui/src/lw_v51_room.c
+    ${LW_COMPONENTS}/lw_ui/src/lw_v52_effects.c
+    ${LW_COMPONENTS}/lw_ui/src/lw_v52_weather_art.c
     ${LW_COMPONENTS}/lw_ui/src/lw_v51_courtyard.c
     ${LW_COMPONENTS}/lw_ui/src/lw_v5.c
     ${LW_COMPONENTS}/lw_ui/src/lw_v5_photo.c
@@ -66,7 +68,8 @@ add_executable(LittleWorldAnniversary
     ${LW_COMPONENTS}/lw_core/src/lw_path.c
     ${LW_COMPONENTS}/lw_core/src/lw_fault.c
     ${LW_COMPONENTS}/lw_content/src/lw_content.c
-    ${LW_COMPONENTS}/lw_storage/src/lw_storage.c
+    ${LW_COMPONENTS}/lw_environment/src/lw_environment.c
+${LW_COMPONENTS}/lw_storage/src/lw_storage.c
     ${LW_COMPONENTS}/lw_system/src/lw_system.c
     ${LW_COMPONENTS}/lw_engine/src/lw_day.c
     ${LW_UI_FONTS})
@@ -75,7 +78,9 @@ target_include_directories(LittleWorldAnniversary PRIVATE
     ${LW_COMPONENTS}/lw_ui/include ${LW_COMPONENTS}/lw_ui/src
     ${LW_COMPONENTS}/lw_core/include ${LW_COMPONENTS}/lw_content/include
     ${LW_COMPONENTS}/lw_storage/include ${LW_COMPONENTS}/lw_system/include
-    ${LW_COMPONENTS}/lw_engine/include)
+    ${LW_COMPONENTS}/lw_engine/include
+    ${LW_COMPONENTS}/lw_environment/include
+    ${LW_COMPONENTS}/lw_weather/include)
 target_compile_definitions(LittleWorldAnniversary PRIVATE LV_CONF_INCLUDE_SIMPLE LV_LVGL_H_INCLUDE_SIMPLE
     LW_PUBLIC_ROOM_ROOT="${CMAKE_CURRENT_LIST_DIR}/../dist/littleworld-v4-sd/littleworld")
 target_link_libraries(LittleWorldAnniversary PRIVATE lvgl HostRuntime Threads::Threads)
