@@ -12,6 +12,16 @@ menu "Little World startup"
 
         config LW_BOOT_MODE_OS_V2
             bool "OS V2 desktop (lw_os_start)"
+        config LW_V51_DEBUG_CONSOLE
+            bool "V5: start the serial REPL for hand testing"
+            depends on LW_BOOT_MODE_V5
+            default n
+            help
+                Brings the esp_console REPL up in the V5 image so the courtyard
+                weather can be driven over USB ("w clear", "w rain", "w night")
+                instead of tapping the strip. Off in anything you hand out: the
+                REPL costs a task, a UART driver and 12 KB of stack.
+
         config LW_BOOT_MODE_LEGACY
             bool "Legacy application shell (lw_ui_start)"
     endchoice

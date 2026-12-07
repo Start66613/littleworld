@@ -582,6 +582,20 @@ static void check_courtyard(const char *root, const char *out)
            !lw_v51_courtyard_is_night(), "room window opens the daytime courtyard");
     screenshot(out, "18-courtyard-day");
 
+    /* The developer strip. Rain and clear must pick different paving, and the
+     * switch has to be reversible, because the strip is how the weather art is
+     * judged before the network path can supply a real observation. */
+    const lv_area_t paving = {40, 420, 160, 520};
+    const uint32_t clear_paving = courtyard_pixel_hash(paving);
+    tap(675, 38);
+    expect(lw_v51_courtyard_is_rain(), "the developer strip switches the yard to rain");
+    screenshot(out, "18h-courtyard-rain");
+    const uint32_t rain_paving = courtyard_pixel_hash(paving);
+    tap(593, 38);
+    expect(!lw_v51_courtyard_is_rain(), "the developer strip returns the yard to clear");
+    expect(rain_paving != clear_paving, "the rainy backdrop differs from the clear one");
+    expect(courtyard_pixel_hash(paving) == clear_paving, "the clear backdrop comes back unchanged");
+
     const bool motion_fixture = has_courtyard_motion_fixture(root);
     const bool action_fixture = has_courtyard_action_fixture(root);
     if (action_fixture) {

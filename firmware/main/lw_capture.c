@@ -35,6 +35,7 @@
 #include "esp_system.h"
 #include "esp_timer.h"
 #include "lw_net_esp.h"
+#include "lw_v51_courtyard.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "lw_diag_board.h"
@@ -1029,6 +1030,32 @@ static int cmd_reboot(int argc, char **argv)
     esp_restart();
     return 0;
 }
+/* Drive the courtyard weather from the PC: the same switch the on-screen
+ * developer strip exposes, reachable over USB so the art can be checked
+ * without tapping and waiting for a 40 s screenshot transfer. */
+static int cmd_weather(int argc, char **argv)
+{
+    if (argc < 2) {
+        printf("weather: clear=%d rain=%d night=%d ready=%d\n",
+               (int)!lw_v51_courtyard_is_rain(), (int)lw_v51_courtyard_is_rain(),
+               (int)lw_v51_courtyard_is_night(), (int)lw_v51_courtyard_ready());
+        return 0;
+    }
+    for (int i = 1; i < argc; ++i) {
+        if (strcmp(argv[i], "clear") == 0) lw_v51_courtyard_debug_weather(false);
+        else if (strcmp(argv[i], "rain") == 0) lw_v51_courtyard_debug_weather(true);
+        else if (strcmp(argv[i], "day") == 0) lw_v51_courtyard_debug_night(false);
+        else if (strcmp(argv[i], "night") == 0) lw_v51_courtyard_debug_night(true);
+        else {
+            printf("weather: unknown \"%s\"; use clear rain day night\n", argv[i]);
+            return 1;
+        }
+    }
+    printf("weather: rain=%d night=%d ready=%d\n", (int)lw_v51_courtyard_is_rain(),
+           (int)lw_v51_courtyard_is_night(), (int)lw_v51_courtyard_ready());
+    return 0;
+}
+
 bool lw_capture_console_start(void)
 {
     esp_console_repl_t *repl = NULL;
@@ -1047,6 +1074,8 @@ bool lw_capture_console_start(void)
     const esp_console_cmd_t c_shot = { .command = "shot", .help = "capture the screen as a base64 BMP",
                                        .func = &cmd_shot };
     const esp_console_cmd_t c_tap = { .command = "tap", .help = "tap <x> <y>", .func = &cmd_tap };
+    const esp_console_cmd_t c_weather = { .command = "w", .help = "w [clear|rain|day|night]", .func = &cmd_weather };
+    ESP_ERROR_CHECK(esp_console_cmd_register(&c_weather));
     const esp_console_cmd_t c_stat = { .command = "status", .help = "heap and display state",
                                        .func = &cmd_status };
     esp_console_cmd_register(&c_shot);

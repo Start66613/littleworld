@@ -19,3 +19,4 @@ CONFIG_FATFS_API_ENCODING_UTF_8=y
 
 # Live weather uses the verified HTTPS certificate bundle.
 CONFIG_MBEDTLS_CERTIFICATE_BUNDLE=y
+CONFIG_LW_V51_DEBUG_CONSOLE=y

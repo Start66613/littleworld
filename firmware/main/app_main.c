@@ -51,7 +51,7 @@ static void report_display(lv_timer_t *timer)
 }
 #endif
 
-#if !CONFIG_LW_BOOT_MODE_V5
+#if !CONFIG_LW_BOOT_MODE_V5 || CONFIG_LW_V51_DEBUG_CONSOLE
 /* The console REPL is brought up on its own task rather than on the main task.
  *
  * Measured on the board with the SD card present: main has 28,968 B of its
@@ -120,7 +120,7 @@ void app_main(void)
     }
 #endif
 
-#if !CONFIG_LW_BOOT_MODE_V5
+#if !CONFIG_LW_BOOT_MODE_V5 || CONFIG_LW_V51_DEBUG_CONSOLE
     /* Serial REPL on UART0: shot / tap / status (acceptance evidence).
      *
      * It has to come up before the first screen is built, not after. Measured on

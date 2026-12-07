@@ -28,7 +28,14 @@ enum {
 
 typedef enum { DOG, CAT, SLIME, PETS, DRAGON = PETS, COUPLE, ACTORS } actor_id_t;
 
-static const char *const backgrounds[] = {"courtyard-day.lwr", "courtyard-night.lwr"};
+/* Clear and rain sets, each day then night. The yard opens on the clear pair;
+ * the debug strip switches to the rain pair without re-reading the card. */
+static const char *const backgrounds[] = {
+    "courtyard-day.lwr", "courtyard-night.lwr",
+    "courtyard-rain-day.lwr", "courtyard-rain-night.lwr"
+};
+#define BACKDROP_COUNT 4
+#define BACKDROP_RAIN 2
 
 typedef struct {
     int x, y;
@@ -76,7 +83,7 @@ typedef struct {
 
 typedef struct {
     char root[PATH_LIMIT];
-    uint8_t *backdrop[2];
+    uint8_t *backdrop[BACKDROP_COUNT];
     uint8_t *pack;
     size_t pack_bytes;
 #ifdef ESP_PLATFORM
@@ -112,7 +119,7 @@ static struct {
     lv_obj_t *scene, *backdrop, *message, *return_label, *heart;
     lv_timer_t *timer;
     request_t *request;
-    lv_image_dsc_t backgrounds[2];
+    lv_image_dsc_t backgrounds[BACKDROP_COUNT];
     actor_t actor[ACTORS];
     actor_t face[2];
     frame_bounds_t slime_bounds[32];
@@ -122,7 +129,7 @@ static struct {
     lv_point_t pressed;
     uint32_t dragon_started, dragon_wait, heart_started, breath_started;
     int heart_y;
-    bool night, ready, failed, tracking, flying, heart_visible, fast_timer;
+    bool night, rain, ready, failed, tracking, flying, heart_visible, fast_timer;
 } court;
 
 static unsigned u16(const uint8_t *p)
@@ -176,14 +183,14 @@ static void request_release(request_t *request)
 #ifdef ESP_PLATFORM
     if (atomic_fetch_sub_explicit(&request->refs, 1, memory_order_acq_rel) != 1) return;
 #endif
-    for (unsigned i = 0; i < 2; ++i) free(request->backdrop[i]);
+    for (unsigned i = 0; i < BACKDROP_COUNT; ++i) free(request->backdrop[i]);
     free(request->pack);
     free(request);
 }
 
 static void load_assets(request_t *request)
 {
-    for (unsigned i = 0; i < 2; ++i) {
+    for (unsigned i = 0; i < BACKDROP_COUNT; ++i) {
         size_t size = 0;
         uint8_t *data = read_asset(request, backgrounds[i], ROOM_SIZE, &size);
         if (data != NULL && size == ROOM_SIZE && memcmp(data, "LWSR0001", 8) == 0 &&
@@ -193,7 +200,9 @@ static void load_assets(request_t *request)
             free(data);
         }
     }
-    if (request->backdrop[0] != NULL || request->backdrop[1] != NULL) {
+    bool any = false;
+    for (unsigned i = 0; i < BACKDROP_COUNT; ++i) any = any || request->backdrop[i] != NULL;
+    if (any) {
         request->pack = read_asset(request, "courtyard.lwfa", PACK_LIMIT, &request->pack_bytes);
     }
 }
@@ -334,12 +343,26 @@ static void pose(actor_t *actor, const clip_t *clip, unsigned frame, int x, int 
     }
 }
 
+/* Which of the four backdrops this frame should show. Rain never silently
+ * falls back to the clear set on its own: the caller decides that. */
+static int backdrop_index(void)
+{
+    return (court.rain ? BACKDROP_RAIN : 0) + (court.night ? 1 : 0);
+}
+
+/* True while the artwork for the requested pair exists. Named separately from
+ * the loader helper above, which answers a different question. */
+static bool backdrop_present(int index)
+{
+    return index >= 0 && index < BACKDROP_COUNT && court.backgrounds[index].data != NULL;
+}
+
 static void breathe(void)
 {
     actor_t *couple = &court.actor[COUPLE];
     const clip_t *clip = &court.breathing[court.night];
     if (couple->object == NULL) return;
-    if (clip->pixels == NULL || court.backgrounds[court.night].data == NULL) {
+    if (clip->pixels == NULL || !backdrop_present(backdrop_index())) {
         lv_obj_add_flag(couple->object, LV_OBJ_FLAG_HIDDEN);
         return;
     }
@@ -364,7 +387,7 @@ static void animate_faces(void)
         actor_t *face = &court.face[i];
         const clip_t *clip = &court.faces[i][court.night];
         if (face->object == NULL) continue;
-        if (clip->pixels == NULL || court.backgrounds[court.night].data == NULL) {
+        if (clip->pixels == NULL || !backdrop_present(backdrop_index())) {
             if (!lv_obj_has_flag(face->object, LV_OBJ_FLAG_HIDDEN)) {
                 lv_obj_add_flag(face->object, LV_OBJ_FLAG_HIDDEN);
             }
@@ -382,10 +405,13 @@ static void animate_faces(void)
 static void set_light(bool night)
 {
     court.night = night;
-    const lv_image_dsc_t *backdrop = &court.backgrounds[night];
-    if (backdrop->data == NULL) backdrop = &court.backgrounds[!night];
-    if (backdrop->data != NULL) lv_image_set_src(court.backdrop, backdrop);
-    const bool tint_backdrop = backdrop->data != NULL && court.backgrounds[night].data == NULL;
+    const int want = backdrop_index();
+    int pick = want;
+    if (!backdrop_present(pick)) pick = (court.rain ? 0 : BACKDROP_RAIN) + (night ? 1 : 0);
+    if (!backdrop_present(pick)) pick = night ? 1 : 0;
+    const lv_image_dsc_t *backdrop = backdrop_present(pick) ? &court.backgrounds[pick] : NULL;
+    if (backdrop != NULL) lv_image_set_src(court.backdrop, backdrop);
+    const bool tint_backdrop = backdrop != NULL && pick != want;
     lv_obj_set_style_image_recolor(court.backdrop, lv_color_hex(night ? 0x253354 : 0xffca92), 0);
     lv_obj_set_style_image_recolor_opa(court.backdrop, tint_backdrop ? LV_OPA_40 : LV_OPA_TRANSP, 0);
     for (unsigned i = 0; i < PETS; ++i) {
@@ -440,7 +466,7 @@ static void prepare_slime_frames(actor_t *actor)
 
 static void install_assets(const request_t *request)
 {
-    for (unsigned i = 0; i < 2; ++i) {
+    for (unsigned i = 0; i < BACKDROP_COUNT; ++i) {
         if (request->backdrop[i] != NULL) {
             court.backgrounds[i] = lw_pixel_rgb565_image(request->backdrop[i] + ROOM_HEADER, WIDTH, HEIGHT, false);
         }
@@ -881,7 +907,7 @@ static void detach(lv_event_t *event)
     (void)event;
     if (court.timer != NULL) lv_timer_delete(court.timer);
     if (court.backdrop != NULL) lv_image_set_src(court.backdrop, NULL);
-    for (unsigned i = 0; i < 2; ++i) {
+    for (unsigned i = 0; i < BACKDROP_COUNT; ++i) {
         if (court.backgrounds[i].data != NULL) lv_image_cache_drop(&court.backgrounds[i]);
     }
     for (unsigned i = 0; i < ACTORS; ++i) {
@@ -926,6 +952,56 @@ bool lw_v51_courtyard_available(const char *root)
     return false;
 }
 
+/* ---- developer strip ------------------------------------------------------
+ * Four buttons in the top-right corner so the weather can be driven by hand:
+ * clear, rain, day, night. They only change what the yard draws; the weather
+ * service and the environment model are not consulted, which is the point -
+ * the art path can be judged before the network path exists.
+ *
+ * Compile with -DLW_COURT_DEBUG=0 to ship without them. */
+#ifndef LW_COURT_DEBUG
+#define LW_COURT_DEBUG 1
+#endif
+
+#if LW_COURT_DEBUG
+static void debug_apply(bool rain, bool night)
+{
+    if (court.scene == NULL) return;
+    court.rain = rain;
+    set_light(night);
+}
+
+static void debug_clear(lv_event_t *event) { (void)event; debug_apply(false, court.night); }
+static void debug_rain(lv_event_t *event) { (void)event; debug_apply(true, court.night); }
+static void debug_day(lv_event_t *event) { (void)event; debug_apply(court.rain, false); }
+static void debug_night(lv_event_t *event) { (void)event; debug_apply(court.rain, true); }
+
+static void debug_button(lv_obj_t *parent, const char *caption, int x, lv_event_cb_t handler)
+{
+    lv_obj_t *button = lv_button_create(parent);
+    lv_obj_remove_flag(button, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_size(button, 74, 40);
+    lv_obj_set_pos(button, x, 18);
+    lv_obj_set_style_radius(button, 9, 0);
+    lv_obj_set_style_bg_color(button, lv_color_hex(0x34282b), 0);
+    lv_obj_set_style_bg_opa(button, LV_OPA_70, 0);
+    lv_obj_set_style_border_width(button, 0, 0);
+    lv_obj_set_style_shadow_width(button, 0, 0);
+    lv_obj_add_event_cb(button, handler, LV_EVENT_CLICKED, NULL);
+    lv_obj_t *caption_label = label(button, caption, &lw_font_18);
+    lv_obj_set_style_text_color(caption_label, lv_color_hex(0xfff4ee), 0);
+    lv_obj_center(caption_label);
+}
+
+static void debug_strip(lv_obj_t *parent)
+{
+    debug_button(parent, "晴", 556, debug_clear);
+    debug_button(parent, "雨", 638, debug_rain);
+    debug_button(parent, "昼", 720, debug_day);
+    debug_button(parent, "夜", 802, debug_night);
+}
+#endif
+
 bool lw_v51_courtyard_open(lv_obj_t *parent, const char *root, bool night, void (*return_room)(void))
 {
     if (parent == NULL || root == NULL || root[0] == '\0' || strlen(root) >= PATH_LIMIT ||
@@ -963,6 +1039,9 @@ bool lw_v51_courtyard_open(lv_obj_t *parent, const char *root, bool night, void 
     lv_obj_set_style_pad_ver(court.return_label, 6, 0);
     lv_obj_set_style_radius(court.return_label, 8, 0);
     lv_obj_set_pos(court.return_label, 27, 548);
+#if LW_COURT_DEBUG
+    debug_strip(court.scene);
+#endif
     court.timer = lv_timer_create(tick, AMBIENT_TICK_MS, NULL);
     if (court.timer == NULL) {
         lw_v51_courtyard_close();
@@ -976,6 +1055,15 @@ void lw_v51_courtyard_close(void)
 {
     if (court.scene != NULL) lv_obj_delete(court.scene);
 }
+
+#if LW_COURT_DEBUG
+void lw_v51_courtyard_debug_weather(bool rain) { debug_apply(rain, court.night); }
+void lw_v51_courtyard_debug_night(bool night) { debug_apply(court.rain, night); }
+#else
+void lw_v51_courtyard_debug_weather(bool rain) { (void)rain; }
+void lw_v51_courtyard_debug_night(bool night) { (void)night; }
+#endif
+bool lw_v51_courtyard_is_rain(void) { return court.rain; }
 
 bool lw_v51_courtyard_ready(void) { return court.ready; }
 bool lw_v51_courtyard_is_night(void) { return court.night; }
