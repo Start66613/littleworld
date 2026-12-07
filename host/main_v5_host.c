@@ -243,7 +243,7 @@ int main(int argc, char **argv)
                    clock.year, clock.month, clock.day, clock.hour, clock.minute);
         }
     } else if (s_perf_trace) {
-        result = v51_host_perf(out);
+        result = v51_host_perf(out, &s_system);
     } else if (home_test) {
         result = v51_host_test(root, out, &s_system);
     } else {

@@ -13,6 +13,7 @@
 #include "lw_v5_photo.h"
 #include "lw_v5_reminders_ui.h"
 #include "lw_v51_controls.h"
+#include "lw_v51_courtyard.h"
 #include "lw_v51_gift.h"
 #include "lw_v51_ime.h"
 #include "lw_v51_motion.h"
@@ -49,8 +50,8 @@ static struct {
     lw_system_t *system;
     const char *resource_root;
     lw_v51_services_t services;
-    bool home_mode, room_mounted, music_playing, manual_music, music_disabled, lamp_warm;
-    lw_v5_page_t current, viewer_return;
+    bool home_mode, room_mounted, courtyard_available, music_playing, manual_music, music_disabled, lamp_warm;
+    lw_v5_page_t current, viewer_return, courtyard_return;
     preferences_t prefs;
     uint32_t last_switch;
     bool paused, night_override, auto_entered;
@@ -70,6 +71,11 @@ static void change_backlight(bool night);
 static void update_room_music(void);
 static void toggle_room_music(void);
 static void update_room(bool rotate);
+
+static bool dim_backlight(lw_v5_page_t page)
+{
+    return page == LW_V5_NIGHT || (page == LW_V5_COURTYARD && ui.courtyard_return == LW_V5_NIGHT);
+}
 
 static uint32_t le32(const unsigned char *data)
 {
@@ -856,7 +862,7 @@ static void update_room_music(void)
     const lw_content_home_t *home = &lw_content_get()->home;
     const bool page_music = ui.current == LW_V5_LETTER ? home->letter_music :
         lw_v51_gift_active() ? home->gift_music :
-        ui.current == LW_V5_HOME && home->ambient_music;
+        (ui.current == LW_V5_HOME || ui.current == LW_V5_COURTYARD) && home->ambient_music;
     const bool allowed = ui.system != NULL && !ui.system->prefs.muted &&
                          ui.system->prefs.volume && ui.blank == NULL;
     const bool wanted = allowed && (ui.manual_music || (!ui.music_disabled && page_music));
@@ -881,7 +887,7 @@ void lw_v51_wake(void)
     ui.blank = NULL;
     lw_v51_room_pause(false);
     if (ui.services.screen != NULL) ui.services.screen(false);
-    change_backlight(ui.current == LW_V5_NIGHT);
+    change_backlight(dim_backlight(ui.current));
     update_room_music();
 }
 
@@ -944,6 +950,7 @@ static void room_action(lw_v51_room_action_t action)
         break;
     }
     case LW_V51_ROOM_CONTROL: lw_v51_controls_open(ui.root, ui.system, &control_hooks); break;
+    case LW_V51_ROOM_COURTYARD: lw_v5_show(LW_V5_COURTYARD); break;
     case LW_V51_ROOM_TOUCH: break;
     }
 }
@@ -1016,10 +1023,16 @@ static void change_backlight(bool night)
     (void)ui.system->backend.brightness(ui.system->backend.context, level);
 }
 
+static void courtyard_return(void)
+{
+    lw_v5_show(ui.courtyard_return);
+}
+
 static void paint_page(lw_v5_page_t page)
 {
-    const bool previous_night = ui.page != NULL && ui.current == LW_V5_NIGHT;
+    const bool previous_dim = ui.page != NULL && dim_backlight(ui.current);
     if (ui.page != NULL) {
+        if (ui.current == LW_V5_COURTYARD) lw_v51_courtyard_close();
         if (ui.room_mounted) {
             lw_v5_photos_wall_cancel();
             lw_v51_room_unmount();
@@ -1035,11 +1048,12 @@ static void paint_page(lw_v5_page_t page)
     memset(ui.controls, 0, sizeof(ui.controls));
     ui.current = page;
     ui.page = box(ui.root, 0, 0, WIDTH, HEIGHT,
-                  page == LW_V5_NIGHT || page == LW_V5_FULLSCREEN ? DARK : PAPER, 0);
+                  page == LW_V5_NIGHT || page == LW_V5_FULLSCREEN || page == LW_V5_COURTYARD ? DARK : PAPER, 0);
     lv_obj_move_to_index(ui.page, 0);
-    if (previous_night != (page == LW_V5_NIGHT)) change_backlight(page == LW_V5_NIGHT);
+    const bool next_dim = dim_backlight(page);
+    if (previous_dim != next_dim) change_backlight(next_dim);
     if (ui.home_mode && (page == LW_V5_HOME || page == LW_V5_NIGHT)) {
-        ui.room_mounted = lw_v51_room_mount(ui.page, ui.resource_root, room_action);
+        ui.room_mounted = lw_v51_room_mount(ui.page, ui.resource_root, ui.courtyard_available, room_action);
         if (ui.room_mounted) {
             if ((page != LW_V5_NIGHT || ui.prefs.night_photo) && lw_v5_photos_count() != 0) {
                 lw_v5_photos_wall_request(false);
@@ -1054,6 +1068,16 @@ static void paint_page(lw_v5_page_t page)
     case LW_V5_LETTER: paint_letter(); break;
     case LW_V5_SETTINGS: paint_settings(); break;
     case LW_V5_NIGHT: paint_night(); break;
+    case LW_V5_COURTYARD: {
+        lw_ui_clock_t clock;
+        const bool night = ui.courtyard_return == LW_V5_NIGHT ||
+                           (lw_ui_clock_read(&clock) && clock.trusted && clock.phase >= LW_DAY_PHASE_NIGHT);
+        if (!lw_v51_courtyard_open(ui.page, ui.resource_root, night, courtyard_return)) {
+            paint_page(ui.courtyard_return);
+            return;
+        }
+        break;
+    }
     }
     ui.last_switch = lv_tick_get();
     refresh_data();
@@ -1062,7 +1086,18 @@ static void paint_page(lw_v5_page_t page)
 
 void lw_v5_show(lw_v5_page_t page)
 {
-    if (ui.root == NULL || page < LW_V5_HOME || page > LW_V5_NIGHT || page == ui.current) return;
+    if (ui.root == NULL || page < LW_V5_HOME || page > LW_V5_COURTYARD || page == ui.current) return;
+    if (page == LW_V5_COURTYARD) {
+        if (!ui.courtyard_available || (ui.current != LW_V5_HOME && ui.current != LW_V5_NIGHT)) return;
+        ui.courtyard_return = ui.current;
+        paint_page(page);
+        return;
+    }
+    /* Looking outside preserves how the indoor night mode was entered. */
+    if (ui.current == LW_V5_COURTYARD && page == ui.courtyard_return) {
+        paint_page(page);
+        return;
+    }
     if (page == LW_V5_FULLSCREEN) ui.viewer_return = ui.current == LW_V5_ALBUM ? LW_V5_ALBUM : LW_V5_HOME;
     if (ui.current == LW_V5_NIGHT) {
         lw_ui_clock_t clock;
@@ -1348,6 +1383,7 @@ static bool start(lw_system_t *system, const char *resource_root, bool home_mode
     ui.system = system;
     ui.resource_root = resource_root;
     ui.home_mode = home_mode;
+    ui.courtyard_available = home_mode && lw_v51_courtyard_available(resource_root);
     if (services != NULL) ui.services = *services;
     control_hooks.sync_time = ui.services.sync_time;
     ui.viewer_return = LW_V5_HOME;
@@ -1385,13 +1421,14 @@ void lw_v5_stop(void)
     if (ui.root == NULL) return;
     if (ui.home_mode) {
         lw_v51_controls_close();
+        lw_v51_courtyard_close();
         lw_v51_gift_stop();
         lw_v5_photos_wall_cancel();
         lw_v51_room_shutdown();
         if (ui.music_playing && ui.services.music != NULL) (void)ui.services.music(false);
         if (ui.blank != NULL && ui.services.screen != NULL) ui.services.screen(false);
     }
-    if (ui.current == LW_V5_NIGHT) change_backlight(false);
+    if (dim_backlight(ui.current)) change_backlight(false);
     if (ui.timer != NULL) lv_timer_delete(ui.timer);
     lw_v5_reminders_stop();
     lv_obj_delete(ui.root);
@@ -1415,6 +1452,7 @@ lv_obj_t *lw_v5_control(lw_v5_control_t control)
     case LW_V5_OPEN_REMINDERS: return lw_v51_room_control(LW_V51_ROOM_REMINDERS);
     case LW_V5_OPEN_SETTINGS: return lw_v51_room_control(LW_V51_ROOM_SETTINGS);
     case LW_V5_OPEN_NIGHT: return lw_v51_room_control(LW_V51_ROOM_NIGHT);
+    case LW_V5_OPEN_COURTYARD: return lw_v51_room_control(LW_V51_ROOM_COURTYARD);
     default: return ui.controls[control];
     }
 }

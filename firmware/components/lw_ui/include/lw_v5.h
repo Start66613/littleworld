@@ -7,7 +7,7 @@
 
 typedef enum {
     LW_V5_HOME, LW_V5_ALBUM, LW_V5_FULLSCREEN, LW_V5_LETTER,
-    LW_V5_SETTINGS, LW_V5_NIGHT
+    LW_V5_SETTINGS, LW_V5_NIGHT, LW_V5_COURTYARD
 } lw_v5_page_t;
 
 typedef enum {
@@ -16,7 +16,7 @@ typedef enum {
     LW_V5_OPEN_SETTINGS, LW_V5_OPEN_NIGHT, LW_V5_SET_TIME,
     LW_V5_SET_ANNIVERSARY, LW_V5_SET_INTERVAL, LW_V5_SET_NIGHT,
     LW_V5_SET_BRIGHTNESS, LW_V5_SET_VOLUME, LW_V5_CONFIRM,
-    LW_V5_CANCEL, LW_V5_CONTROL_COUNT
+    LW_V5_CANCEL, LW_V5_OPEN_COURTYARD, LW_V5_CONTROL_COUNT
 } lw_v5_control_t;
 
 /* Call on the LVGL thread after installing the clock and loading lw_content.

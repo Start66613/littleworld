@@ -12,6 +12,7 @@
 #include "lw_ui_clock.h"
 #include "lw_v5.h"
 #include "lw_v51_controls.h"
+#include "lw_v51_courtyard.h"
 #include "lw_v51_gift.h"
 #include "lw_v51_motion.h"
 #include "lw_v51_room.h"
@@ -423,6 +424,250 @@ static void set_home_time(unsigned hour, unsigned minute)
     v5_host_test_advance(1100);
 }
 
+static bool has_courtyard_motion_fixture(const char *root)
+{
+    char path[768];
+    if (root == NULL || snprintf(path, sizeof(path), "%s/courtyard.lwfa", root) >= (int)sizeof(path)) {
+        return false;
+    }
+    FILE *file = fopen(path, "rb");
+    if (file == NULL) return false;
+
+    unsigned char header[16];
+    bool cat = false;
+    bool slime = false;
+    bool breathing = false;
+    if (fread(header, 1, sizeof(header), file) == sizeof(header) &&
+        memcmp(header, "LWFA0001", 8) == 0) {
+        const unsigned count = header[10] | ((unsigned)header[11] << 8);
+        for (unsigned i = 0; i < count && i < 24; ++i) {
+            unsigned char record[32];
+            if (fread(record, 1, sizeof(record), file) != sizeof(record)) break;
+            cat |= memcmp(record, "cat.left", sizeof("cat.left")) == 0;
+            slime |= memcmp(record, "slime.walk", sizeof("slime.walk")) == 0;
+            breathing |= memcmp(record, "couple.day", sizeof("couple.day")) == 0;
+        }
+    }
+    fclose(file);
+    return cat && slime && breathing;
+}
+
+static bool has_courtyard_action_fixture(const char *root)
+{
+    static const char *const required[] = {
+        "dog.rise", "dog.jump", "dog.rest", "cat.rise", "cat.jump", "cat.rest",
+        "slime.stand", "dragon.flap", "boy.day", "girl.day"
+    };
+    char path[768];
+    if (root == NULL || snprintf(path, sizeof(path), "%s/courtyard.lwfa", root) >= (int)sizeof(path)) {
+        return false;
+    }
+    FILE *file = fopen(path, "rb");
+    if (file == NULL) return false;
+    unsigned char header[16];
+    unsigned found = 0;
+    if (fread(header, 1, sizeof(header), file) == sizeof(header) &&
+        memcmp(header, "LWFA0001", 8) == 0) {
+        const unsigned count = header[10] | ((unsigned)header[11] << 8);
+        for (unsigned i = 0; i < count && i < 48; ++i) {
+            unsigned char record[32];
+            if (fread(record, 1, sizeof(record), file) != sizeof(record)) break;
+            for (unsigned j = 0; j < sizeof(required) / sizeof(required[0]); ++j) {
+                if (strncmp((const char *)record, required[j], 12) == 0) found |= 1u << j;
+            }
+        }
+    }
+    fclose(file);
+    return found == (1u << (sizeof(required) / sizeof(required[0]))) - 1u;
+}
+
+static const lv_area_t courtyard_torsos = {459, 263, 606, 292};
+
+static uint32_t courtyard_pixel_hash(lv_area_t area)
+{
+    const lv_draw_buf_t *buffer = lv_display_get_buf_active(lv_display_get_default());
+    uint32_t hash = UINT32_C(2166136261);
+    for (int y = area.y1; y <= area.y2; ++y) {
+        const uint16_t *row = lv_draw_buf_goto_xy(buffer, area.x1, y);
+        for (int x = area.x1; x <= area.x2; ++x) {
+            hash = (hash ^ *row++) * UINT32_C(16777619);
+        }
+    }
+    return hash;
+}
+
+static void check_courtyard_actions(const char *out)
+{
+    const lv_area_t dog = {215, 360, 360, 465};
+    const lv_area_t cat = {730, 365, 820, 455};
+    const lv_area_t slime = {625, 455, 700, 510};
+    const lv_area_t boy = {458, 191, 527, 231};
+    const lv_area_t girl = {544, 191, 608, 231};
+    const uint32_t dog_initial = courtyard_pixel_hash(dog);
+    const uint32_t cat_initial = courtyard_pixel_hash(cat);
+    const uint32_t slime_initial = courtyard_pixel_hash(slime);
+    v5_host_test_advance(650);
+    expect(courtyard_pixel_hash(dog) != dog_initial, "the resting puppy has an idle animation");
+    expect(courtyard_pixel_hash(cat) != cat_initial, "the standing kitten has an idle animation");
+    expect(courtyard_pixel_hash(slime) != slime_initial, "the slime has an idle animation");
+
+    v5_host_test_advance(3250);
+    const uint32_t boy_before = courtyard_pixel_hash(boy);
+    const uint32_t girl_before = courtyard_pixel_hash(girl);
+    v5_host_test_advance(200);
+    expect(courtyard_pixel_hash(girl) != girl_before && courtyard_pixel_hash(boy) == boy_before,
+           "the girl can blink independently");
+    const uint32_t dog_rising = courtyard_pixel_hash(dog);
+    screenshot(out, "18e-courtyard-puppy-rising");
+
+    v5_host_test_advance(600);
+    const uint32_t boy_again = courtyard_pixel_hash(boy);
+    const uint32_t girl_again = courtyard_pixel_hash(girl);
+    expect(courtyard_pixel_hash(dog) != dog_rising, "the puppy rises through intermediate poses");
+    v5_host_test_advance(200);
+    expect(courtyard_pixel_hash(boy) != boy_again && courtyard_pixel_hash(girl) == girl_again,
+           "the boy can blink independently");
+    screenshot(out, "18f-courtyard-puppy-standing");
+}
+
+static void check_courtyard_perches(const char *out, bool action_fixture)
+{
+    static const struct {
+        unsigned time_ms;
+        lv_area_t area;
+        const char *capture;
+        const char *check;
+    } samples[] = {
+        {3900, {663, 254, 727, 317}, "18b-courtyard-cat-bench", "cat reaches the right end of the bench"},
+        {14000, {345, 280, 396, 317}, "18c-courtyard-slime-bench", "slime reaches the left end of the bench"},
+        {16500, {201, 158, 265, 221}, "18d-courtyard-cat-window", "cat reaches the window ledge"},
+    };
+    const lv_area_t bare_wall = {620, 90, 720, 116};
+    const uint32_t wall = courtyard_pixel_hash(bare_wall);
+    uint32_t initial[sizeof(samples) / sizeof(samples[0])];
+    for (size_t i = 0; i < sizeof(samples) / sizeof(samples[0]); ++i) {
+        initial[i] = courtyard_pixel_hash(samples[i].area);
+    }
+    const lv_area_t dog_bench = {320, 238, 425, 319};
+    const uint32_t dog_bench_initial = courtyard_pixel_hash(dog_bench);
+
+    const uint32_t torso = courtyard_pixel_hash(courtyard_torsos);
+    v5_host_test_advance(1400);
+    expect(courtyard_pixel_hash(courtyard_torsos) != torso, "the seated couple breathes in daylight");
+
+    unsigned elapsed = 1400;
+    for (size_t i = 0; i < sizeof(samples) / sizeof(samples[0]); ++i) {
+        v5_host_test_advance(samples[i].time_ms - elapsed);
+        elapsed = samples[i].time_ms;
+        screenshot(out, samples[i].capture);
+        expect(courtyard_pixel_hash(samples[i].area) != initial[i], samples[i].check);
+        expect(courtyard_pixel_hash(bare_wall) == wall, "perch motion preserves the surrounding courtyard wall");
+    }
+    if (action_fixture) {
+        expect(courtyard_pixel_hash(dog_bench) != dog_bench_initial, "the puppy reaches the bench");
+        screenshot(out, "18g-courtyard-puppy-bench");
+    }
+}
+
+static void check_courtyard(const char *root, const char *out)
+{
+    if (lw_v5_control(LW_V5_OPEN_COURTYARD) == NULL) {
+        tap(132, 98);
+        expect(lw_v5_page() == LW_V5_HOME, "older cards leave the room open at the window");
+        return;
+    }
+
+    control(LW_V5_OPEN_COURTYARD);
+    expect(lw_v5_page() == LW_V5_COURTYARD && lw_v51_courtyard_ready() &&
+           !lw_v51_courtyard_is_night(), "room window opens the daytime courtyard");
+    screenshot(out, "18-courtyard-day");
+
+    const bool motion_fixture = has_courtyard_motion_fixture(root);
+    const bool action_fixture = has_courtyard_action_fixture(root);
+    if (action_fixture) {
+        check_courtyard_actions(out);
+        tap(150, 100);
+        control(LW_V5_OPEN_COURTYARD);
+        expect(lw_v5_page() == LW_V5_COURTYARD && lw_v51_courtyard_ready(),
+               "reopening resets the animated courtyard");
+        if (getenv("LW_TEST_CAPTURE_MOTION") != NULL) {
+            v5_host_test_advance(2500);
+            for (unsigned frame = 0; frame < 30; ++frame) {
+                char name[40];
+                snprintf(name, sizeof(name), "motion-pets-%02u", frame);
+                screenshot(out, name);
+                v5_host_test_advance(100);
+            }
+            tap(150, 100);
+            control(LW_V5_OPEN_COURTYARD);
+            tap(965, 245);
+            v5_host_test_advance(1500);
+            for (unsigned frame = 0; frame < 20; ++frame) {
+                char name[40];
+                snprintf(name, sizeof(name), "motion-dragon-%02u", frame);
+                screenshot(out, name);
+                v5_host_test_advance(100);
+            }
+            tap(150, 100);
+            control(LW_V5_OPEN_COURTYARD);
+        }
+    }
+    if (motion_fixture) {
+        check_courtyard_perches(out, action_fixture);
+        tap(150, 100);
+        control(LW_V5_OPEN_COURTYARD);
+        expect(lw_v5_page() == LW_V5_COURTYARD && lw_v51_courtyard_ready() &&
+               !lw_v51_courtyard_is_night(), "reopening resets the daytime courtyard");
+    }
+
+    tap(785, 78);
+    expect(lw_v51_courtyard_is_night(), "wall lantern switches the courtyard to night");
+    screenshot(out, "19-courtyard-night");
+    if (motion_fixture) {
+        const uint32_t torso = courtyard_pixel_hash(courtyard_torsos);
+        v5_host_test_advance(1400);
+        expect(courtyard_pixel_hash(courtyard_torsos) != torso, "the seated couple breathes in moonlight");
+    }
+    if (action_fixture) {
+        const lv_area_t boy = {458, 191, 527, 231};
+        const lv_area_t girl = {544, 191, 608, 231};
+        const uint32_t boy_initial = courtyard_pixel_hash(boy);
+        const uint32_t girl_initial = courtyard_pixel_hash(girl);
+        bool boy_moved = false, girl_moved = false;
+        for (unsigned elapsed = 0; elapsed < 8000; elapsed += 200) {
+            v5_host_test_advance(200);
+            boy_moved |= courtyard_pixel_hash(boy) != boy_initial;
+            girl_moved |= courtyard_pixel_hash(girl) != girl_initial;
+        }
+        expect(boy_moved && girl_moved, "both characters blink while the courtyard is dark");
+    }
+    tap(785, 78);
+    expect(!lw_v51_courtyard_is_night(), "wall lantern restores daylight");
+
+    tap(286, 416);
+    screenshot(out, "20-courtyard-puppy");
+    v5_host_test_advance(720);
+    tap(965, 245);
+    expect(lw_v51_courtyard_dragon_visible(), "gate calls the dragon");
+    v5_host_test_advance(3200);
+    screenshot(out, "21-courtyard-dragon");
+    v5_host_test_advance(15000);
+    expect(!lw_v51_courtyard_dragon_visible(), "dragon banks upward and leaves the courtyard");
+
+    tap(150, 100);
+    expect(lw_v5_page() == LW_V5_HOME && !lw_v51_courtyard_ready(),
+           "courtyard window returns to the room and releases outdoor assets");
+
+    tap(788, 242);
+    control(LW_V5_OPEN_COURTYARD);
+    expect(lw_v5_page() == LW_V5_COURTYARD && lw_v51_courtyard_is_night(),
+           "courtyard enters at night from the dark room");
+    tap(82, 567);
+    expect(lw_v5_page() == LW_V5_NIGHT, "courtyard back button restores the dark room");
+    tap(788, 242);
+    expect(lw_v5_page() == LW_V5_HOME, "night lamp remains usable after returning indoors");
+}
+
 static bool room_reaction_is(const char *asset)
 {
     const char *active = lw_v51_room_reaction_asset();
@@ -465,6 +710,42 @@ static void wait_sofa_idle(void)
     expect(lw_v51_room_reaction_asset() == NULL, "sofa reaction returns to seated idle");
 }
 
+static void check_lean_timing(const char *out, const char *asset)
+{
+    unsigned elapsed = 0;
+    while (elapsed < 900 && room_reaction_is(asset) && lw_v51_room_pair_frame() < 6) {
+        v5_host_test_advance(25);
+        elapsed += 25;
+    }
+    expect(room_reaction_is(asset) && lw_v51_room_pair_frame() == 6,
+           "lean eases in and reaches the shoulder");
+    screenshot(out, "05e-lean-on-shoulder");
+    v5_host_test_advance(1500);
+    expect(room_reaction_is(asset) && lw_v51_room_pair_frame() == 6,
+           "lean holds the shoulder pose for at least one and a half seconds");
+    tap(516, 342);
+    expect(room_reaction_is(asset) && lw_v51_room_pair_frame() == 6,
+           "a second tap leaves the shoulder hold in progress");
+    v5_host_test_advance(400);
+    const unsigned frame = lw_v51_room_pair_frame();
+    expect(room_reaction_is(asset) && frame >= 8 && frame <= 11,
+           "lean straightens gradually through the recovery frames");
+    screenshot(out, "05f-lean-release");
+}
+
+static void check_wave_timing(void)
+{
+    uint32_t seen = 0;
+    for (unsigned ms = 0; ms < 1100 && room_reaction_is("v51.couple.wave"); ms += 25) {
+        const unsigned frame = lw_v51_room_pair_frame();
+        if (frame < 32) seen |= UINT32_C(1) << frame;
+        v5_host_test_advance(25);
+    }
+    expect((seen & (7u << 7)) == 0 && (seen & (1u << 6)) && (seen & (1u << 11)),
+           "wave goes from a short raised-hand gesture into the lowering motion");
+    expect(lw_v51_room_reaction_asset() == NULL, "short wave returns to seated idle");
+}
+
 static void check_sofa_fixture(const char *out, const char *selection)
 {
     const unsigned mask = sofa_fixture_mask(selection);
@@ -479,6 +760,10 @@ static void check_sofa_fixture(const char *out, const char *selection)
         const bool started = room_reaction_is(asset) && spec != NULL && spec->frames > 1;
         expect(started, "sofa tap plays the next available reaction in order");
         if (!started) continue;
+        if (i == 2 && getenv("LW_TEST_SOFA_TIMING") != NULL) {
+            check_lean_timing(out, asset);
+            continue;
+        }
         const unsigned midpoint = spec->frames / 2;
         for (unsigned ms = 0; ms < 70000 && room_reaction_is(asset) &&
              lw_v51_room_pair_frame() < midpoint; ms += 25) {
@@ -491,6 +776,7 @@ static void check_sofa_fixture(const char *out, const char *selection)
     wait_sofa_idle();
     tap(516, 342);
     expect(room_reaction_is("v51.couple.wave"), "sofa reaction order wraps back to the wave");
+    if (getenv("LW_TEST_SOFA_TIMING") != NULL) check_wave_timing();
 }
 
 static void motion_feedback(void)
@@ -595,6 +881,7 @@ int v51_host_test(const char *root, const char *out, lw_system_t *system)
     expect(lw_v5_page() == LW_V5_NIGHT, "lamp brings the room into night mode");
     tap(788, 242);
     expect(lw_v5_page() == LW_V5_HOME, "lamp restores daytime room");
+    check_courtyard(root, out);
     tap(660, 64);
     expect(lw_v5_page() == LW_V5_SETTINGS, "clock opens date and time settings");
     control(LW_V5_BACK);
