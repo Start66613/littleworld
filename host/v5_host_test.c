@@ -528,6 +528,17 @@ static void check_courtyard_actions(const char *out)
     expect(courtyard_pixel_hash(boy) != boy_again && courtyard_pixel_hash(girl) == girl_again,
            "the boy can blink independently");
     screenshot(out, "18f-courtyard-puppy-standing");
+
+    /* The yard is one still painting; the ivy, the hydrangeas, the ivy over the
+     * gate and the grass along the bottom are cut out of it and slid a pixel or
+     * two. Check the ivy moves and the bare wall next to it does not. */
+    const lv_area_t vine = {300, 40, 360, 120};
+    const lv_area_t wall = {620, 90, 720, 116};
+    const uint32_t vine_before = courtyard_pixel_hash(vine);
+    const uint32_t wall_before = courtyard_pixel_hash(wall);
+    v5_host_test_advance(1400);
+    expect(courtyard_pixel_hash(vine) != vine_before, "the ivy sways in the breeze");
+    expect(courtyard_pixel_hash(wall) == wall_before, "the wall behind the ivy stays still");
 }
 
 static void check_courtyard_perches(const char *out, bool action_fixture)
@@ -585,13 +596,15 @@ static void check_courtyard(const char *root, const char *out)
     /* The developer strip. Rain and clear must pick different paving, and the
      * switch has to be reversible, because the strip is how the weather art is
      * judged before the network path can supply a real observation. */
-    const lv_area_t paving = {40, 420, 160, 520};
+    /* Wall above the bench: no foliage sways there and no sprite walks
+     * through it, so the hash only answers "which backdrop is up". */
+    const lv_area_t paving = {430, 60, 520, 110};
     const uint32_t clear_paving = courtyard_pixel_hash(paving);
-    tap(675, 38);
+    tap(839, 38);
     expect(lw_v51_courtyard_is_rain(), "the developer strip switches the yard to rain");
     screenshot(out, "18h-courtyard-rain");
     const uint32_t rain_paving = courtyard_pixel_hash(paving);
-    tap(593, 38);
+    tap(757, 38);
     expect(!lw_v51_courtyard_is_rain(), "the developer strip returns the yard to clear");
     expect(rain_paving != clear_paving, "the rainy backdrop differs from the clear one");
     expect(courtyard_pixel_hash(paving) == clear_paving, "the clear backdrop comes back unchanged");

@@ -81,11 +81,50 @@ typedef struct {
     unsigned x, y, width, height;
 } frame_bounds_t;
 
+/* The painting is still, so the parts of it that should move are cut out at
+ * build time (tools/courtyard_wind_pack.py) and slid here by a pixel or two. The
+ * alpha border baked into each crop is what hides the seam: the middle is opaque
+ * and travels, the rim fades out over the painting underneath. */
+#define WIND_COUNT 5
+
+typedef struct {
+    lv_obj_t *object;
+    lv_image_dsc_t picture;
+    const uint8_t *pixels;
+    int x, y, offset;
+    int8_t amplitude;
+    uint16_t period;
+    uint8_t phase;
+} wind_t;
+
+typedef struct {
+    const char *key;
+    int x, y;
+    int8_t amplitude;
+    uint16_t period;
+    uint8_t phase;
+} wind_spec_t;
+
+/* One entry per element in tools/courtyard_wind_pack.py. Longer periods belong
+ * to the taller things, so the ivy does not keep time with the grass. */
+static const wind_spec_t wind_specs[WIND_COUNT] = {
+    {"vine", 296, 0, 2, 5200, 0},
+    {"bush", 762, 196, 2, 4300, 3},
+    {"ivy", 868, 0, 3, 6100, 6},
+    {"grass", 0, 470, 2, 3900, 1},
+    {"bloom", 16, 186, 2, 4700, 4},
+};
+
+/* Triangle wave, 16 stops, so the sway costs a table lookup instead of a sine. */
+static const int8_t wind_steps[16] = {0, 1, 1, 2, 2, 1, 1, 0, 0, -1, -1, -2, -2, -1, -1, 0};
+
 typedef struct {
     char root[PATH_LIMIT];
     uint8_t *backdrop[BACKDROP_COUNT];
     uint8_t *pack;
     size_t pack_bytes;
+    uint8_t *wind;
+    size_t wind_bytes;
 #ifdef ESP_PLATFORM
     atomic_uint refs;
     atomic_bool ready, canceled;
@@ -125,6 +164,9 @@ static struct {
     frame_bounds_t slime_bounds[32];
     clip_t breathing[2];
     clip_t faces[2][2];
+    wind_t wind[WIND_COUNT];
+    const uint8_t *wind_pack;
+    size_t wind_pack_bytes;
     void (*return_room)(void);
     lv_point_t pressed;
     uint32_t dragon_started, dragon_wait, heart_started, breath_started;
@@ -185,6 +227,7 @@ static void request_release(request_t *request)
 #endif
     for (unsigned i = 0; i < BACKDROP_COUNT; ++i) free(request->backdrop[i]);
     free(request->pack);
+    free(request->wind);
     free(request);
 }
 
@@ -204,6 +247,9 @@ static void load_assets(request_t *request)
     for (unsigned i = 0; i < BACKDROP_COUNT; ++i) any = any || request->backdrop[i] != NULL;
     if (any) {
         request->pack = read_asset(request, "courtyard.lwfa", PACK_LIMIT, &request->pack_bytes);
+        /* 687 KB today; the cap leaves room for real Meowa clips of the same
+         * regions if anyone ever pays for them. */
+        request->wind = read_asset(request, "wind.lwfa", 2u * 1024u * 1024u, &request->wind_bytes);
     }
 }
 
@@ -258,10 +304,8 @@ static bool request_ready(const request_t *request)
 #endif
 }
 
-static clip_t find_clip(const request_t *request, const char *name)
+static clip_t find_clip_in(const uint8_t *pack, size_t size, const char *name)
 {
-    const uint8_t *pack = request->pack;
-    const size_t size = request->pack_bytes;
     if (pack == NULL || size < PACK_HEADER || memcmp(pack, "LWFA0001", 8) != 0 ||
         u16(pack + 8) != 1 || u32(pack + 12) != size) return (clip_t){0};
     const unsigned records = u16(pack + 10);
@@ -285,6 +329,70 @@ static clip_t find_clip(const request_t *request, const char *name)
         return (clip_t){pack + offset, w, h, x, y, frames, frame_ms};
     }
     return (clip_t){0};
+}
+
+static clip_t find_clip(const request_t *request, const char *name)
+{
+    return find_clip_in(request->pack, request->pack_bytes, name);
+}
+
+static void wind_rebuild(void)
+{
+    for (unsigned i = 0; i < WIND_COUNT; ++i) {
+        wind_t *wind = &court.wind[i];
+        if (wind->object != NULL) {
+            lv_image_set_src(wind->object, NULL);
+            lv_obj_delete(wind->object);
+            wind->object = NULL;
+        }
+        if (wind->picture.data != NULL) {
+            lv_image_cache_drop(&wind->picture);
+            memset(&wind->picture, 0, sizeof(wind->picture));
+        }
+        wind->pixels = NULL;
+        wind->offset = 0;
+        if (court.wind_pack == NULL) continue;
+        char name[13];
+        snprintf(name, sizeof(name), "%s.%s", wind_specs[i].key, court.night ? "night" : "day");
+        const clip_t clip = find_clip_in(court.wind_pack, court.wind_pack_bytes, name);
+        if (clip.pixels == NULL) continue;
+        wind->pixels = clip.pixels;
+        wind->x = wind_specs[i].x;
+        wind->y = wind_specs[i].y;
+        wind->amplitude = wind_specs[i].amplitude;
+        wind->period = wind_specs[i].period;
+        wind->phase = wind_specs[i].phase;
+        wind->object = lv_image_create(court.scene);
+        lv_obj_remove_flag(wind->object, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+        lv_image_set_antialias(wind->object, false);
+        wind->picture = lw_pixel_rgb565_image(wind->pixels, clip.width, clip.height, true);
+        lv_image_set_src(wind->object, &wind->picture);
+        lv_obj_set_pos(wind->object, wind->x, wind->y);
+        /* Above the backdrop, below anything that walks. */
+        lv_obj_move_to_index(wind->object, (int)i + 1);
+    }
+}
+
+static void wind_tick(void)
+{
+    const uint32_t now = lv_tick_get();
+    for (unsigned i = 0; i < WIND_COUNT; ++i) {
+        wind_t *wind = &court.wind[i];
+        if (wind->object == NULL || wind->period == 0) continue;
+        const uint32_t span = wind->period;
+        const uint32_t t = (now + (uint32_t)wind->phase * span / WIND_COUNT) % span;
+        const int offset = (int)wind_steps[t * 16u / span] * wind->amplitude / 2;
+        if (offset == wind->offset) continue;
+        wind->offset = offset;
+        lv_obj_set_style_translate_x(wind->object, offset, 0);
+    }
+}
+
+static void install_wind(const request_t *request)
+{
+    court.wind_pack = request->wind;
+    court.wind_pack_bytes = request->wind_bytes;
+    wind_rebuild();
 }
 
 static void pose(actor_t *actor, const clip_t *clip, unsigned frame, int x, int y)
@@ -422,6 +530,8 @@ static void set_light(bool night)
     }
     breathe();
     animate_faces();
+    /* The crops are per scene: swapping day for night has to swap them too. */
+    wind_rebuild();
 }
 
 static lv_obj_t *actor_image(void)
@@ -541,6 +651,7 @@ static void install_assets(const request_t *request)
     lv_obj_add_flag(court.message, LV_OBJ_FLAG_HIDDEN);
     lv_obj_move_to_index(court.heart, -1);
     lv_obj_move_to_index(court.return_label, -1);
+    install_wind(request);
     set_light(court.night);
     court.dragon_wait = lv_tick_get();
     court.ready = true;
@@ -794,6 +905,7 @@ static void tick(lv_timer_t *timer)
     animate_flight();
     breathe();
     animate_faces();
+    wind_tick();
     bool animating = false;
     for (unsigned i = 0; i < PETS; ++i) {
         animate_pet((actor_id_t)i);
@@ -921,6 +1033,10 @@ static void detach(lv_event_t *event)
         if (face->object != NULL) lv_image_set_src(face->object, NULL);
         if (face->picture.data != NULL) lv_image_cache_drop(&face->picture);
     }
+    for (unsigned i = 0; i < WIND_COUNT; ++i) {
+        if (court.wind[i].object != NULL) lv_image_set_src(court.wind[i].object, NULL);
+        if (court.wind[i].picture.data != NULL) lv_image_cache_drop(&court.wind[i].picture);
+    }
     if (court.request != NULL) {
 #ifdef ESP_PLATFORM
         atomic_store_explicit(&court.request->canceled, true, memory_order_relaxed);
@@ -980,8 +1096,6 @@ static void debug_apply(bool rain, bool night)
 #if LW_COURT_DEBUG
 static void debug_clear(lv_event_t *event) { (void)event; debug_apply(false, court.night); }
 static void debug_rain(lv_event_t *event) { (void)event; debug_apply(true, court.night); }
-static void debug_day(lv_event_t *event) { (void)event; debug_apply(court.rain, false); }
-static void debug_night(lv_event_t *event) { (void)event; debug_apply(court.rain, true); }
 
 static void debug_button(lv_obj_t *parent, const char *caption, int x, lv_event_cb_t handler)
 {
@@ -1002,10 +1116,10 @@ static void debug_button(lv_obj_t *parent, const char *caption, int x, lv_event_
 
 static void debug_strip(lv_obj_t *parent)
 {
-    debug_button(parent, "晴", 556, debug_clear);
-    debug_button(parent, "雨", 638, debug_rain);
-    debug_button(parent, "昼", 720, debug_day);
-    debug_button(parent, "夜", 802, debug_night);
+    /* Weather only: the light is the console's job ("w day"), and "昼" is not in
+     * the font subset, so two buttons instead of four. */
+    debug_button(parent, "晴", 720, debug_clear);
+    debug_button(parent, "雨", 802, debug_rain);
 }
 #endif
 
