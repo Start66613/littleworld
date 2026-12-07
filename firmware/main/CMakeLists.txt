@@ -4,7 +4,7 @@ if(NOT lw_legacy_firmware)
         SRCS "app_main.c" "lw_boot.c" "lw_time_boot.c"
         INCLUDE_DIRS "."
         REQUIRES esp32_p4_wifi6_touch_lcd_7b lvgl__lvgl lw_ui lw_system lw_backend
-                 lw_net lw_storage lw_content lw_engine nvs_flash esp_timer
+                 lw_net lw_storage lw_content lw_engine lw_weather nvs_flash esp_timer
     )
 else()
 idf_component_register(

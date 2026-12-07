@@ -53,6 +53,7 @@
 #include "lw_v51_room.h"
 #include "lw_v5_reminders_ui.h"
 #include "lw_v51_controls.h"
+#include "lw_weather.h"
 #endif
 
 static const char *TAG = "littleworld";
@@ -461,6 +462,11 @@ static void start_desktop(void)
     lw_system_init(&s_system, &backend);
 
     start_connectivity((uint32_t)(esp_timer_get_time() / 1000), caps.audio);
+#if CONFIG_LW_BOOT_MODE_V5
+    if (!s_recovery.safe_mode && lw_net_esp_wifi_built() && !lw_weather_start(&s_services)) {
+        ESP_LOGW(TAG, "weather service unavailable");
+    }
+#endif
 
     if (!caps.brightness) {
         ESP_LOGW(TAG, "brightness: %s", "backend reports Unsupported");
