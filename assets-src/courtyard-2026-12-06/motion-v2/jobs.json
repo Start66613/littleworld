@@ -1,0 +1,92 @@
+[
+  {
+    "name": "dog-rest-idle",
+    "job_id": "job_51899eeac93743429fe84122eddfb596",
+    "cost": 25
+  },
+  {
+    "name": "dog-rise",
+    "job_id": "job_11fb66affb9b4502a3fd462bad35ed93",
+    "cost": 35
+  },
+  {
+    "name": "dog-stand-idle",
+    "job_id": "job_214f67e25bfb44d0b9d88401b423671b",
+    "cost": 25
+  },
+  {
+    "name": "cat-stand-idle",
+    "job_id": "job_5be239e10fbe4df698ea21d7569f437c",
+    "cost": 25
+  },
+  {
+    "name": "cat-lie-down",
+    "job_id": "job_948d83d26674462190598aa61083411b",
+    "cost": 35
+  },
+  {
+    "name": "dog-jump",
+    "job_id": "job_ac8f239730c74c91af4dfdbb25266201",
+    "cost": 25
+  },
+  {
+    "name": "cat-jump",
+    "job_id": "job_f05aeb746bdb4b26b4837819d61495de",
+    "cost": 25
+  },
+  {
+    "name": "slime-idle",
+    "job_id": "job_c873843684cd492590076f884a5be785",
+    "cost": 25
+  },
+  {
+    "name": "dragon-flap",
+    "job_id": "job_9e2747f5872342adba725aca7823cbd9",
+    "cost": 25
+  },
+  {
+    "name": "cat-rest-idle",
+    "job_id": "job_7d4672a0e464423488932f5689e7f83a",
+    "cost": 25
+  },
+  {
+    "name": "dog-jump-padded",
+    "job_id": "job_bafe425233554d02a27d7ac4a42a969b",
+    "cost": 25
+  },
+  {
+    "name": "cat-jump-padded",
+    "job_id": "job_0524bd6022d546f8a864af7fa5457074",
+    "cost": 25
+  },
+  {
+    "name": "dragon-flap-padded",
+    "job_id": "job_eaadea9f4a0b4faba7986ee8dee0d015",
+    "cost": 25
+  },
+  {
+    "name": "boy-idle-day",
+    "job_id": "job_e5e420e2379e4d7dae36f902f3dd29ff",
+    "cost": 15
+  },
+  {
+    "name": "girl-idle-day",
+    "job_id": "job_34ed6bfc797b423584dad6e76a125074",
+    "cost": 15
+  },
+  {
+    "name": "boy-idle-night",
+    "job_id": "job_a1dc130dd94740ceb022b0ab7103eae9",
+    "cost": 15
+  },
+  {
+    "name": "girl-idle-night",
+    "job_id": "job_3c5416e2c0f848c891133c821b455062",
+    "cost": 15
+  },
+  {
+    "name": "slime-hop",
+    "job_id": "job_3f5755b16a1743b1b0ca0af00bf534c8",
+    "cost": 25
+  }
+]

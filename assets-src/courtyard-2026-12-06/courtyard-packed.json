@@ -1,0 +1,71 @@
+{
+  "format": "LWFA0001",
+  "pack_bytes": 179124,
+  "sha256": "405b69a158a3565c29b7e9cb3e5a195d3ae6b3c53e3c045ea4e88a0b0d592dd2",
+  "clips": [
+    {
+      "name": "cat",
+      "frames": 1,
+      "size": [
+        69,
+        72
+      ],
+      "anchor": [
+        33,
+        70
+      ],
+      "payload_bytes": 14904,
+      "transparent": 2104,
+      "source": "cat.png",
+      "source_sha256": "1c5763e00f1f6975448dcc047b5f5bf2ec45c8ee177783c6a3819c213163ab2e"
+    },
+    {
+      "name": "dog",
+      "frames": 1,
+      "size": [
+        108,
+        76
+      ],
+      "anchor": [
+        53,
+        74
+      ],
+      "payload_bytes": 24624,
+      "transparent": 2810,
+      "source": "dog.png",
+      "source_sha256": "86af1952af6ae8ccf0f65d08d94326e9f560c88c54674afb8d5b0a627ca10631"
+    },
+    {
+      "name": "slime",
+      "frames": 1,
+      "size": [
+        52,
+        41
+      ],
+      "anchor": [
+        25,
+        39
+      ],
+      "payload_bytes": 6396,
+      "transparent": 519,
+      "source": "slime.png",
+      "source_sha256": "daef8cff4f1d282ea2f2013b6aeed3cf16875eb874bb2031db0ec378a4fa5c1e"
+    },
+    {
+      "name": "dragon",
+      "frames": 1,
+      "size": [
+        308,
+        144
+      ],
+      "anchor": [
+        153,
+        71
+      ],
+      "payload_bytes": 133056,
+      "transparent": 21670,
+      "source": "dragon.png",
+      "source_sha256": "dd2595ec6e497bd31f12b944d8adf32e6dfbdb4dbc13d411dc9f29de2cb9d946"
+    }
+  ]
+}

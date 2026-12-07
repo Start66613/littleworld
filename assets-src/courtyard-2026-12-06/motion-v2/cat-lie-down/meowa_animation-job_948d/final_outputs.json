@@ -1,0 +1,23 @@
+{
+  "job_id": "job_948d83d26674462190598aa61083411b",
+  "status": "success",
+  "outputs": [
+    {
+      "output_key": "output:0",
+      "role": "primary",
+      "media_type": "image",
+      "mime_type": "image/webp",
+      "path": "D:\\LittleWorld-V5-Anniversary\\private\\courtyard-2026-12-06\\motion-v2\\cat-lie-down\\meowa_animation-job_948d\\01_output_0.webp",
+      "rendering_mode": "smooth"
+    },
+    {
+      "output_key": "output:1",
+      "role": "alternate",
+      "media_type": "image",
+      "mime_type": "image/webp",
+      "path": "D:\\LittleWorld-V5-Anniversary\\private\\courtyard-2026-12-06\\motion-v2\\cat-lie-down\\meowa_animation-job_948d\\02_output_1.webp",
+      "rendering_mode": "smooth"
+    }
+  ],
+  "workflow_name": "meowa_animation"
+}

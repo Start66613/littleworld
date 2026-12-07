@@ -1,0 +1,342 @@
+{
+  "sha256": "28da911be6e0f241134d6a80cba68ee291ee2e84a907c1fc3dd5ab8051cf807f",
+  "bytes": 8236932,
+  "clips": {
+    "cat": {
+      "frames": 1,
+      "size": [
+        69,
+        72
+      ],
+      "anchor": [
+        33,
+        70
+      ],
+      "frame_ms": 500
+    },
+    "dog": {
+      "frames": 1,
+      "size": [
+        108,
+        76
+      ],
+      "anchor": [
+        53,
+        74
+      ],
+      "frame_ms": 500
+    },
+    "slime": {
+      "frames": 1,
+      "size": [
+        52,
+        41
+      ],
+      "anchor": [
+        25,
+        39
+      ],
+      "frame_ms": 500
+    },
+    "dragon": {
+      "frames": 1,
+      "size": [
+        308,
+        144
+      ],
+      "anchor": [
+        153,
+        71
+      ],
+      "frame_ms": 500
+    },
+    "cat.walk": {
+      "frames": 4,
+      "size": [
+        77,
+        82
+      ],
+      "anchor": [
+        37,
+        74
+      ],
+      "frame_ms": 115
+    },
+    "cat.left": {
+      "frames": 4,
+      "size": [
+        77,
+        82
+      ],
+      "anchor": [
+        39,
+        74
+      ],
+      "frame_ms": 115
+    },
+    "dog.walk": {
+      "frames": 5,
+      "size": [
+        120,
+        88
+      ],
+      "anchor": [
+        59,
+        81
+      ],
+      "frame_ms": 115
+    },
+    "dog.left": {
+      "frames": 5,
+      "size": [
+        120,
+        88
+      ],
+      "anchor": [
+        60,
+        81
+      ],
+      "frame_ms": 115
+    },
+    "cat.idleL": {
+      "frames": 1,
+      "size": [
+        69,
+        72
+      ],
+      "anchor": [
+        35,
+        70
+      ],
+      "frame_ms": 500
+    },
+    "dog.idleL": {
+      "frames": 1,
+      "size": [
+        108,
+        76
+      ],
+      "anchor": [
+        54,
+        74
+      ],
+      "frame_ms": 500
+    },
+    "dragon.glide": {
+      "frames": 3,
+      "size": [
+        256,
+        144
+      ],
+      "anchor": [
+        128,
+        72
+      ],
+      "frame_ms": 500
+    },
+    "couple.day": {
+      "frames": 6,
+      "size": [
+        148,
+        30
+      ],
+      "anchor": [
+        74,
+        15
+      ],
+      "frame_ms": 650
+    },
+    "couple.night": {
+      "frames": 6,
+      "size": [
+        148,
+        30
+      ],
+      "anchor": [
+        74,
+        15
+      ],
+      "frame_ms": 650
+    },
+    "dog.stand": {
+      "frames": 16,
+      "size": [
+        124,
+        94
+      ],
+      "anchor": [
+        65,
+        86
+      ],
+      "frame_ms": 125
+    },
+    "dog.rest": {
+      "frames": 16,
+      "size": [
+        138,
+        88
+      ],
+      "anchor": [
+        76,
+        80
+      ],
+      "frame_ms": 125
+    },
+    "dog.rise": {
+      "frames": 15,
+      "size": [
+        136,
+        95
+      ],
+      "anchor": [
+        74,
+        87
+      ],
+      "frame_ms": 80
+    },
+    "dog.jump": {
+      "frames": 12,
+      "size": [
+        140,
+        156
+      ],
+      "anchor": [
+        70,
+        148
+      ],
+      "frame_ms": 75
+    },
+    "cat.stand": {
+      "frames": 16,
+      "size": [
+        90,
+        84
+      ],
+      "anchor": [
+        50,
+        76
+      ],
+      "frame_ms": 125
+    },
+    "cat.rest": {
+      "frames": 16,
+      "size": [
+        94,
+        74
+      ],
+      "anchor": [
+        54,
+        65
+      ],
+      "frame_ms": 125
+    },
+    "cat.rise": {
+      "frames": 25,
+      "size": [
+        96,
+        85
+      ],
+      "anchor": [
+        53,
+        76
+      ],
+      "frame_ms": 80
+    },
+    "cat.jump": {
+      "frames": 12,
+      "size": [
+        98,
+        152
+      ],
+      "anchor": [
+        52,
+        144
+      ],
+      "frame_ms": 75
+    },
+    "slime.stand": {
+      "frames": 16,
+      "size": [
+        76,
+        53
+      ],
+      "anchor": [
+        37,
+        45
+      ],
+      "frame_ms": 125
+    },
+    "slime.walk": {
+      "frames": 13,
+      "size": [
+        80,
+        109
+      ],
+      "anchor": [
+        39,
+        101
+      ],
+      "frame_ms": 75
+    },
+    "dragon.flap": {
+      "frames": 8,
+      "size": [
+        216,
+        210
+      ],
+      "anchor": [
+        108,
+        156
+      ],
+      "frame_ms": 125
+    },
+    "boy.day": {
+      "frames": 6,
+      "size": [
+        120,
+        123
+      ],
+      "anchor": [
+        4,
+        4
+      ],
+      "frame_ms": 100
+    },
+    "boy.night": {
+      "frames": 6,
+      "size": [
+        120,
+        123
+      ],
+      "anchor": [
+        4,
+        4
+      ],
+      "frame_ms": 100
+    },
+    "girl.day": {
+      "frames": 6,
+      "size": [
+        124,
+        123
+      ],
+      "anchor": [
+        4,
+        4
+      ],
+      "frame_ms": 100
+    },
+    "girl.night": {
+      "frames": 6,
+      "size": [
+        124,
+        123
+      ],
+      "anchor": [
+        4,
+        4
+      ],
+      "frame_ms": 100
+    }
+  }
+}

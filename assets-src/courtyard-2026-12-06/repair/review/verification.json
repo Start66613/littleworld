@@ -1,0 +1,204 @@
+{
+  "pack_sha256": "cf38bd7f70d1de81b2fc04860e2cdbce4ce1c969c1bddf149ce76cd12dc33a4e",
+  "pack_bytes": 1239404,
+  "original_clips_unchanged": true,
+  "breath_source_sha256": "961f7bd7478ab1cc35e1c8e387b8159bc27cd60c841ed9c0ddd9abba5738658f",
+  "background_sha256": {
+    "courtyard-day.lwr": "440d4758719b824fd2a6f2d1597396c2c4cf3afb3755ebc3ee711df635eace71",
+    "courtyard-night.lwr": "8bfa74ffbaea272037e6f87892aac1edd2983e393e9a059186aace1f346c988e"
+  },
+  "motion_sources": {
+    "cat_sha256": "72d2c4f1e224d0e173a51ef3aa971519e5672526883494de65e78f1f90b6288a",
+    "cat_zero_based_frames": [
+      0,
+      4,
+      5,
+      6
+    ],
+    "dog_sha256": "af9a3cd6616654d93c4a1daaec1195e390e8e533a7b167f1414cf3620561b7cc",
+    "dog_zero_based_frames": [
+      3,
+      4,
+      5,
+      6,
+      7
+    ],
+    "dog_completed_contour_pixels": [
+      23,
+      26,
+      28,
+      18,
+      34
+    ]
+  },
+  "clips": {
+    "cat": {
+      "frames": 1,
+      "size_px": [
+        69,
+        72
+      ],
+      "anchor_px": [
+        33,
+        70
+      ],
+      "frame_ms": 500
+    },
+    "dog": {
+      "frames": 1,
+      "size_px": [
+        108,
+        76
+      ],
+      "anchor_px": [
+        53,
+        74
+      ],
+      "frame_ms": 500
+    },
+    "slime": {
+      "frames": 1,
+      "size_px": [
+        52,
+        41
+      ],
+      "anchor_px": [
+        25,
+        39
+      ],
+      "frame_ms": 500
+    },
+    "dragon": {
+      "frames": 1,
+      "size_px": [
+        308,
+        144
+      ],
+      "anchor_px": [
+        153,
+        71
+      ],
+      "frame_ms": 500
+    },
+    "cat.walk": {
+      "frames": 4,
+      "size_px": [
+        77,
+        82
+      ],
+      "anchor_px": [
+        37,
+        74
+      ],
+      "frame_ms": 115
+    },
+    "cat.left": {
+      "frames": 4,
+      "size_px": [
+        77,
+        82
+      ],
+      "anchor_px": [
+        39,
+        74
+      ],
+      "frame_ms": 115
+    },
+    "dog.walk": {
+      "frames": 5,
+      "size_px": [
+        120,
+        88
+      ],
+      "anchor_px": [
+        59,
+        81
+      ],
+      "frame_ms": 115
+    },
+    "dog.left": {
+      "frames": 5,
+      "size_px": [
+        120,
+        88
+      ],
+      "anchor_px": [
+        60,
+        81
+      ],
+      "frame_ms": 115
+    },
+    "cat.idleL": {
+      "frames": 1,
+      "size_px": [
+        69,
+        72
+      ],
+      "anchor_px": [
+        35,
+        70
+      ],
+      "frame_ms": 500
+    },
+    "dog.idleL": {
+      "frames": 1,
+      "size_px": [
+        108,
+        76
+      ],
+      "anchor_px": [
+        54,
+        74
+      ],
+      "frame_ms": 500
+    },
+    "slime.walk": {
+      "frames": 7,
+      "size_px": [
+        60,
+        48
+      ],
+      "anchor_px": [
+        30,
+        43
+      ],
+      "frame_ms": 85
+    },
+    "dragon.glide": {
+      "frames": 3,
+      "size_px": [
+        256,
+        144
+      ],
+      "anchor_px": [
+        128,
+        72
+      ],
+      "frame_ms": 500
+    },
+    "couple.day": {
+      "frames": 6,
+      "size_px": [
+        148,
+        30
+      ],
+      "anchor_px": [
+        74,
+        15
+      ],
+      "frame_ms": 650
+    },
+    "couple.night": {
+      "frames": 6,
+      "size_px": [
+        148,
+        30
+      ],
+      "anchor_px": [
+        74,
+        15
+      ],
+      "frame_ms": 650
+    }
+  }
+}
