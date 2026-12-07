@@ -1,0 +1,25 @@
+name: Ecology model
+on:
+  push:
+    branches: ['feature/v52-ecology-model', 'main']
+    paths:
+      - 'firmware/components/lw_ecology/**'
+      - 'tests/host/test_lw_ecology.c'
+      - 'tools/run_ecology_tests.sh'
+      - '.github/workflows/ecology-model.yml'
+  pull_request:
+    paths:
+      - 'firmware/components/lw_ecology/**'
+      - 'tests/host/test_lw_ecology.c'
+      - 'tools/run_ecology_tests.sh'
+      - '.github/workflows/ecology-model.yml'
+permissions:
+  contents: read
+jobs:
+  ecology:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Ecology tests (ASan and UBSan)
+        run: LW_SANITIZE=1 bash tools/run_ecology_tests.sh
