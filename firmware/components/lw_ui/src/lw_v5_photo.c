@@ -1,12 +1,12 @@
 /* Bounded SD photo loading. SPDX-License-Identifier: MIT */
 #include "lw_v5_photo.h"
+#include "lw_pixel_utils.h"
 
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #ifdef ESP_PLATFORM
-#include "esp_heap_caps.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/idf_additions.h"
 #include "freertos/queue.h"
@@ -24,15 +24,6 @@
 static char photo_root[384];
 static lv_image_dsc_t current_photo;
 static unsigned selected;
-
-static void *photo_alloc(size_t bytes)
-{
-#ifdef ESP_PLATFORM
-    return heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-#else
-    return malloc(bytes);
-#endif
-}
 
 void lw_v5_photo_dispose(lv_image_dsc_t *image)
 {
@@ -102,7 +93,7 @@ static bool decode_path(const char *path, lv_image_dsc_t *output)
         fclose(file);
         return false;
     }
-    void *pixels = photo_alloc(bytes);
+    void *pixels = lw_pixel_alloc(bytes);
     const bool complete = pixels != NULL && fread(pixels, 1, bytes, file) == bytes &&
                           fgetc(file) == EOF && !ferror(file);
     fclose(file);
@@ -110,11 +101,7 @@ static bool decode_path(const char *path, lv_image_dsc_t *output)
         free(pixels);
         return false;
     }
-    *output = (lv_image_dsc_t){
-        .header = {.magic = LV_IMAGE_HEADER_MAGIC, .cf = LV_COLOR_FORMAT_RGB565,
-                   .w = width, .h = height, .stride = width * 2},
-        .data_size = (uint32_t)bytes, .data = pixels,
-    };
+    *output = lw_pixel_rgb565_image(pixels, width, height, false);
     return true;
 }
 

@@ -1,5 +1,6 @@
 /* Little World 5.1 living-room desktop. SPDX-License-Identifier: MIT */
 #include "lw_v51_room.h"
+#include "lw_pixel_utils.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -19,7 +20,6 @@
 #include "src/misc/cache/instance/lv_image_cache.h"
 
 #ifdef ESP_PLATFORM
-#include "esp_heap_caps.h"
 #include <sys/stat.h>
 #endif
 
@@ -123,25 +123,6 @@ static struct {
     bool scene_pending, courtyard_available;
 } room;
 
-static void *pixel_alloc(size_t bytes)
-{
-#ifdef ESP_PLATFORM
-    return heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-#else
-    return malloc(bytes);
-#endif
-}
-
-static lv_image_dsc_t descriptor(const uint8_t *data, unsigned w, unsigned h, bool alpha)
-{
-    return (lv_image_dsc_t){
-        .header = {.magic = LV_IMAGE_HEADER_MAGIC,
-                   .cf = alpha ? LV_COLOR_FORMAT_RGB565A8 : LV_COLOR_FORMAT_RGB565,
-                   .w = w, .h = h, .stride = w * 2},
-        .data_size = w * h * (alpha ? 3 : 2), .data = data,
-    };
-}
-
 static bool valid_room(const uint8_t header[16])
 {
     return memcmp(header, "LWSR0001", 8) == 0 &&
@@ -161,7 +142,7 @@ static bool read_room(const char *root, const char *name, room_asset_t *asset)
                  valid_room(header) && fseek(file, 0, SEEK_END) == 0 &&
                  ftell(file) == (long)(sizeof(header) + ROOM_BYTES) &&
                  fseek(file, sizeof(header), SEEK_SET) == 0;
-    uint8_t *pixels = valid ? pixel_alloc(ROOM_BYTES) : NULL;
+    uint8_t *pixels = valid ? lw_pixel_alloc(ROOM_BYTES) : NULL;
     valid = pixels != NULL && fread(pixels, 1, ROOM_BYTES, file) == ROOM_BYTES && !ferror(file);
     fclose(file);
     if (!valid) {
@@ -169,7 +150,7 @@ static bool read_room(const char *root, const char *name, room_asset_t *asset)
         return false;
     }
     asset->allocated = pixels;
-    asset->image = descriptor(pixels, ROOM_W, ROOM_H, false);
+    asset->image = lw_pixel_rgb565_image(pixels, ROOM_W, ROOM_H, false);
     return true;
 }
 
@@ -208,7 +189,7 @@ static const lv_image_dsc_t *find_room(room_variant_t variant)
     if (file != NULL) {
         if (valid_room(file)) {
             asset->pin = file;
-            asset->image = descriptor(file + ROOM_HEADER_BYTES, ROOM_W, ROOM_H, false);
+            asset->image = lw_pixel_rgb565_image(file + ROOM_HEADER_BYTES, ROOM_W, ROOM_H, false);
             return &asset->image;
         }
         lw_file_cache_unborrow(assets.scene_cache, file);
@@ -334,14 +315,14 @@ static void configure_assets(const char *root)
         memcpy(assets.root, root, strlen(root) + 1);
     }
     if (embedded_room != NULL && embedded_room_size == ROOM_FILE_BYTES && valid_room(embedded_room)) {
-        assets.default_room = descriptor(embedded_room + ROOM_HEADER_BYTES, ROOM_W, ROOM_H, false);
+        assets.default_room = lw_pixel_rgb565_image(embedded_room + ROOM_HEADER_BYTES, ROOM_W, ROOM_H, false);
     }
 #ifdef ESP_PLATFORM
     assets.scene_cache = lw_file_cache_open(assets.root,
         ROOM_VARIANTS * (size_t)ROOM_FILE_BYTES + PAIR_CACHE_FRAMES * (size_t)PAIR_BYTES);
 #endif
     if (embedded_pair != NULL && embedded_pair_size == PAIR_BYTES) {
-        assets.default_pair = descriptor(embedded_pair, PAIR_W, PAIR_H, true);
+        assets.default_pair = lw_pixel_rgb565_image(embedded_pair, PAIR_W, PAIR_H, true);
     }
     if (lw_pack_registry_reset()) {
         assets.pack_ready = open_pair_pack(assets.root, "daily.lwp") ||
@@ -944,9 +925,9 @@ void lw_v51_room_photo(const lv_image_dsc_t *photo)
         return;
     }
     if (room.thumbnail_pixels == NULL) {
-        room.thumbnail_pixels = pixel_alloc(FRAME_W * FRAME_H * 2u);
+        room.thumbnail_pixels = lw_pixel_alloc(FRAME_W * FRAME_H * 2u);
         if (room.thumbnail_pixels == NULL) return;
-        room.thumbnail = descriptor((const uint8_t *)room.thumbnail_pixels, FRAME_W, FRAME_H, false);
+        room.thumbnail = lw_pixel_rgb565_image((const uint8_t *)room.thumbnail_pixels, FRAME_W, FRAME_H, false);
         lv_image_set_src(room.photo, &room.thumbnail);
     }
     unsigned crop_w = photo->header.w;

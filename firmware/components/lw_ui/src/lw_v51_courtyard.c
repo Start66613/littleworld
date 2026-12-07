@@ -1,5 +1,6 @@
 /* Little World courtyard. SPDX-License-Identifier: MIT */
 #include "lw_v51_courtyard.h"
+#include "lw_pixel_utils.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -11,7 +12,6 @@
 
 #ifdef ESP_PLATFORM
 #include <stdatomic.h>
-#include "esp_heap_caps.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #endif
@@ -135,15 +135,6 @@ static uint32_t u32(const uint8_t *p)
     return (uint32_t)u16(p) | (uint32_t)u16(p + 2) << 16;
 }
 
-static uint8_t *pixel_buffer(size_t bytes)
-{
-#ifdef ESP_PLATFORM
-    return heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-#else
-    return malloc(bytes);
-#endif
-}
-
 static bool request_canceled(const request_t *request)
 {
 #ifdef ESP_PLATFORM
@@ -162,7 +153,7 @@ static uint8_t *read_asset(const request_t *request, const char *name, size_t li
     if (file == NULL) return NULL;
     const long size = fseek(file, 0, SEEK_END) == 0 ? ftell(file) : -1;
     uint8_t *data = size > 0 && (size_t)size <= limit && fseek(file, 0, SEEK_SET) == 0 ?
-                    pixel_buffer((size_t)size) : NULL;
+                    lw_pixel_alloc((size_t)size) : NULL;
     size_t done = 0;
     while (data != NULL && done < (size_t)size && !request_canceled(request)) {
         size_t chunk = (size_t)size - done;
@@ -287,15 +278,6 @@ static clip_t find_clip(const request_t *request, const char *name)
     return (clip_t){0};
 }
 
-static lv_image_dsc_t picture(const uint8_t *data, unsigned w, unsigned h, bool alpha)
-{
-    return (lv_image_dsc_t){
-        .header = {.magic = LV_IMAGE_HEADER_MAGIC, .cf = alpha ? LV_COLOR_FORMAT_RGB565A8 : LV_COLOR_FORMAT_RGB565,
-                   .w = w, .h = h, .stride = w * 2},
-        .data_size = w * h * (alpha ? 3u : 2u), .data = data,
-    };
-}
-
 static void pose(actor_t *actor, const clip_t *clip, unsigned frame, int x, int y)
 {
     if (actor->object == NULL || clip->pixels == NULL) return;
@@ -336,7 +318,7 @@ static void pose(actor_t *actor, const clip_t *clip, unsigned frame, int x, int 
             }
             source = actor->frame_pixels;
         }
-        actor->picture = picture(source, bounds.width, bounds.height, true);
+        actor->picture = lw_pixel_rgb565_image(source, bounds.width, bounds.height, true);
         lv_image_set_src(actor->object, &actor->picture);
         lv_obj_invalidate(actor->object);
         actor->shown = clip;
@@ -436,7 +418,7 @@ static void prepare_slime_frames(actor_t *actor)
     const clip_t *clip = &actor->walk;
     if (clip->pixels == NULL) return;
     const size_t pixels = (size_t)clip->width * clip->height;
-    actor->frame_pixels = pixel_buffer(pixels * 3u);
+    actor->frame_pixels = lw_pixel_alloc(pixels * 3u);
     if (actor->frame_pixels == NULL) return;
     for (unsigned frame = 0; frame < clip->frames; ++frame) {
         const uint8_t *alpha = clip->pixels + pixels * (3u * frame + 2u);
@@ -460,7 +442,7 @@ static void install_assets(const request_t *request)
 {
     for (unsigned i = 0; i < 2; ++i) {
         if (request->backdrop[i] != NULL) {
-            court.backgrounds[i] = picture(request->backdrop[i] + ROOM_HEADER, WIDTH, HEIGHT, false);
+            court.backgrounds[i] = lw_pixel_rgb565_image(request->backdrop[i] + ROOM_HEADER, WIDTH, HEIGHT, false);
         }
     }
     if (court.backgrounds[0].data == NULL && court.backgrounds[1].data == NULL) {
@@ -515,7 +497,7 @@ static void install_assets(const request_t *request)
                 const size_t bytes = (size_t)directions[j]->width * directions[j]->height * 3u;
                 if (bytes > largest) largest = bytes;
             }
-            if (largest > 0) actor->frame_pixels = pixel_buffer(largest);
+            if (largest > 0) actor->frame_pixels = lw_pixel_alloc(largest);
         } else {
             prepare_slime_frames(actor);
         }
