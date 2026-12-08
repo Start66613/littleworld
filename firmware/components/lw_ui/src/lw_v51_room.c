@@ -749,6 +749,7 @@ static void motion_tick(lv_timer_t *timer)
      * doing and whether the painted backdrop is up yet. */
     {
         const lw_env_state_t *env = lw_v52_environment();
+        if (!lw_v52_effects_mounted()) lw_v52_effects_mount(room.container, false);
         lw_v52_effects_update(env != NULL ? env->art : LW_ENV_ART_CLEAR,
                               room.variant == ROOM_DARK,
                               room.scene_image != NULL);

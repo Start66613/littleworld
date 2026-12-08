@@ -1,5 +1,7 @@
 /* Little World courtyard. SPDX-License-Identifier: MIT */
 #include "lw_v51_courtyard.h"
+#include "lw_v52_effects.h"
+#include "lw_v52_weather_art.h"
 #include "lw_pixel_utils.h"
 
 #include <stdio.h>
@@ -382,7 +384,10 @@ static void animate_faces(void)
 static void set_light(bool night)
 {
     court.night = night;
-    const lv_image_dsc_t *backdrop = &court.backgrounds[night];
+    const lw_env_state_t *env = lw_v52_environment();
+    const lw_env_art_t art = env != NULL ? env->art : LW_ENV_ART_CLEAR;
+    const lv_image_dsc_t *backdrop = lw_v52_weather_art_get(true, art, night);
+    if (backdrop == NULL) backdrop = &court.backgrounds[night];
     if (backdrop->data == NULL) backdrop = &court.backgrounds[!night];
     if (backdrop->data != NULL) lv_image_set_src(court.backdrop, backdrop);
     const bool tint_backdrop = backdrop->data != NULL && court.backgrounds[night].data == NULL;
@@ -450,6 +455,7 @@ static void install_assets(const request_t *request)
         court.failed = true;
         return;
     }
+    lw_v52_effects_mount(court.scene, true);
     court.breathing[0] = find_clip(request, "couple.day");
     court.breathing[1] = find_clip(request, "couple.night");
     if (court.breathing[0].pixels != NULL || court.breathing[1].pixels != NULL) {
@@ -765,6 +771,11 @@ static void tick(lv_timer_t *timer)
         }
     }
     if (!court.ready) return;
+    {
+        const lw_env_state_t *env = lw_v52_environment();
+        if (!lw_v52_effects_mounted()) lw_v52_effects_mount(court.scene, true);
+        lw_v52_effects_update(env != NULL ? env->art : LW_ENV_ART_CLEAR, court.night, true);
+    }
     animate_flight();
     breathe();
     animate_faces();
@@ -931,6 +942,9 @@ bool lw_v51_courtyard_open(lv_obj_t *parent, const char *root, bool night, void 
     if (parent == NULL || root == NULL || root[0] == '\0' || strlen(root) >= PATH_LIMIT ||
         court.scene != NULL) return false;
     memcpy(court.root, root, strlen(root) + 1);
+    /* The yard can be opened straight from the desktop, without the room ever
+     * having mounted, and the loops borrow through this worker. */
+    lw_v52_weather_art_start(court.root);
     court.return_room = return_room;
     court.night = night;
     court.scene = lv_obj_create(parent);
@@ -974,6 +988,7 @@ bool lw_v51_courtyard_open(lv_obj_t *parent, const char *root, bool night, void 
 
 void lw_v51_courtyard_close(void)
 {
+    lw_v52_effects_unmount();
     if (court.scene != NULL) lv_obj_delete(court.scene);
 }
 

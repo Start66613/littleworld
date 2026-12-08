@@ -18,7 +18,7 @@ typedef struct {
     bool header_ready;
 } loop_t;
 static struct {
-    bool courtyard, active, night;
+    bool courtyard, active, mounted, night;
     lw_env_art_t weather;
     lw_env_quality_t quality;
     uint32_t updated, particle_updated, random;
@@ -84,6 +84,7 @@ void lw_v52_effects_mount(lv_obj_t *parent, bool courtyard)
 {
     if (!parent) return;
     memset(&view, 0, sizeof(view));
+    view.mounted = true;
     view.parent = parent;
     view.courtyard = courtyard;
     view.random = 0x52353232u;
@@ -240,6 +241,11 @@ void lw_v52_effects_unmount(void)
     if (!view.parent) return;
     for (unsigned i = 0; i < LOOP_COUNT; ++i) reset_loop(&view.loop[i]);
     memset(&view, 0, sizeof(view));
+}
+
+bool lw_v52_effects_mounted(void)
+{
+    return view.mounted;
 }
 
 unsigned lw_v52_effects_loop_count(void)
