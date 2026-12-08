@@ -1,5 +1,6 @@
 /* Little World courtyard. SPDX-License-Identifier: MIT */
 #include "lw_v51_courtyard.h"
+#include "lw_sfx.h"
 #include "lw_v52_effects.h"
 #include "lw_v52_weather_art.h"
 #include "lw_pixel_utils.h"
@@ -758,6 +759,22 @@ static void show_heart(void)
     motion_period(true);
 }
 
+/* The weather model already decides what the yard looks like; it decides what it
+ * sounds like too, so both can never disagree. */
+static void audio_tick(const lw_env_state_t *env)
+{
+    static int last_thunder;
+    const bool wet = env != NULL && (env->art == LW_ENV_ART_RAIN || env->art == LW_ENV_ART_STORM);
+    lw_sfx_loop(wet ? "rain" : "wind");
+    const int thunder = env != NULL ? (int)env->thunder_level : 0;
+    if (thunder > 0 && last_thunder == 0) {
+        lw_sfx_play("thunder");
+    }
+    last_thunder = thunder;
+}
+
+static bool s_door_sounded;
+
 static void tick(lv_timer_t *timer)
 {
     (void)timer;
@@ -771,10 +788,15 @@ static void tick(lv_timer_t *timer)
         }
     }
     if (!court.ready) return;
+    if (!s_door_sounded) {
+        s_door_sounded = true;
+        lw_sfx_play("door-open");
+    }
     {
         const lw_env_state_t *env = lw_v52_environment();
         if (!lw_v52_effects_mounted()) lw_v52_effects_mount(court.scene, true);
         lw_v52_effects_update(env != NULL ? env->art : LW_ENV_ART_CLEAR, court.night, true);
+        audio_tick(env);
     }
     animate_flight();
     breathe();
@@ -838,6 +860,7 @@ static void tap(lv_point_t at)
         return;
     }
     if (in_box(at, 744, 21, 82, 121)) {
+        lw_sfx_play("click");
         set_light(!court.night);
         return;
     }
@@ -845,12 +868,16 @@ static void tap(lv_point_t at)
         for (unsigned i = PETS; i > 0; --i) {
             const actor_id_t id = pet_layers[i - 1];
             if (in_actor(at, id)) {
+                /* Each creature answers in its own voice; the clip is one shot,
+                 * so a second tap restarts it instead of stacking. */
+                lw_sfx_play(id == DOG ? "dog-bark" : (id == CAT ? "cat-meow" : "slime-hop"));
                 react(&court.actor[id]);
                 return;
             }
         }
     }
     if (in_box(at, 26, 14, 252, 216)) {
+        lw_sfx_play("door-close");
         if (court.return_room != NULL) court.return_room();
         return;
     }
@@ -945,6 +972,7 @@ bool lw_v51_courtyard_open(lv_obj_t *parent, const char *root, bool night, void 
     /* The yard can be opened straight from the desktop, without the room ever
      * having mounted, and the loops borrow through this worker. */
     lw_v52_weather_art_start(court.root);
+    lw_sfx_init(court.root);
     court.return_room = return_room;
     court.night = night;
     court.scene = lv_obj_create(parent);
@@ -988,6 +1016,8 @@ bool lw_v51_courtyard_open(lv_obj_t *parent, const char *root, bool night, void 
 
 void lw_v51_courtyard_close(void)
 {
+    s_door_sounded = false;
+    lw_sfx_stop_loop();
     lw_v52_effects_unmount();
     if (court.scene != NULL) lv_obj_delete(court.scene);
 }

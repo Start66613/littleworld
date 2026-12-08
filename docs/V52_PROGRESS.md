@@ -270,3 +270,50 @@
 （未设 `LW_MEOWA_BUDGET` 时只打印不提交）。
 
 **提交前必须先解决**：庭院包空间（§6-1）与庭院真机基线（§6-2）。
+
+## 12. 阶段十二：声音（2026-12-08）
+
+声音此前完全空着：`docs/AUDIO_BACKEND.md` 记录 ES8311 不出声，`lw_bgm` 只会播内嵌的一首曲子，
+天气只是画面。这一阶段把音效接上了，而且**没花积分**。
+
+### 12.1 素材从哪来
+
+Meowa CLI 的 `audio` 子系统自带 **405 条 CC0 合成音效**，`audio sfx-download` 离线渲染免费
+（返回 `charged: 0`）。取回来的 17 条是 44100 Hz 立体声，而板子的喇叭路径只吃
+**22050 Hz 单声道 16 bit**，所以统一用 `tools/convert_sfx.py`（ffmpeg + `-ac 1 -ar 22050
+-c:a pcm_s16le`）转码，落库清单见 `docs/v52/sfx.json`。
+
+| 类 | 文件 | 用途 |
+|---|---|---|
+| 环境 | `weather/wind.wav` `weather/rain.wav` | 循环底噪，跟着天气模型切换 |
+| 环境 | `weather/thunder.wav` `weather/birds.wav` | 打雷一次性、白天鸟叫 |
+| 交互 | `sfx/door-open` `door-close` `click` `notify` | 进院/回屋/壁灯/提醒 |
+| 交互 | `sfx/dog-bark` `cat-meow` `slime-hop` | 点三只小动物 |
+| 细节 | `sfx/step-water` `splash` `water-drop` `rain-drop` | 踩水、溅水、滴水 |
+
+合计 15 条、**708.7 KiB**、0 积分。
+
+### 12.2 播放器
+
+`firmware/components/lw_backend/src/lw_sfx.c`：卡上读 WAV → PSRAM → `esp_codec_dev_write`。
+设计约束写进头文件了——**从不阻塞调用方**（调用方是 LVGL 线程）、队列满就丢、没有 codec 就静音。
+一次性音效与环境循环共用一个任务，一次性优先；循环同名不重启，所以可以每帧调用。
+
+### 12.3 接线
+
+院子是唯一有声音的场景，它按天气模型统一驱动画面和声音，两者不可能互相矛盾：
+
+| 事件 | 声音 |
+|---|---|
+| 进院（资源装好那一帧） | `door-open` |
+| 回屋 / 关闭院子 | `door-close` |
+| 点壁灯 | `click` |
+| 点小狗 / 小猫 / 史莱姆 | `dog-bark` / `cat-meow` / `slime-hop` |
+| 天气是雨或雷雨 | 循环 `rain`，否则循环 `wind` |
+| `thunder_level` 从 0 抬升 | 一次性 `thunder` |
+
+### 12.4 验证
+
+- 宿主 `--home-test`：**131 checks / 0 失败**，新增一条 `a one shot clip can be queued`。
+- 宿主没有喇叭，所以这条只证明队列收下了片段——真正的发声只能在板子上验。
+- **未验证**：真机出声、音量联动、雨声与画面节奏是否对得上。

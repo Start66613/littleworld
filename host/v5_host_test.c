@@ -13,6 +13,7 @@
 #include "lw_v5.h"
 #include "lw_v51_controls.h"
 #include "lw_v51_courtyard.h"
+#include "lw_sfx.h"
 #include "lw_v52_effects.h"
 #include "lw_v51_gift.h"
 #include "lw_v51_motion.h"
@@ -575,6 +576,9 @@ static void check_courtyard_actions(const char *out)
         Sleep(15);
     }
     expect(lw_v52_effects_loop_count() > 0, "the yard mounts the weather loops it ships");
+    /* No speaker on the host: this only proves the queue accepts a clip, which
+     * is the half of the audio path the yard can get wrong. */
+    expect(lw_sfx_play("click"), "a one shot clip can be queued");
     const lv_area_t vine = {300, 40, 360, 120};
     const uint32_t vine_before = courtyard_pixel_hash(vine);
     for (unsigned i = 0; i < 6; ++i) {

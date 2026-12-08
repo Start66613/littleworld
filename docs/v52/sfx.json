@@ -1,0 +1,127 @@
+{
+  "note": "Sounds pulled from the free CC0 library bundled with the Meowa CLI (audio sfx-download). Every file was converted to 22050 Hz mono 16-bit, which is the only shape the ES8311 path on the 7B board accepts.",
+  "total_bytes": 725668,
+  "total_credits": 0,
+  "items": [
+    {
+      "file": "weather/birds.wav",
+      "source": "pf_birdChirp",
+      "bytes": 29868,
+      "seconds": 0.68,
+      "license": "CC0",
+      "credits": 0
+    },
+    {
+      "file": "weather/rain.wav",
+      "source": "pf_rainLoop",
+      "bytes": 132378,
+      "seconds": 3.0,
+      "license": "CC0",
+      "credits": 0
+    },
+    {
+      "file": "weather/thunder.wav",
+      "source": "pf_thunderFar",
+      "bytes": 112786,
+      "seconds": 2.56,
+      "license": "CC0",
+      "credits": 0
+    },
+    {
+      "file": "weather/wind.wav",
+      "source": "pf_windLoop",
+      "bytes": 132378,
+      "seconds": 3.0,
+      "license": "CC0",
+      "credits": 0
+    },
+    {
+      "file": "sfx/cat-meow.wav",
+      "source": "pf_catMeow",
+      "bytes": 25998,
+      "seconds": 0.59,
+      "license": "CC0",
+      "credits": 0
+    },
+    {
+      "file": "sfx/click.wav",
+      "source": "pf_click",
+      "bytes": 3198,
+      "seconds": 0.07,
+      "license": "CC0",
+      "credits": 0
+    },
+    {
+      "file": "sfx/dog-bark.wav",
+      "source": "pf_dogBark",
+      "bytes": 39832,
+      "seconds": 0.9,
+      "license": "CC0",
+      "credits": 0
+    },
+    {
+      "file": "sfx/door-close.wav",
+      "source": "pf_doorClose",
+      "bytes": 41100,
+      "seconds": 0.93,
+      "license": "CC0",
+      "credits": 0
+    },
+    {
+      "file": "sfx/door-open.wav",
+      "source": "pf_doorOpen",
+      "bytes": 62886,
+      "seconds": 1.43,
+      "license": "CC0",
+      "credits": 0
+    },
+    {
+      "file": "sfx/notify.wav",
+      "source": "pf_notify",
+      "bytes": 42624,
+      "seconds": 0.97,
+      "license": "CC0",
+      "credits": 0
+    },
+    {
+      "file": "sfx/rain-drop.wav",
+      "source": "pf_rainDrop",
+      "bytes": 2400,
+      "seconds": 0.05,
+      "license": "CC0",
+      "credits": 0
+    },
+    {
+      "file": "sfx/slime-hop.wav",
+      "source": "pf_magicMissile",
+      "bytes": 16634,
+      "seconds": 0.38,
+      "license": "CC0",
+      "credits": 0
+    },
+    {
+      "file": "sfx/splash.wav",
+      "source": "pf_splash",
+      "bytes": 35832,
+      "seconds": 0.81,
+      "license": "CC0",
+      "credits": 0
+    },
+    {
+      "file": "sfx/step-water.wav",
+      "source": "pf_stepWater",
+      "bytes": 6836,
+      "seconds": 0.16,
+      "license": "CC0",
+      "credits": 0
+    },
+    {
+      "file": "sfx/water-drop.wav",
+      "source": "pf_waterDrop",
+      "bytes": 40918,
+      "seconds": 0.93,
+      "license": "CC0",
+      "credits": 0
+    }
+  ]
+}
