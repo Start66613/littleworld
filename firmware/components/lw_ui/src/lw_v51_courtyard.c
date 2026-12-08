@@ -337,12 +337,22 @@ static void pose(actor_t *actor, const clip_t *clip, unsigned frame, int x, int 
     }
 }
 
+/* The rainy backdrops are painted with the couple already holding an umbrella,
+ * so the runtime pair must not be drawn on top of it: two heads, one slightly
+ * off, is the classic double-draw bug. The same weather keeps the small animals
+ * off the wet paving, which is what the "shelter" rule below leans on. */
+static bool umbrella_scene(void)
+{
+    const lw_env_state_t *env = lw_v52_environment();
+    return env != NULL && (env->art == LW_ENV_ART_RAIN || env->art == LW_ENV_ART_STORM);
+}
+
 static void breathe(void)
 {
     actor_t *couple = &court.actor[COUPLE];
     const clip_t *clip = &court.breathing[court.night];
     if (couple->object == NULL) return;
-    if (clip->pixels == NULL || court.backgrounds[court.night].data == NULL) {
+    if (umbrella_scene() || clip->pixels == NULL || court.backgrounds[court.night].data == NULL) {
         lv_obj_add_flag(couple->object, LV_OBJ_FLAG_HIDDEN);
         return;
     }
@@ -355,6 +365,7 @@ static void breathe(void)
 
 static void animate_faces(void)
 {
+    if (umbrella_scene()) return;
     static const struct {
         int x, y;
         unsigned period, offset;
@@ -611,7 +622,18 @@ static void animate_pet(actor_id_t id)
     if (actor->object == NULL) return;
     const uint32_t now = lv_tick_get();
     const perch_t *route = pets[id].route;
-    const unsigned next = (actor->perch + 1u) % pets[id].count;
+    unsigned next = (actor->perch + 1u) % pets[id].count;
+    if (umbrella_scene()) {
+        /* Anything at paving height is wet; the bench and the window box stay
+         * dry, so a rainy walk picks the next covered perch instead. */
+        for (unsigned k = 1; k <= pets[id].count; ++k) {
+            const unsigned candidate = (actor->perch + k) % pets[id].count;
+            if (route[candidate].y <= 340) {
+                next = candidate;
+                break;
+            }
+        }
+    }
     const perch_t *from = &route[actor->perch];
     const perch_t *to = &route[next];
     uint32_t elapsed = now - actor->last_motion;
