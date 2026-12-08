@@ -12,4 +12,8 @@ void lw_v51_courtyard_close(void);
 
 bool lw_v51_courtyard_ready(void);
 bool lw_v51_courtyard_is_night(void);
+/* True when the umbrella painting is up and every roaming sprite is
+ * hidden: the pets are drawn into that backdrop, sheltering under the bench. */
+bool lw_v51_courtyard_sheltered(void);
+
 bool lw_v51_courtyard_dragon_visible(void);

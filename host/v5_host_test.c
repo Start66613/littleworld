@@ -12,6 +12,7 @@
 #include "lw_ui_clock.h"
 #include "lw_v5.h"
 #include "lw_v51_controls.h"
+#include "lw_environment.h"
 #include "lw_v51_courtyard.h"
 #include "lw_sfx.h"
 #include "lw_v52_effects.h"
@@ -729,6 +730,28 @@ static void check_courtyard(const char *root, const char *out)
     expect(lw_v5_page() == LW_V5_NIGHT, "courtyard back button restores the dark room");
     tap(788, 242);
     expect(lw_v5_page() == LW_V5_HOME, "night lamp remains usable after returning indoors");
+
+    /* The umbrella paintings already contain the couple and the three pets
+     * sheltering under the bench, so the runtime actors must stand down.
+     * Forced at the end so the timing-sensitive blink checks above keep
+     * their schedule. */
+    {
+        lw_env_state_t *shared = lw_environment_shared();
+        if (shared != NULL) {
+            const lw_env_art_t saved = shared->art;
+            shared->art = LW_ENV_ART_RAIN;
+            /* Enter with the rain already set: the painting is chosen on mount.
+             * The host's cache worker never finishes the card read, so this
+             * asserts the actors stand down rather than the painting itself -
+             * the painted rain frame is a board check. */
+            control(LW_V5_OPEN_COURTYARD);
+            v5_host_test_advance(700);
+            expect(lw_v51_courtyard_sheltered(),
+                   "the umbrella painting carries the pets, so the sprites stand down");
+            tap(82, 567);
+            shared->art = saved;
+        }
+    }
 }
 
 static bool room_reaction_is(const char *asset)

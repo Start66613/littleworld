@@ -365,7 +365,14 @@ static void breathe(void)
 
 static void animate_faces(void)
 {
-    if (umbrella_scene()) return;
+    if (umbrella_scene()) {
+        /* The umbrella painting already shows both faces; a second pair of
+         * heads on top of them reads as two glowing patches. */
+        for (unsigned i = 0; i < 2; ++i) {
+            if (court.face[i].object != NULL) lv_obj_add_flag(court.face[i].object, LV_OBJ_FLAG_HIDDEN);
+        }
+        return;
+    }
     static const struct {
         int x, y;
         unsigned period, offset;
@@ -401,7 +408,9 @@ static void set_light(bool night)
     const lv_image_dsc_t *backdrop = lw_v52_weather_art_get(true, art, night);
     if (backdrop == NULL) backdrop = &court.backgrounds[night];
     if (backdrop->data == NULL) backdrop = &court.backgrounds[!night];
-    if (backdrop->data != NULL) lv_image_set_src(court.backdrop, backdrop);
+    if (backdrop->data != NULL && lv_image_get_src(court.backdrop) != backdrop) {
+        lv_image_set_src(court.backdrop, backdrop);
+    }
     const bool tint_backdrop = backdrop->data != NULL && court.backgrounds[night].data == NULL;
     lv_obj_set_style_image_recolor(court.backdrop, lv_color_hex(night ? 0x253354 : 0xffca92), 0);
     lv_obj_set_style_image_recolor_opa(court.backdrop, tint_backdrop ? LV_OPA_40 : LV_OPA_TRANSP, 0);
@@ -620,20 +629,17 @@ static void animate_pet(actor_id_t id)
 {
     actor_t *actor = &court.actor[id];
     if (actor->object == NULL) return;
+    if (umbrella_scene()) {
+        /* The umbrella paintings already carry the kitten, the slime and the
+         * puppy sheltering under the bench. Two of each is worse than none, so
+         * the sprites stand down while the painted ones are on screen. */
+        lv_obj_add_flag(actor->object, LV_OBJ_FLAG_HIDDEN);
+        return;
+    }
+    lv_obj_remove_flag(actor->object, LV_OBJ_FLAG_HIDDEN);
     const uint32_t now = lv_tick_get();
     const perch_t *route = pets[id].route;
     unsigned next = (actor->perch + 1u) % pets[id].count;
-    if (umbrella_scene()) {
-        /* Anything at paving height is wet; the bench and the window box stay
-         * dry, so a rainy walk picks the next covered perch instead. */
-        for (unsigned k = 1; k <= pets[id].count; ++k) {
-            const unsigned candidate = (actor->perch + k) % pets[id].count;
-            if (route[candidate].y <= 340) {
-                next = candidate;
-                break;
-            }
-        }
-    }
     const perch_t *from = &route[actor->perch];
     const perch_t *to = &route[next];
     uint32_t elapsed = now - actor->last_motion;
@@ -816,8 +822,9 @@ static void tick(lv_timer_t *timer)
     }
     {
         const lw_env_state_t *env = lw_v52_environment();
+        const lw_env_art_t art = env != NULL ? env->art : LW_ENV_ART_CLEAR;
         if (!lw_v52_effects_mounted()) lw_v52_effects_mount(court.scene, true);
-        lw_v52_effects_update(env != NULL ? env->art : LW_ENV_ART_CLEAR, court.night, true);
+        lw_v52_effects_update(art, court.night, true);
         audio_tick(env);
     }
     animate_flight();
@@ -1046,4 +1053,14 @@ void lw_v51_courtyard_close(void)
 
 bool lw_v51_courtyard_ready(void) { return court.ready; }
 bool lw_v51_courtyard_is_night(void) { return court.night; }
+bool lw_v51_courtyard_sheltered(void)
+{
+    if (!umbrella_scene()) return false;
+    for (unsigned i = 0; i < PETS; ++i) {
+        if (court.actor[i].object == NULL) continue;
+        if (!lv_obj_has_flag(court.actor[i].object, LV_OBJ_FLAG_HIDDEN)) return false;
+    }
+    return true;
+}
+
 bool lw_v51_courtyard_dragon_visible(void) { return court.flying; }
