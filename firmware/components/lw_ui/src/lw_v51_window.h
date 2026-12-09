@@ -4,7 +4,7 @@
 #include "lw_pixel_utils.h"
 #include "src/misc/cache/instance/lv_image_cache.h"
 
-enum { LW_WIN_X = 135, LW_WIN_Y = 0, LW_WIN_W = 88, LW_WIN_H = 241, LW_WIN_MAX = 1024 };
+enum { LW_WIN_X = 135, LW_WIN_Y = 0, LW_WIN_W = 94, LW_WIN_H = 245, LW_WIN_MAX = 1024 };
 typedef struct {
     lv_obj_t *object, *rain[5];
     lv_image_dsc_t image;
@@ -20,19 +20,25 @@ static inline unsigned lw_win_max(unsigned a, unsigned b) { return a > b ? a : b
 
 static int lw_win_right(int y)
 {
-    /* Inside edge of the existing curtain and foreground flower bunch. */
-    if (y < 57) return 193;
-    if (y < 128) return 193 + (y - 57) / 7;
-    if (y < 185) return 203 + (y - 128) / 3;
-    if (y < 211) return 221;
-    return 221 - (y - 211) * 5 / 4;
+    /* Aperture matte. The upper cusp preserves the curtain and the
+     * lower end keeps the foreground flower arrangement completely intact. */
+    if (y < 54) return 195;
+    if (y < 128) return 195 + (y - 54) / 5;
+    if (y < 173) return 209 + (y - 128) / 3;
+    if (y < 208) return 225;
+    return 225 - (y - 208) * 5 / 4;
 }
 
 static int lw_win_bar(int i, int x)
 {
-    if (i == 0) return 40 - (x - LW_WIN_X) / 90;
-    if (i == 1) return 115 - (x - LW_WIN_X) / 28;
+    if (i == 0) return 40;
+    if (i == 1) return 115 - (x - LW_WIN_X) / 30;
     return 196 - (x - LW_WIN_X) / 12;
+}
+
+static int lw_win_lerp(int a, int b, int n, int d)
+{
+    return a + (b - a) * n / d;
 }
 
 static uint16_t lw_win_blend(uint16_t a, uint16_t b, unsigned weight)
@@ -64,11 +70,21 @@ static uint16_t lw_win_outdoor(const uint16_t *source, unsigned stride, int x, i
      * the exterior. The active daylight/weather painting supplies the view. */
     for (unsigned i = 0; i < 3; ++i) {
         const int mid = lw_win_bar((int)i, x);
-        const int half = 4 + (i == 2);
+        const int half = i == 2 ? 10 : 8;
         const int top = mid - half, bottom = mid + half;
-        if (y > top && y < bottom)
+        if (y > top && y < bottom) {
+            const unsigned weight = (unsigned)(y - top) * 32u / (unsigned)(bottom - top);
+            if (i == 2) {
+                /* Mirrored context keeps the foliage's texture; using only
+                 * the endpoint rows would smear trees into vertical bands. */
+                const int above = 2 * top - y;
+                const int below = 2 * bottom - y;
+                return lw_win_blend(source[(unsigned)above * stride + x],
+                                    source[(unsigned)below * stride + x], weight);
+            }
             return lw_win_blend(source[(unsigned)top * stride + x], source[(unsigned)bottom * stride + x],
-                                (unsigned)(y - top) * 32u / (unsigned)(bottom - top));
+                                weight);
+        }
     }
     return source[(unsigned)y * stride + x];
 }
@@ -100,50 +116,59 @@ static void lw_win_render(lw_v51_window_t *w)
     const uint16_t *source = (const uint16_t *)background->data;
     const unsigned stride = background->header.stride / 2u;
     const int amount = w->amount;
+    /* Keep a single connected casement: two full jambs, a top/bottom
+     * and three crossbars. The jamb on the hinge side is fixed in the
+     * original opening; only the leading edge comes forward. */
+    static const int closed_left_y[] = {-4, 40, 115, 195, 239};
+    static const int open_left_y[] = {17, 77, 132, 180, 222};
+    static const int hinge_y[] = {2, 61, 125, 180, 236};
     for (int y = 0; y < LW_WIN_H; ++y) {
         const int right = lw_win_right(y);
-        const int open_edge = 175 + 7 * y / LW_WIN_H;
-        const int leading = LW_WIN_X + (open_edge - LW_WIN_X) * amount / LW_WIN_MAX;
-        const int span = 222 - leading;
+        const int leading = lw_win_lerp(LW_WIN_X, 168 + 9 * y / LW_WIN_H, amount, LW_WIN_MAX);
+        const int hinge = 219; /* fixed jamb, mostly behind the right curtain */
+        const int span = hinge - leading;
+        const uint16_t wood = source[(unsigned)y * stride + 129u];
         for (int x = LW_WIN_X; x < LW_WIN_X + LW_WIN_W; ++x) {
             const unsigned n = (unsigned)(y * LW_WIN_W + x - LW_WIN_X);
             if (x >= right) { alpha[n] = 0; continue; }
             const int edge = x - leading;
             uint16_t color = lw_win_outdoor(source, stride, x, y);
-            const int projected_top = (int)amount * 15 / LW_WIN_MAX - edge / 3;
-            const int projected_sill = 240 - (int)amount * 19 / LW_WIN_MAX + edge / 3;
-            if (edge >= 0 && y >= projected_top && y <= projected_sill) {
-                const unsigned scale = (unsigned)lw_win_min((unsigned)edge, (unsigned)lw_win_max((unsigned)span, 1));
-                const int src_x = LW_WIN_X + (int)(scale * (unsigned)(222 - LW_WIN_X) /
-                                    lw_win_max((unsigned)span, 1u));
-                for (int i = 0; i < 3; ++i) {
-                    static const int lean[] = {31, 18, -16};
-                    const int tilt = (lean[i] - 6 * edge / span) * amount / LW_WIN_MAX;
-                    const int bar_y = lw_win_bar(i, x) + tilt;
-                    const int thick = 2 + (i == 2);
-                    if (y >= bar_y - thick && y <= bar_y + thick) {
-                        const int old_y = lw_win_bar(i, src_x) + y - bar_y;
-                        color = source[(unsigned)old_y * stride + (unsigned)src_x];
-                        break;
+            if (edge >= 0 && x <= hinge) {
+                const int upper = lw_win_lerp(lw_win_lerp(closed_left_y[0], open_left_y[0], amount, LW_WIN_MAX),
+                                             hinge_y[0], edge, span);
+                const int lower = lw_win_lerp(lw_win_lerp(closed_left_y[4], open_left_y[4], amount, LW_WIN_MAX),
+                                             hinge_y[4], edge, span);
+                if (y >= upper && y <= lower) {
+                    /* A mild reflection gives the glazed panel a coherent
+                     * silhouette even between its wooden members. */
+                    color = lw_win_blend(color, (uint16_t)0xd69a, 2);
+                    unsigned grain_col = 6;
+                    if (edge < 5) grain_col = (unsigned)edge;
+                    if (hinge - x < 4) grain_col = (unsigned)(hinge - x + 1);
+                    for (unsigned rail = 0; rail < 5; ++rail) {
+                        const int left = lw_win_lerp(closed_left_y[rail], open_left_y[rail], amount, LW_WIN_MAX);
+                        const int bar = lw_win_lerp(left, hinge_y[rail], edge, span);
+                        const int dy = y - bar;
+                        if (dy >= -2 && dy <= 2)
+                            grain_col = (unsigned)(dy + 2);
                     }
-                }
-                if (edge < 6 && amount > 32) {
-                    /* The AI-generated bevel relief is lit with wood sampled
-                     * from this actual day/night/weather plate. */
-                    const uint16_t wood = source[(unsigned)y * stride + 127u + (unsigned)edge];
-                    const uint16_t textured = lw_win_grain(wood, (unsigned)edge, y);
-                    color = edge == 0 ? lw_win_blend(color, textured, 28) : textured;
-                }
-                if (amount > 450 && (y < projected_top + 4 || y > projected_sill - 4))
-                    color = lw_win_grain(source[(unsigned)y * stride + 131u], 2u, y);
-                if (edge < 5 && y >= 127 && y < 141 && amount > 480) {
-                    const uint16_t brass = lw_win_grain(source[115u * stride + 128u], 2u, y);
-                    color = lw_win_blend(color, brass, 26u);
+                    /* The frame itself may not sample scenery, glass, or a
+                     * small discontinuous row from the closed crossbar. */
+                    if (grain_col < 6) color = lw_win_grain(wood, grain_col, y);
+                    if (hinge - x <= 4 && amount > 680 &&
+                        ((y >= 179 && y <= 183) || (y >= 198 && y <= 202)))
+                        color = lw_win_blend(wood, (uint16_t)0x7b47, 20);
+                    if (edge >= 1 && edge <= 4 && y >= 129 && y <= 139 && amount > 480)
+                        color = lw_win_blend(wood, (uint16_t)0xd594, y < 132 ? 23u : 12u);
                 }
             }
             pixels[n] = color;
-            unsigned fade = lw_win_min((unsigned)amount * 255u / 100u, 255u);
-            if (x == LW_WIN_X || x == right - 1 || y == LW_WIN_H - 1) fade /= 2;
+            unsigned fade = lw_win_min((unsigned)amount * 255u / 140u, 255u);
+            if (y >= 220) {
+                /* Feather back into the original bouquet and sill. */
+                const unsigned floor = LW_WIN_H - (unsigned)y;
+                fade = lw_win_min(fade, floor * 255u / 9u);
+            }
             alpha[n] = (uint8_t)fade;
         }
     }
