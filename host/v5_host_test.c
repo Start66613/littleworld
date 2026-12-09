@@ -1027,6 +1027,22 @@ static void motion_capture(const char *out, unsigned frames)
     }
 }
 
+static void motion_capture_tap(const char *out, lw_v5_control_t id)
+{
+    lv_obj_t *obj = lw_v5_control(id);
+    if (!obj) return;
+    lv_area_t area;
+    lv_obj_update_layout(obj);
+    lv_obj_get_coords(obj, &area);
+    lw_host_pointer_t *p = lw_host_pointer();
+    p->x = (area.x1 + area.x2) / 2;
+    p->y = (area.y1 + area.y2) / 2;
+    p->pressed = true;
+    motion_capture(out, 3);
+    p->pressed = false;
+    motion_capture(out, 22);
+}
+
 static void motion_capture_gesture(const char *out)
 {
     if (!getenv("LW_UI_MOTION_CAPTURE")) return;
@@ -1384,6 +1400,7 @@ static void check_moving_lamps(const char *root, const char *out)
     const bool film = getenv("LW_TEST_CAPTURE_LIGHTING") != NULL;
     control(LW_V5_SET_WEATHER);
     control(LW_V5_WEATHER_CLEAR);
+    control(LW_V5_CANCEL);
     set_home_time(22, 12);
     lw_v5_show(LW_V5_NIGHT);
     int x = 0, y = 0;
@@ -1583,13 +1600,43 @@ int v52_host_weather_test(const char *root, const char *out)
     set_home_time(10, 30);
     lw_env_state_t *world = lw_environment_shared();
     lw_v5_show(LW_V5_SETTINGS);
+    if (getenv("LW_UI_MOTION_CAPTURE") != NULL) {
+        motion_capture(out, 8);
+        motion_capture_tap(out, LW_V5_SET_WEATHER);
+        motion_capture_tap(out, LW_V5_WEATHER_RAIN);
+        motion_capture_tap(out, LW_V5_WEATHER_STORM);
+        motion_capture_tap(out, LW_V5_WEATHER_CLEAR);
+        motion_capture_tap(out, LW_V5_CANCEL);
+    }
     expect(lw_v5_control(LW_V5_SET_WEATHER) != NULL, "settings exposes weather");
     expect(!lw_weather_is_enabled(), "no IP lookup before opting in");
     control(LW_V5_SET_WEATHER);
     expect(has_label(lw_v5_root(), "自动天气") && has_label(lw_v5_root(), "雷雨"),
            "weather dialog renders automatic and fixed choices");
+    const void *icons[6] = {0};
+    for (unsigned i = 0; i < 6; ++i) {
+        lv_obj_t *card = lw_v5_control(LW_V5_WEATHER_AUTO + i);
+        lv_obj_t *icon = card ? lv_obj_get_child(card, 2) : NULL;
+        icons[i] = icon && lv_obj_check_type(icon, &lv_image_class) ? lv_image_get_src(icon) : NULL;
+        bool distinct = icons[i] != NULL;
+        for (unsigned j = 0; j < i; ++j) distinct &= icons[i] != icons[j];
+        expect(distinct, "every weather card renders a unique image");
+        expect(card && lv_obj_has_state(card, LV_STATE_CHECKED) == (i == 1), "only fixed sunny is selected at startup");
+    }
+    v5_host_test_advance(180);
     screenshot(out, "weather-settings");
-    control(LW_V5_WEATHER_AUTO);
+    control(LW_V5_WEATHER_CLOUDY);
+    lv_obj_t *cloudy = lw_v5_control(LW_V5_WEATHER_CLOUDY);
+    lv_obj_t *cloud = lv_obj_get_child(cloudy, 2);
+    expect(lv_obj_has_state(cloudy, LV_STATE_CHECKED) &&
+           !lv_obj_has_state(lw_v5_control(LW_V5_WEATHER_CLEAR), LV_STATE_CHECKED) &&
+           lv_obj_get_style_translate_y(cloud, 0) < 0, "selection stays in the sheet and the icon has live motion");
+    (void)lv_obj_send_event(lw_v5_control(LW_V5_WEATHER_AUTO), LV_EVENT_CLICKED, NULL);
+    expect(lv_obj_get_style_translate_y(cloud, 0) == 0 &&
+           !lv_anim_get(cloud, NULL), "rapid reselection cancels the old icon animation");
+    v5_host_test_advance(180);
+    screenshot(out, "weather-settings-auto");
+    control(LW_V5_CANCEL);
     v5_host_test_weather((lw_weather_snapshot_t){.status = LW_WEATHER_WAIT_NETWORK});
     v5_host_test_advance(1100);
     expect(lw_weather_is_enabled() && world->sky == LW_ENV_SKY_UNKNOWN &&
@@ -1606,6 +1653,7 @@ int v52_host_weather_test(const char *root, const char *out)
 
     control(LW_V5_SET_WEATHER);
     control(LW_V5_WEATHER_STORM);
+    control(LW_V5_CANCEL);
     observation.weather_code = 0;
     v5_host_test_weather(observation);
     v5_host_test_advance(1200);
@@ -1670,6 +1718,7 @@ int v52_host_weather_test(const char *root, const char *out)
             lw_v5_show(LW_V5_SETTINGS);
             control(LW_V5_SET_WEATHER);
             control(LW_V5_WEATHER_RAIN);
+            control(LW_V5_CANCEL);
             lw_v5_show(LW_V5_HOME);
             lw_v5_show(LW_V5_COURTYARD);
             bool approaching = false;
@@ -1689,6 +1738,7 @@ int v52_host_weather_test(const char *root, const char *out)
     lw_v5_show(LW_V5_SETTINGS);
     control(LW_V5_SET_WEATHER);
     control(LW_V5_WEATHER_AUTO);
+    control(LW_V5_CANCEL);
     observation.weather_code = 73;
     v5_host_test_weather(observation);
     v5_host_test_advance(1100);

@@ -21,6 +21,7 @@
 #include "lw_v51_ime.h"
 #include "lw_v51_motion.h"
 #include "lw_v51_room.h"
+#include "lw_v52_weather_icons.h"
 
 LV_FONT_DECLARE(lw_font_18);
 LV_FONT_DECLARE(lw_font_22);
@@ -53,7 +54,7 @@ static struct {
     lv_obj_t *viewer_info;
     bool viewer_bar_open;
     lv_point_t sheet_origin;
-    lv_obj_t *weather_summary, *weather_detail;
+    lv_obj_t *weather_summary, *weather_detail, *weather_error;
     lv_obj_t *clock_summary, *backup_detail, *backup_report;
     lv_obj_t *backup_summary, *backup_track, *backup_knob;
     bool backup_request_rejected;
@@ -1155,7 +1156,7 @@ static void paint_page(lw_v5_page_t page)
     ui.viewer_info = NULL;
     ui.viewer_bar_open = false;
     memset(ui.controls, 0, sizeof(ui.controls));
-    ui.weather_summary = ui.weather_detail = NULL;
+    ui.weather_summary = ui.weather_detail = ui.weather_error = NULL;
     ui.clock_summary = ui.backup_detail = ui.backup_report = NULL;
     ui.backup_summary = ui.backup_track = ui.backup_knob = NULL;
     ui.current = page;
@@ -1377,6 +1378,7 @@ static void paint_settings(void)
 }
 
 static const char *const weather_choices[] = {"自动天气", "晴天", "多云", "阴天", "雨天", "雷雨"};
+_Static_assert(ARRAY_COUNT(weather_choices) == ARRAY_COUNT(lw_weather_icons), "weather choices and icons must agree");
 static const char *const weather_conditions[] = {
     "晴天", "少云", "多云", "阴天", "大雾", "小雨", "雨天", "大雨", "冻雨", "下雪", "雷雨", "未知"
 };
@@ -1430,27 +1432,86 @@ static void sync_weather(uint32_t seconds)
 static void close_device_panel(lv_event_t *event)
 {
     (void)event;
-    ui.weather_detail = ui.backup_detail = ui.backup_report = NULL;
+    ui.weather_detail = ui.weather_error = ui.backup_detail = ui.backup_report = NULL;
     for (unsigned i = LW_V5_WEATHER_AUTO; i <= LW_V5_WEATHER_STORM; ++i) ui.controls[i] = NULL;
     ui.controls[LW_V5_CANCEL] = NULL;
     ui.controls[LW_V5_WIFI_BACKUP_TOGGLE] = ui.controls[LW_V5_WIFI_BACKUP_RETRY] = NULL;
     dismiss_sheet();
 }
 
+static void weather_icon_offset(void *object, int32_t y)
+{
+    lv_obj_set_style_translate_y(object, y, 0);
+}
+
+static void style_weather_card(unsigned index, bool selected)
+{
+    lv_obj_t *card = ui.controls[LW_V5_WEATHER_AUTO + index];
+    lv_obj_t *check = lv_obj_get_child(card, 1);
+    if (selected) {
+        lv_obj_add_state(card, LV_STATE_CHECKED);
+        lv_obj_remove_flag(check, LV_OBJ_FLAG_HIDDEN);
+    } else {
+        lv_obj_remove_state(card, LV_STATE_CHECKED);
+        lv_obj_add_flag(check, LV_OBJ_FLAG_HIDDEN);
+    }
+}
+
 static void select_weather(lv_event_t *event)
 {
     const unsigned choice = (unsigned)(intptr_t)lv_event_get_user_data(event);
-    if (choice > LW_ENV_ART_COUNT) return;
-    if (choice != ui.weather_choice && !store_weather(choice)) {
-        close_device_panel(event);
-        update_label(ui.status, "设置未能保存");
+    if (choice >= ARRAY_COUNT(weather_choices)) return;
+    const unsigned old = ui.weather_choice;
+    if (choice == old) {
+        update_label(ui.weather_error, "");
+        return;
+    }
+    if (!store_weather(choice)) {
+        update_label(ui.weather_error, "设置未能保存");
         return;
     }
     ui.weather_choice = choice;
     lw_weather_set_enabled(choice == 0);
     sync_weather(1);
-    close_device_panel(event);
+    update_label(ui.weather_error, "");
     update_label(ui.status, "");
+    style_weather_card(old, false);
+    style_weather_card(choice, true);
+    lv_obj_t *old_icon = lv_obj_get_child(ui.controls[LW_V5_WEATHER_AUTO + old], 2);
+    if (lv_anim_delete(old_icon, weather_icon_offset)) weather_icon_offset(old_icon, 0);
+    lv_obj_t *icon = lv_obj_get_child(ui.controls[LW_V5_WEATHER_AUTO + choice], 2);
+    /* The card remains a fixed touch target. Only the selected icon settles. */
+    lv_anim_t a;
+    lv_anim_init(&a);
+    lv_anim_set_var(&a, icon);
+    lv_anim_set_values(&a, -5, 0);
+    lv_anim_set_duration(&a, 130);
+    lv_anim_set_path_cb(&a, lv_anim_path_ease_out);
+    lv_anim_set_exec_cb(&a, weather_icon_offset);
+    lv_anim_start(&a);
+}
+
+static lv_obj_t *weather_card(lv_obj_t *panel, unsigned index)
+{
+    static const lv_point_precise_t check_path[] = {{0, 4}, {4, 8}, {11, 0}};
+    lv_obj_t *card = box(panel, 34 + (int)(index % 3) * 250, 120 + (int)(index / 3) * 100,
+                         230, 86, 0xf2ebe2, 22);
+    lv_obj_set_style_bg_color(card, lv_color_hex(0xece0d3), LV_STATE_PRESSED);
+    lv_obj_set_style_bg_color(card, lv_color_hex(0xf3e3dc), LV_STATE_CHECKED);
+    lv_obj_set_style_bg_color(card, lv_color_hex(0xedd7cd), LV_STATE_CHECKED | LV_STATE_PRESSED);
+    lv_obj_set_style_outline_color(card, lv_color_hex(0xbc8273), LV_STATE_CHECKED);
+    lv_obj_set_style_outline_width(card, 2, LV_STATE_CHECKED);
+    lv_obj_set_style_outline_pad(card, -2, LV_STATE_CHECKED);
+    label(card, weather_choices[index], &lw_font_device_22, 76, 31, 120, INK);
+    lw_v51_motion_press(card);
+    lv_obj_t *check = box(card, 194, 31, 24, 24, ROSE, 12);
+    stroke(check, check_path, ARRAY_COUNT(check_path), 6, 8, SHEET);
+    lv_obj_t *icon = lv_image_create(card);
+    lv_image_set_src(icon, &lw_weather_icons[index]);
+    lv_obj_set_pos(icon, 16, 16);
+    lv_obj_remove_flag(icon, LV_OBJ_FLAG_CLICKABLE);
+    button_press(card, select_weather, index);
+    return card;
 }
 
 static void open_weather(lv_event_t *event)
@@ -1459,21 +1520,21 @@ static void open_weather(lv_event_t *event)
     ui.overlay = box(ui.page, 0, 0, WIDTH, HEIGHT, INK, 0);
     lv_obj_set_style_bg_opa(ui.overlay, LV_OPA_40, 0);
     lv_obj_add_flag(ui.overlay, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_t *panel = box(ui.overlay, 105, 58, 814, 484, SHEET, 8);
-    label(panel, "天气设置", &lw_font_device_22, 35, 25, 660, INK);
-    ui.weather_detail = label(panel, "", &lw_font_device_18, 35, 72, 740, ROSE);
+    lv_obj_t *panel = box(ui.overlay, 104, 45, 816, 510, SHEET, 30);
+    label(panel, "天气设置", &lw_font_device_22, 34, 28, 660, INK);
+    lv_obj_t *badge = box(panel, 34, 66, 730, 36, 0xf4e9e0, 18);
+    ui.weather_detail = label(badge, "", &lw_font_device_18, 14, 8, 700, ROSE);
+    box(panel, 34, 329, 730, 1, LINE, 0);
     label(panel, "自动模式会使用公网 IP 确定大致位置，获取 Open-Meteo 天气。",
-          &lw_font_device_18, 35, 322, 745, SOFT);
-    label(panel, "手动天气不联网，客厅和庭院一起切换。", &lw_font_device_18, 35, 357, 745, SOFT);
+          &lw_font_device_18, 34, 348, 735, SOFT);
+    label(panel, "手动天气不联网，客厅和庭院一起切换。", &lw_font_device_18, 34, 383, 735, SOFT);
+    ui.weather_error = label(panel, "", &lw_font_device_18, 34, 453, 540, ROSE);
     for (unsigned i = 0; i < ARRAY_COUNT(weather_choices); ++i) {
-        const bool selected = i == ui.weather_choice;
-        ui.controls[LW_V5_WEATHER_AUTO + i] = button(
-            panel, weather_choices[i], 35 + (int)(i % 3) * 250, 118 + (int)(i / 3) * 91, 232, 69,
-            selected ? ROSE : MAT, selected ? SHEET : INK, select_weather, i);
-        lv_obj_set_style_text_font(lv_obj_get_child(ui.controls[LW_V5_WEATHER_AUTO + i], 0),
-                                   &lw_font_device_22, 0);
+        ui.controls[LW_V5_WEATHER_AUTO + i] = weather_card(panel, i);
+        style_weather_card(i, i == ui.weather_choice);
     }
-    ui.controls[LW_V5_CANCEL] = button(panel, "返回", 623, 405, 156, 50, MAT, INK, close_device_panel, 0);
+    ui.controls[LW_V5_CANCEL] = button(panel, "返回", 610, 434, 154, 48, MAT, INK, close_device_panel, 0);
+    lv_obj_set_style_radius(ui.controls[LW_V5_CANCEL], 24, 0);
     sync_weather(0);
     enter_sheet(panel, event);
 }
