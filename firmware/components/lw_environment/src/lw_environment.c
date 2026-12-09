@@ -220,6 +220,7 @@ static void resolve_art(lw_env_state_t *env, const lw_env_weather_input_t *in,
         /* OFF and MANUAL both render what the user chose. The difference is
          * that OFF never lets the weather service reach the network. */
         art = settings->manual_art;
+        if (settings->manual_snow) { sky = LW_ENV_SKY_SNOW; art = LW_ENV_ART_OVERCAST; }
         if (art >= LW_ENV_ART_COUNT) art = LW_ENV_ART_OVERCAST;
     }
 

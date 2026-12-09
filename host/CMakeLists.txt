@@ -218,6 +218,15 @@ if(BUILD_TESTING)
         ${LW_COMPONENTS}/lw_backend/include ${LW_COMPONENTS}/lw_environment/include)
     add_test(NAME weather-scene-audio COMMAND V52SceneAudioTests)
     add_test(NAME anniversary-reminders COMMAND AnniversaryReminderTests)
+    add_executable(V52DuoLifeTests ../tests/host/test_lw_v52_duo_life.c
+        ${LW_COMPONENTS}/lw_core/src/lw_platform.c ${LW_COMPONENTS}/lw_core/src/lw_state.c
+        ${LW_COMPONENTS}/lw_core/src/lw_pet.c ${LW_COMPONENTS}/lw_core/src/lw_time.c)
+    target_include_directories(V52DuoLifeTests PRIVATE
+        ${LW_COMPONENTS}/lw_core/include ${LW_COMPONENTS}/lw_ui/src)
+    if(MSVC)
+        target_compile_options(V52DuoLifeTests PRIVATE /W4 /utf-8)
+    endif()
+    add_test(NAME offline-duo-life COMMAND V52DuoLifeTests)
     add_test(NAME storage COMMAND StorageTests "${CMAKE_CURRENT_BINARY_DIR}/storage-fixtures")
     add_test(NAME rpg COMMAND RPGModelTests)
     add_test(NAME duo COMMAND PixelDuoModelTests)

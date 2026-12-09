@@ -35,7 +35,7 @@ KINDS = {
     ".wav": "audio", ".lwcx": "device-content", ".lwph": "photo", ".lwp": "animation",
     ".ttf": "font", ".bin": "binary", ".txt": "text",
 }
-SCENE = re.compile(r"(?:weather/)?(room|courtyard)-(?:(clear|cloudy|overcast|rain|storm)-)?(day|night)(?:-(.*))?\.(lwr|lwfa)")
+SCENE = re.compile(r"(?:weather/)?(room|courtyard)-(?:(clear|cloudy|overcast|rain|storm|snow)-)?(day|night)(?:-(.*))?\.(lwr|lwfa)")
 # Geometry for authored assets added after the source-production manifest.
 # Keyed by filename because these files are explicitly fixed to the V5.2 canvas.
 FIXED_ORIGINS = {
@@ -198,7 +198,7 @@ def _apply_precip_patch(path, receipt_path):
     return source_digest
 
 
-def compose(target):
+def compose(target, winter=None):
     base = ROOT / "dist" / "littleworld-v51-sd" / "littleworld"
     weather = ROOT / "dist" / "littleworld-v52-weather" / "littleworld"
     if not (base / "content.lwcx").is_file() or not (weather / "weather").is_dir():
@@ -237,6 +237,21 @@ def compose(target):
             provenance[name] += "+localized-static-rain-cleanup"
         if name in WET_PLATES and path.is_file():
             layouts[name] = APPROVED_PUBLIC_LAYOUTS.get(source or _hash_file(path)["sha256"], "unknown")
+    if winter is not None:
+        winter = winter / "littleworld" if (winter / "littleworld").is_dir() else winter
+        for scene in ("courtyard", "room"):
+            for phase in ("day", "night"):
+                rel = f"weather/{scene}-snow-{phase}.lwr"
+                source = winter / rel
+                if not source.is_file():
+                    if scene == "courtyard": raise ValueError(f"missing winter asset: {rel}")
+                    continue
+                payload = source.read_bytes()
+                if (len(payload) != 16 + 1024*600*2 or payload[:8] != b"LWSR0001" or
+                    struct.unpack_from("<HH", payload, 8) != (1024, 600)):
+                    raise ValueError(f"invalid winter asset: {rel}")
+                (target / rel).write_bytes(payload)
+                provenance[rel] = "winter-art-overlay"
     write_manifests(target, provenance, layouts, author_metadata)
 
 
@@ -245,6 +260,7 @@ def main():
     command = parser.add_mutually_exclusive_group(required=True)
     command.add_argument("destination", type=Path, nargs="?", help="new output directory; will contain littleworld/")
     command.add_argument("--verify", type=Path, metavar="LITTLEWORLD", help="read-only check of an already composed littleworld directory")
+    parser.add_argument("--winter", type=Path, help="add optional winter art from the extracted public TF add-on")
     args = parser.parse_args()
     try:
         if args.verify is not None:
@@ -261,7 +277,7 @@ def main():
         out.parent.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix=".weather-card-", dir=out.parent) as scratch:
             tmp = Path(scratch) / "card"
-            compose(tmp / "littleworld")
+            compose(tmp / "littleworld", args.winter)
             tmp.rename(out)
         print(out / "littleworld")
         return 0

@@ -13,6 +13,7 @@ void lw_v52_effects_courtyard_plate(const lv_image_dsc_t *plate, lw_env_art_t ar
 void lw_v52_effects_courtyard_wet_layout(bool umbrella, bool water_aligned);
 unsigned lw_v52_effects_plant_steps(void);
 unsigned lw_v52_effects_plant_fallbacks(void);
+void lw_v52_effects_snow_plate(bool present);
 void lw_v52_effects_room_window(bool open);
 void lw_v52_effects_room_wet_plate(const lv_image_dsc_t *plate, bool ready);
 unsigned lw_v52_effects_glass_steps(void);
@@ -31,7 +32,7 @@ void lw_v52_effects_rebase(uint32_t suspended_ms);
 typedef struct {
     lw_env_art_t art;
     bool active, night, flash;
-    unsigned drops, gust_strength, gust_count, rain_ticks, umbrella_drips, ripples;
+    unsigned drops, gust_strength, gust_count, rain_ticks, umbrella_drips, ripples, snow, breaths;
     uint32_t updated;
 } lw_v52_effects_sample_t;
 lw_v52_effects_sample_t lw_v52_effects_sample(void);

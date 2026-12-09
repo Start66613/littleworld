@@ -134,16 +134,16 @@ bool lw_v52_weather_art_wet_layout(const lv_image_dsc_t *image, lw_v52_wet_layou
 }
 
 static const lv_image_dsc_t *get_weather_art(bool courtyard, lw_env_art_t weather, bool night,
-                                             bool *loading)
+                                             bool winter, bool *loading)
 {
     if (loading != NULL) *loading = false;
     static const char *const names[] = {"clear", "cloudy", "overcast", "rain", "storm"};
-    if (!art.attached || !art.cache || weather <= LW_ENV_ART_CLEAR || weather > LW_ENV_ART_STORM) return NULL;
-    const bool wet_yard = courtyard && weather >= LW_ENV_ART_RAIN;
+    if (!art.attached || !art.cache || (!winter && (weather <= LW_ENV_ART_CLEAR || weather > LW_ENV_ART_STORM))) return NULL;
+    const bool wet_yard = courtyard && !winter && weather >= LW_ENV_ART_RAIN;
     if (wet_yard) poll_wet_index(art.cache);
     char name[80];
     snprintf(name, sizeof(name), "weather/%s-%s-%s.lwr", courtyard ? "courtyard" : "room",
-             names[weather], night ? "night" : "day");
+             winter ? "snow" : names[weather], night ? "night" : "day");
     slot_t *free_slot = NULL;
     for (unsigned i = 0; i < 2; ++i) {
         slot_t *slot = &art.slots[i];
@@ -185,10 +185,23 @@ static const lv_image_dsc_t *get_weather_art(bool courtyard, lw_env_art_t weathe
 
 const lv_image_dsc_t *lw_v52_weather_art_get(bool courtyard, lw_env_art_t weather, bool night)
 {
-    return get_weather_art(courtyard, weather, night, NULL);
+    return get_weather_art(courtyard, weather, night, false, NULL);
 }
 
 const lv_image_dsc_t *lw_v52_weather_art_room(lw_env_art_t weather, bool night, bool *loading)
 {
-    return get_weather_art(false, weather, night, loading);
+    return get_weather_art(false, weather, night, false, loading);
+}
+
+const lv_image_dsc_t *lw_v52_weather_art_snow(bool courtyard, bool night, bool *loading)
+{
+    return get_weather_art(courtyard, LW_ENV_ART_OVERCAST, night, true, loading);
+}
+
+bool lw_v52_weather_art_is_snow(const lv_image_dsc_t *image)
+{
+    for (unsigned i = 0; i < 2; ++i)
+        if (image == &art.slots[i].image && art.slots[i].pin != NULL)
+            return strstr(art.slots[i].name, "-snow-") != NULL;
+    return false;
 }

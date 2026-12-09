@@ -1,6 +1,7 @@
 /* Little World courtyard. SPDX-License-Identifier: MIT */
 #include "lw_v51_courtyard.h"
 #include "lw_lwfa.h"
+#include "lw_v52_pet_habits.h"
 #include "lw_sfx.h"
 #include "lw_v52_effects.h"
 #include "lw_v52_lighting.h"
@@ -141,7 +142,8 @@ typedef struct {
 } request_t;
 
 typedef enum {
-    PET_STANDING, PET_LYING, PET_RISING, PET_LOWERING
+    PET_STANDING, PET_LYING, PET_RISING, PET_LOWERING,
+    PET_EXITING, PET_AWAY, PET_ENTERING
 } pet_phase_t;
 
 typedef struct {
@@ -155,10 +157,11 @@ typedef struct {
     unsigned frame, perch, travel_ms;
     int x, y, contact_x, contact_y, light_x, light_y;
     uint32_t last_motion, light_updated;
+    uint32_t habit_rng, excursion_started, excursion_wait, pause_ms;
     unsigned light_buffer;
     bool normal_buffer;
     pet_phase_t phase;
-    bool left, shown_mirrored, reacting, settle, ready_to_move, react_after_rise;
+    bool left, shown_mirrored, reacting, settle, ready_to_move, react_after_rise, completed_first_tour;
 } actor_t;
 
 static loader_atomic_t loader_busy;
@@ -702,6 +705,10 @@ static void breathe(void)
 {
     actor_t *couple = &court.actor[COUPLE];
     if (couple->object == NULL) return;
+    if (lw_v52_weather_art_is_snow(lv_image_get_src(court.backdrop))) {
+        lv_obj_add_flag(couple->object, LV_OBJ_FLAG_HIDDEN);
+        return;
+    }
     const bool rain = court.wet == WET_LIVE_ALIGNED && court.shown_night == court.night;
     const clip_t *clip = rain ? &court.rain_breathing[court.shown_night] : &court.breathing[court.night];
     if ((!rain && (umbrella_scene() || court.backgrounds[court.night].data == NULL)) || clip->pixels == NULL) {
@@ -756,7 +763,9 @@ static void refresh_backdrop(bool night)
     }
     if (!wet_requested) court.approaching = false;
     const lv_image_dsc_t *previous = lv_image_get_src(court.backdrop);
-    const lv_image_dsc_t *weather = court.ready ? lw_v52_weather_art_get(true, art, night) : NULL;
+    const bool snow = env != NULL && env->sky == LW_ENV_SKY_SNOW;
+    const lv_image_dsc_t *weather = !court.ready ? NULL : snow ?
+        lw_v52_weather_art_snow(true, night, NULL) : lw_v52_weather_art_get(true, art, night);
     const lv_image_dsc_t *backdrop = weather;
     lw_env_art_t shown_art = art;
     bool shown_night = night;
@@ -764,7 +773,7 @@ static void refresh_backdrop(bool night)
         if (!court.approaching) {
             for (unsigned i = 0; i < PETS; ++i) {
                 actor_t *pet = &court.actor[i];
-                if (pet->shown == NULL) continue;
+                if (pet->shown == NULL || pet->phase == PET_AWAY) continue;
                 court.approaching = true;
                 court.approach_x[i] = pet->contact_x;
                 court.approach_y[i] = pet->contact_y;
@@ -816,6 +825,8 @@ static void refresh_backdrop(bool night)
              * than fast-forwarding through movements during the shower. */
             for (unsigned i = 0; i < PETS; ++i) {
                 actor_t *pet = &court.actor[i];
+                pet->excursion_started = lv_tick_get();
+                if (pet->phase == PET_AWAY) continue;
                 int best = INT32_MAX;
                 for (unsigned j = 0; j < pets[i].count; ++j) {
                     const perch_t *at = &pets[i].route[j];
@@ -824,7 +835,7 @@ static void refresh_backdrop(bool night)
                     if (distance < best) { best = distance; pet->perch = j; }
                 }
                 pet->phase = PET_STANDING;
-                pet->travel_ms = 0;
+                pet->travel_ms = pet->pause_ms = 0;
                 pet->reacting = pet->settle = pet->ready_to_move = false;
                 pet->last_motion = lv_tick_get();
             }
@@ -1030,6 +1041,9 @@ static void install_assets(const request_t *request)
         }
         actor->object = actor_image();
         actor->last_motion = lv_tick_get();
+        actor->habit_rng = lw_pet_seed(actor->last_motion, 0x73a848bu * ((unsigned)id + 1u));
+        actor->excursion_started = actor->last_motion;
+        actor->excursion_wait = lw_pet_range(&actor->habit_rng, 38000u, 89000u) + (unsigned)id * 9000u;
         const perch_t *where = pets[id].route;
         if (id == DOG && actor->rest.pixels != NULL && actor->rise.pixels != NULL) {
             actor->phase = PET_LYING;
@@ -1127,8 +1141,9 @@ static unsigned loop_frame(const clip_t *clip, uint32_t elapsed)
 static void animate_shelter(actor_id_t id)
 {
     actor_t *pet = &court.actor[id];
-    if (court.wet == WET_BAKED || court.wet == WET_BAKED_UNKNOWN) {
-        /* The painting already contains these three silhouettes. */
+    if (pet->phase == PET_AWAY || court.wet == WET_BAKED || court.wet == WET_BAKED_UNKNOWN) {
+        /* The baked painting already contains these three silhouettes; an
+         * absent pet also stays absent on rain plates with live silhouettes. */
         lv_obj_add_flag(pet->object, LV_OBJ_FLAG_HIDDEN);
         return;
     }
@@ -1252,6 +1267,53 @@ static void animate_shelter_patch(void)
     }
 }
 
+/* Ground perches with clear routes to the foreground edge. Walking to
+ * the nearest edge from an arbitrary perch would cut through the furniture. */
+static const unsigned pet_exit_perch[PETS] = {[DOG] = 2, [CAT] = 0, [SLIME] = 0};
+static const int pet_exit_x[PETS] = {[DOG] = 366, [CAT] = 850, [SLIME] = 692};
+enum { PET_EXIT_Y = HEIGHT + 105 };
+
+static void pet_edge(actor_id_t id, actor_t *actor, uint32_t now)
+{
+    const perch_t *ground = &pets[id].route[pet_exit_perch[id]];
+    uint32_t age = now - actor->last_motion;
+    if (actor->phase == PET_AWAY) {
+        if (age < actor->pause_ms) return;
+        actor->phase = PET_ENTERING;
+        actor->left = ground->x < pet_exit_x[id];
+        actor->last_motion = now;
+        age = 0;
+        lv_obj_remove_flag(actor->object, LV_OBJ_FLAG_HIDDEN);
+    }
+    const unsigned crossing = id == DOG ? 2600u : id == CAT ? 3000u : 3400u;
+    const bool returning = actor->phase == PET_ENTERING;
+    if (age >= crossing) {
+        actor->last_motion = now;
+        if (!returning) {
+            actor->phase = PET_AWAY;
+            actor->pause_ms = lw_pet_range(&actor->habit_rng, 15000u, 42000u);
+            lv_obj_add_flag(actor->object, LV_OBJ_FLAG_HIDDEN);
+        } else {
+            actor->phase = PET_STANDING;
+            actor->pause_ms = 0;
+            actor->excursion_started = now;
+            actor->excursion_wait = lw_pet_range(&actor->habit_rng, 56000u, 124000u);
+            pose(actor, pet_idle(actor), 0, ground->x, ground->y);
+        }
+        return;
+    }
+    const int portion = returning ? (int)(crossing - age) : (int)age;
+    const int x = ground->x + (pet_exit_x[id] - ground->x) * portion / (int)crossing;
+    int y = ground->y + (PET_EXIT_Y - ground->y) * portion / (int)crossing;
+    if (id == SLIME) {
+        const int hop = (int)(age % 360u);
+        y -= 42 * hop * (360 - hop) / (360 * 360);
+    }
+    const clip_t *stride = actor->left && actor->walk_left.pixels ? &actor->walk_left : &actor->walk;
+    if (!stride->pixels) stride = pet_idle(actor);
+    pose(actor, stride, loop_frame(stride, age), x, y);
+}
+
 static void animate_pet(actor_id_t id)
 {
     actor_t *actor = &court.actor[id];
@@ -1260,8 +1322,12 @@ static void animate_pet(actor_id_t id)
         animate_shelter(id);
         return;
     }
-    lv_obj_remove_flag(actor->object, LV_OBJ_FLAG_HIDDEN);
     const uint32_t now = lv_tick_get();
+    if (actor->phase == PET_AWAY || actor->phase == PET_ENTERING || actor->phase == PET_EXITING) {
+        pet_edge(id, actor, now);
+        return;
+    }
+    lv_obj_remove_flag(actor->object, LV_OBJ_FLAG_HIDDEN);
     const perch_t *route = pets[id].route;
     unsigned next = (actor->perch + 1u) % pets[id].count;
     const perch_t *from = &route[actor->perch];
@@ -1286,7 +1352,8 @@ static void animate_pet(actor_id_t id)
     }
     if (actor->phase == PET_LYING) {
         const clip_t *rest = pet_rest(actor);
-        if (elapsed < from->rest_ms + (court.night ? 340u : 0u)) {
+        if (elapsed < from->rest_ms + actor->pause_ms +
+            (court.night ? (actor->completed_first_tour ? 800u : 340u) : 0u)) {
             pose(actor, rest, loop_frame(rest, elapsed), from->x, from->y);
             return;
         }
@@ -1324,8 +1391,18 @@ static void animate_pet(actor_id_t id)
     const int dy = to->y - from->y;
     const bool climbing = abs(dy) > 45;
     if (actor->travel_ms == 0) {
-        const unsigned wait = actor->ready_to_move ? 200u :
-                              actor->settle ? 350u : from->rest_ms + (court.night ? 340u : 0u);
+        if (actor->perch == pet_exit_perch[id] &&
+            now - actor->excursion_started >= actor->excursion_wait) {
+            actor->phase = PET_EXITING;
+            actor->left = pet_exit_x[id] < from->x;
+            actor->last_motion = now;
+            actor->settle = actor->ready_to_move = false;
+            pet_edge(id, actor, now);
+            return;
+        }
+        const unsigned wait = actor->ready_to_move ? 200u : actor->settle ? 350u :
+                              from->rest_ms + actor->pause_ms +
+                              (court.night ? (actor->completed_first_tour ? 500u : 340u) : 0u);
         if (elapsed < wait) {
             const clip_t *idle = pet_idle(actor);
             pose(actor, idle, loop_frame(idle, elapsed), from->x, from->y);
@@ -1346,6 +1423,15 @@ static void animate_pet(actor_id_t id)
     }
     if (elapsed >= actor->travel_ms) {
         actor->perch = next;
+        /* Dog naps longer, cat lingers on favored high spots, and slime
+         * rests in bursts. The authored route and contact points stay fixed. */
+        const bool favored = (id == DOG && (next == 2u || next == 7u)) ||
+                             (id == CAT && (next == 2u || next == 7u)) ||
+                             (id == SLIME && next == 0u);
+        if (next == 0) actor->completed_first_tour = true;
+        actor->pause_ms = !actor->completed_first_tour ? 0u : favored ?
+            lw_pet_range(&actor->habit_rng, 700u, id == DOG ? 3000u : 2100u) :
+            lw_pet_range(&actor->habit_rng, 60u, 650u);
         actor->travel_ms = 0;
         actor->last_motion = now;
         actor->settle = pet_rise(actor)->pixels != NULL && pet_rest(actor) != pet_idle(actor) &&
@@ -1484,6 +1570,7 @@ static void tick(lv_timer_t *timer)
          * moving weather overlays and sound only follow the committed plate. */
         const lw_env_state_t presented = lw_v52_effects_present_weather(lw_v52_environment(), court.shown_art,
                                                                         court.shown_night);
+        lw_v52_effects_snow_plate(lw_v52_weather_art_is_snow(lv_image_get_src(court.backdrop)));
         lw_v52_effects_courtyard_wet_layout(court.wet != WET_NONE,
                                               court.wet == WET_BAKED || court.wet == WET_LIVE_ALIGNED);
         lw_v52_effects_update(&presented, true, true);
@@ -1498,7 +1585,8 @@ static void tick(lv_timer_t *timer)
     for (unsigned i = 0; i < PETS; ++i) {
         animate_pet((actor_id_t)i);
         animating |= court.actor[i].reacting || court.actor[i].travel_ms != 0 ||
-                     court.actor[i].phase == PET_RISING || court.actor[i].phase == PET_LOWERING;
+                     court.actor[i].phase == PET_RISING || court.actor[i].phase == PET_LOWERING ||
+                     court.actor[i].phase == PET_ENTERING || court.actor[i].phase == PET_EXITING;
     }
     if (court.heart_visible) {
         const uint32_t elapsed = lv_tick_elaps(court.heart_started);

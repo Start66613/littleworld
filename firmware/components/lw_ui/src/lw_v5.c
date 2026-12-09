@@ -23,6 +23,7 @@
 #include "lw_v51_room.h"
 #include "lw_v52_weather_icons.h"
 #include "lw_v52_scene_audio.h"
+#include "lw_v52_duo_life.h"
 
 LV_FONT_DECLARE(lw_font_18);
 LV_FONT_DECLARE(lw_font_22);
@@ -61,6 +62,10 @@ static struct {
     bool backup_request_rejected;
     unsigned weather_choice, more_flags;
     lv_obj_t *more_error;
+    lw_v52_life_t life;
+    lv_obj_t *life_bubble, *life_line, *life_rows[4], *life_dates[4], *life_page_number;
+    unsigned life_page;
+    const char *life_last_line;
     lv_obj_t *photo, *caption, *photo_detail, *album_list, *letter_scroll, *viewer_bar;
     lv_obj_t *time, *date, *status, *anniversary, *next, *slider_values[2];
     lv_timer_t *timer;
@@ -131,11 +136,13 @@ static bool store_weather(unsigned choice)
     return store_blob("lwweather", data, sizeof(data));
 }
 
+enum { WEATHER_SNOW_CHOICE = LW_ENV_ART_COUNT + 1 };
+
 static unsigned load_weather(void)
 {
     unsigned char data[8];
     if (read_blob("lwweather", data, sizeof(data)) && data[0] == 'L' && data[1] == 'W' &&
-        data[2] == 1 && data[3] <= LW_ENV_ART_COUNT && lw_crc32(data, 4) == le32(data + 4))
+        data[2] == 1 && data[3] <= WEATHER_SNOW_CHOICE && lw_crc32(data, 4) == le32(data + 4))
         return data[3];
     return 1; /* clear; IP lookup is opt-in */
 }
@@ -1052,6 +1059,114 @@ static lw_v51_control_hooks_t control_hooks = {
     .action = control_action, .music_available = music_available, .music_playing = music_playing,
 };
 
+static void life_diary_open(lv_event_t *event);
+
+static void life_widgets(void)
+{
+    if (ui.current != LW_V5_HOME && ui.current != LW_V5_NIGHT && ui.current != LW_V5_COURTYARD) return;
+    ui.life_bubble = box(ui.page, 302, 392, 420, 50, DARK_PANEL, 18);
+    lv_obj_set_style_bg_opa(ui.life_bubble, LV_OPA_80, 0);
+    ui.life_line = center_label(ui.life_bubble, "", &lw_font_device_22, 0, 0, 420, SHEET);
+    lv_obj_center(ui.life_line);
+    lv_obj_add_flag(ui.life_bubble, LV_OBJ_FLAG_HIDDEN);
+    ui.controls[LW_V5_LIFE_DIARY] = button(ui.page, "日记", 849, 10, 78, 34,
+                                           MAT, INK, life_diary_open, 0);
+    lv_obj_set_style_radius(ui.controls[LW_V5_LIFE_DIARY], 17, 0);
+    lv_obj_set_style_text_font(lv_obj_get_child(ui.controls[LW_V5_LIFE_DIARY], 0), &lw_font_device_18, 0);
+}
+
+static void life_tick(void)
+{
+    const bool visible = ui.life_bubble != NULL && ui.overlay == NULL &&
+        ui.blank == NULL && !lw_v51_controls_active() && !lw_v51_gift_active() &&
+        !lw_v51_memoir_active() && (ui.current != LW_V5_COURTYARD || lw_v51_courtyard_ready());
+    if (!visible) {
+        lw_v52_life_suspend(&ui.life);
+        ui.life_last_line = NULL;
+        if (ui.life_bubble) lv_obj_add_flag(ui.life_bubble, LV_OBJ_FLAG_HIDDEN);
+        return;
+    }
+    lw_ui_clock_t clock;
+    const uint32_t day = lw_ui_clock_read(&clock) && clock.trusted ?
+        (uint32_t)clock.year * 10000 + clock.month * 100 + clock.day : 0;
+    const lw_env_state_t *env = lw_environment_shared();
+    const lw_v52_life_weather_t weather = env->sky == LW_ENV_SKY_SNOW ? LW_V52_LIFE_SNOW :
+        env->art >= LW_ENV_ART_RAIN ? LW_V52_LIFE_RAIN :
+        env->art == LW_ENV_ART_CLEAR ? LW_V52_LIFE_CLEAR : LW_V52_LIFE_OTHER;
+    lw_v52_life_tick(&ui.life, 1000, (lw_v52_life_context_t){
+        .scene = ui.current == LW_V5_COURTYARD ? LW_V52_LIFE_YARD : LW_V52_LIFE_ROOM,
+        .weather = weather, .night = env->night, .day = day
+    });
+    unsigned speaker = 0;
+    const char *line = lw_v52_life_dialogue(&ui.life, &speaker);
+    if (!line) { ui.life_last_line = NULL; lv_obj_add_flag(ui.life_bubble, LV_OBJ_FLAG_HIDDEN); return; }
+    if (line != ui.life_last_line && ui.room_mounted) lw_v51_room_life_react();
+    ui.life_last_line = line;
+    char text[100];
+    snprintf(text, sizeof(text), "%s：%s", speaker ? "角色 B" : "角色 A", line);
+    update_label(ui.life_line, text);
+    lv_obj_remove_flag(ui.life_bubble, LV_OBJ_FLAG_HIDDEN);
+}
+
+static void life_diary_refresh(void)
+{
+    const unsigned pages = ui.life.count ? (ui.life.count + 3u) / 4u : 1u;
+    if (ui.life_page >= pages) ui.life_page = pages - 1;
+    char number[36];
+    snprintf(number, sizeof(number), "%u / %u", ui.life_page+1, pages);
+    update_label(ui.life_page_number, number);
+    for (unsigned i=0;i<4;++i) {
+        const lw_v52_life_entry_t *e=lw_v52_life_diary_at(&ui.life,ui.life_page*4u+i);
+        char date[42];
+        if (e)
+            snprintf(date,sizeof(date),"%04u-%02u-%02u  %s", (unsigned)e->day/10000u,
+                (unsigned)e->day/100u%100u, (unsigned)e->day%100u, e->speaker?"角色 B":"角色 A");
+        else date[0]='\0';
+        update_label(ui.life_dates[i],date);
+        update_label(ui.life_rows[i],e?lw_v52_life_diary_text(e):i==0?"今天还没写日记。":"");
+    }
+}
+
+static void life_diary_move(lv_event_t *event)
+{
+    const intptr_t step=(intptr_t)lv_event_get_user_data(event);
+    if (step<0 && ui.life_page>0) --ui.life_page;
+    if (step>0) ++ui.life_page;
+    life_diary_refresh();
+}
+
+static void life_diary_close(lv_event_t *event)
+{
+    (void)event;
+    ui.controls[LW_V5_CANCEL]=ui.controls[LW_V5_LIFE_PREVIOUS]=ui.controls[LW_V5_LIFE_NEXT]=NULL;
+    ui.life_page_number=NULL;
+    dismiss_sheet();
+}
+
+static void life_diary_open(lv_event_t *event)
+{
+    if (ui.overlay || ui.blank || lw_v51_controls_active()) return;
+    lw_v52_life_suspend(&ui.life);
+    ui.life_page=0;
+    ui.overlay=box(ui.page,0,0,WIDTH,HEIGHT,INK,0);
+    lv_obj_set_style_bg_opa(ui.overlay,LV_OPA_40,0);
+    lv_obj_add_flag(ui.overlay,LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_t *panel=box(ui.overlay,128,57,768,486,SHEET,30);
+    label(panel,"角色日记",&lw_font_device_22,35,23,660,INK);
+    for (unsigned i=0;i<4;++i) {
+        const int y=76+(int)i*78;
+        lv_obj_t *row=box(panel,35,y,698,67,0xf2e8df,18);
+        ui.life_dates[i]=label(row,"",&lw_font_device_18,15,7,667,ROSE);
+        ui.life_rows[i]=label(row,"",&lw_font_device_22,15,33,667,INK);
+    }
+    ui.controls[LW_V5_LIFE_PREVIOUS]=button(panel,"上一页",35,411,128,45,MAT,INK,life_diary_move,-1);
+    ui.controls[LW_V5_LIFE_NEXT]=button(panel,"下一页",175,411,128,45,MAT,INK,life_diary_move,1);
+    ui.life_page_number=label(panel,"",&lw_font_device_18,335,425,155,SOFT);
+    ui.controls[LW_V5_CANCEL]=button(panel,"返回",580,411,153,45,MAT,INK,life_diary_close,0);
+    life_diary_refresh();
+    enter_sheet(panel,event);
+}
+
 static void room_action(lw_v51_room_action_t action)
 {
     if (ui.services.touch != NULL && lw_content_get()->home.touch_sound &&
@@ -1076,7 +1191,7 @@ static void room_action(lw_v51_room_action_t action)
     }
     case LW_V51_ROOM_CONTROL: lw_v51_controls_open(ui.root, ui.system, &control_hooks); break;
     case LW_V51_ROOM_COURTYARD: lw_v5_show(LW_V5_COURTYARD); break;
-    case LW_V51_ROOM_TOUCH: break;
+    case LW_V51_ROOM_TOUCH: lw_v52_life_nudge(&ui.life); break;
     }
 }
 
@@ -1125,6 +1240,7 @@ static void tick(lv_timer_t *timer)
     if (ui.home_mode) {
         sync_weather(1);
         sync_persistence();
+        life_tick();
         update_room_music();
         lw_v51_controls_refresh();
         if (!ui.room_mounted) (void)lw_v5_photos_wall_take();
@@ -1180,7 +1296,7 @@ static void paint_page(lw_v5_page_t page)
     ui.photo = ui.caption = ui.photo_detail = ui.album_list = ui.letter_scroll = ui.viewer_bar = NULL;
     ui.time = ui.date = ui.status = ui.anniversary = ui.next = ui.overlay = ui.letter_music = NULL;
     ui.sheet = ui.sheet_trigger = ui.retiring_sheet = ui.retiring_surface = ui.retiring_trigger = NULL;
-    ui.viewer_info = NULL;
+    ui.viewer_info = ui.life_bubble = ui.life_line = NULL;
     ui.viewer_bar_open = false;
     memset(ui.controls, 0, sizeof(ui.controls));
     ui.weather_summary = ui.weather_detail = ui.weather_error = ui.more_error = NULL;
@@ -1220,6 +1336,7 @@ static void paint_page(lw_v5_page_t page)
         break;
     }
     }
+    if (ui.home_mode) life_widgets();
     ui.last_switch = lv_tick_get();
     refresh_data();
     update_room_music();
@@ -1228,8 +1345,9 @@ static void paint_page(lw_v5_page_t page)
 void lw_v5_show(lw_v5_page_t page)
 {
     if (ui.root == NULL || page < LW_V5_HOME || page > LW_V5_COURTYARD || page == ui.current) return;
+    if (page == LW_V5_COURTYARD && (!ui.courtyard_available ||
+        (ui.current != LW_V5_HOME && ui.current != LW_V5_NIGHT))) return;
     if (page == LW_V5_COURTYARD) {
-        if (!ui.courtyard_available || (ui.current != LW_V5_HOME && ui.current != LW_V5_NIGHT)) return;
         ui.courtyard_return = ui.current;
         paint_page(page);
         return;
@@ -1470,8 +1588,8 @@ static void paint_settings(void)
     sync_persistence();
 }
 
-static const char *const weather_choices[] = {"自动天气", "晴天", "多云", "阴天", "雨天", "雷雨"};
-_Static_assert(ARRAY_COUNT(weather_choices) == ARRAY_COUNT(lw_weather_icons), "weather choices and icons must agree");
+static const char *const weather_choices[] = {"自动天气", "晴天", "多云", "阴天", "雨天", "雷雨", "下雪"};
+_Static_assert(ARRAY_COUNT(weather_choices) == ARRAY_COUNT(lw_weather_icons) + 1, "weather choices and icons must agree");
 static const char *const weather_conditions[] = {
     "晴天", "少云", "多云", "阴天", "大雾", "小雨", "雨天", "大雨", "冻雨", "下雪", "雷雨", "未知"
 };
@@ -1484,7 +1602,9 @@ static void sync_weather(uint32_t seconds)
     const bool automatic = ui.weather_choice == 0;
     const lw_env_settings_t settings = {
         .mode = automatic ? LW_ENV_MODE_AUTO : LW_ENV_MODE_MANUAL,
-        .manual_art = automatic ? LW_ENV_ART_CLEAR : (lw_env_art_t)(ui.weather_choice - 1),
+        .manual_art = automatic || ui.weather_choice == WEATHER_SNOW_CHOICE ?
+                      LW_ENV_ART_OVERCAST : (lw_env_art_t)(ui.weather_choice - 1),
+        .manual_snow = (ui.weather_choice == WEATHER_SNOW_CHOICE),
         .quality = ui.more_flags & MORE_REDUCED ? LW_ENV_QUALITY_REDUCED : LW_ENV_QUALITY_FULL,
         .night = night
     };
@@ -1530,7 +1650,7 @@ static void close_device_panel(lv_event_t *event)
     (void)event;
     ui.weather_detail = ui.weather_error = ui.backup_detail = ui.backup_report = ui.more_error = NULL;
     for (unsigned i = LW_V5_MORE_EFFECTS; i <= LW_V5_MORE_TEMPERATURE; ++i) ui.controls[i] = NULL;
-    for (unsigned i = LW_V5_WEATHER_AUTO; i <= LW_V5_WEATHER_STORM; ++i) ui.controls[i] = NULL;
+    for (unsigned i = LW_V5_WEATHER_AUTO; i <= LW_V5_WEATHER_SNOW; ++i) ui.controls[i] = NULL;
     ui.controls[LW_V5_CANCEL] = NULL;
     ui.controls[LW_V5_WIFI_BACKUP_TOGGLE] = ui.controls[LW_V5_WIFI_BACKUP_RETRY] = NULL;
     dismiss_sheet();
@@ -1659,22 +1779,32 @@ static void select_weather(lv_event_t *event)
 static lv_obj_t *weather_card(lv_obj_t *panel, unsigned index)
 {
     static const lv_point_precise_t check_path[] = {{0, 4}, {4, 8}, {11, 0}};
-    lv_obj_t *card = box(panel, 34 + (int)(index % 3) * 250, 120 + (int)(index / 3) * 100,
-                         230, 86, 0xf2ebe2, 22);
+    lv_obj_t *card = box(panel, 34 + (int)(index % 4) * 185, 120 + (int)(index / 4) * 100,
+                         175, 86, 0xf2ebe2, 22);
     lv_obj_set_style_bg_color(card, lv_color_hex(0xece0d3), LV_STATE_PRESSED);
     lv_obj_set_style_bg_color(card, lv_color_hex(0xf3e3dc), LV_STATE_CHECKED);
     lv_obj_set_style_bg_color(card, lv_color_hex(0xedd7cd), LV_STATE_CHECKED | LV_STATE_PRESSED);
     lv_obj_set_style_outline_color(card, lv_color_hex(0xbc8273), LV_STATE_CHECKED);
     lv_obj_set_style_outline_width(card, 2, LV_STATE_CHECKED);
     lv_obj_set_style_outline_pad(card, -2, LV_STATE_CHECKED);
-    label(card, weather_choices[index], &lw_font_device_22, 76, 31, 120, INK);
+    label(card, weather_choices[index], &lw_font_device_22, 65, 31, 96, INK);
     lw_v51_motion_press(card);
-    lv_obj_t *check = box(card, 194, 31, 24, 24, ROSE, 12);
-    stroke(check, check_path, ARRAY_COUNT(check_path), 6, 8, SHEET);
-    lv_obj_t *icon = lv_image_create(card);
-    lv_image_set_src(icon, &lw_weather_icons[index]);
-    lv_obj_set_pos(icon, 16, 16);
-    lv_obj_remove_flag(icon, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_t *check = box(card, 146, 7, 22, 22, ROSE, 12);
+    stroke(check, check_path, ARRAY_COUNT(check_path), 5, 7, SHEET);
+    if (index < ARRAY_COUNT(lw_weather_icons)) {
+        lv_obj_t *icon = lv_image_create(card);
+        lv_image_set_src(icon, &lw_weather_icons[index]);
+        lv_obj_set_pos(icon, 8, 16);
+        lv_obj_remove_flag(icon, LV_OBJ_FLAG_CLICKABLE);
+    } else {
+        lv_obj_t *icon = box(card, 16, 25, 38, 38, 0xdfeaf1, 16);
+        static const lv_point_precise_t vertical[] = {{12,0},{12,24}};
+        static const lv_point_precise_t diagonal1[] = {{2,6},{22,18}};
+        static const lv_point_precise_t diagonal2[] = {{2,18},{22,6}};
+        STROKE(icon, vertical, 7, 7, 0x416b85);
+        STROKE(icon, diagonal1, 7, 7, 0x416b85);
+        STROKE(icon, diagonal2, 7, 7, 0x416b85);
+    }
     button_press(card, select_weather, index);
     return card;
 }
@@ -2042,6 +2172,7 @@ static bool start(lw_system_t *system, const char *resource_root, bool home_mode
     ui.root = box(lv_screen_active(), 0, 0, WIDTH, HEIGHT, PAPER, 0);
     load_preferences();
     if (home_mode) {
+        lw_v52_life_init(&ui.life, lv_tick_get() ^ UINT32_C(0x6f6d6509));
         ui.weather_choice = load_weather();
         ui.more_flags = load_more_flags();
         lw_v52_scene_audio_set_enabled(!(ui.more_flags & MORE_MUTE_YARD));

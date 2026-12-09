@@ -1,6 +1,7 @@
 /* Little World 5.1 living-room desktop. SPDX-License-Identifier: MIT */
 #include "lw_v51_room.h"
 #include "lw_lwfa.h"
+#include "lw_v52_pet_habits.h"
 #include "lw_pixel_utils.h"
 #include "lw_v51_window.h"
 #include "lw_sfx.h"
@@ -70,12 +71,18 @@ typedef struct {
     bool attempted;
 } room_asset_t;
 
+typedef enum { ROOM_PET_WALK, ROOM_PET_REST, ROOM_PET_AWAY } room_pet_phase_t;
+
 typedef struct {
     lv_obj_t *object;
     lv_image_dsc_t image;
     const uint8_t *clip, *normal_pin, *normals;
     uint8_t *lit;
     uint32_t created, polled, asked, normal_asked, updated, elapsed;
+    uint32_t rng, duration, excursion_age, excursion_after;
+    int path_from, path_to;
+    room_pet_phase_t phase;
+    bool left;
     uint32_t file_length, offset;
     unsigned records, frames, width, height, anchor_x, anchor_y, frame_ms, attempts, normal_attempts;
     size_t frame_bytes, clip_bytes;
@@ -575,7 +582,10 @@ static void tap_at(lv_point_t at)
         lw_sfx_play("click");
         return;
     }
-    if (inside(at, 401, 126, 130, 30) || inside(at, 969, 61, 51, 78)) {
+    /* The wall thumbnail is decoration, not a hidden second album entry. */
+    if (inside(at, FRAME_X, FRAME_Y, FRAME_W, FRAME_H) || inside(at, 401, 126, 130, 30))
+        return;
+    if (inside(at, 969, 61, 51, 78)) {
         dispatch(LW_V51_ROOM_ALBUM);
     } else if (inside(at, 745, 108, 94, 254)) {
         dispatch(LW_V51_ROOM_NIGHT);
@@ -744,8 +754,9 @@ static void paint_scene(room_variant_t variant)
 
     /* Weather first: the worker swaps the painted sky in when the pack is
      * ready, and this falls back to the shipped room art until then. */
-    const lv_image_dsc_t *weather_scene = lw_v52_weather_art_room(weather, variant == ROOM_DARK,
-                                                                  &room.weather_pending);
+    const lv_image_dsc_t *weather_scene = env && env->sky == LW_ENV_SKY_SNOW ?
+        lw_v52_weather_art_snow(false, variant == ROOM_DARK, &room.weather_pending) :
+        lw_v52_weather_art_room(weather, variant == ROOM_DARK, &room.weather_pending);
     const lv_image_dsc_t *scene = weather_scene != NULL ? weather_scene : find_room(variant);
     const bool exact = scene != NULL;
 #ifdef ESP_PLATFORM
@@ -887,7 +898,6 @@ static void room_pet_load(room_pet_t *pet, lw_file_cache_t *cache)
         pet->lit = lw_pixel_alloc(pet->frame_bytes);
         if (pet->lit != NULL) {
             pet->clip = pin;
-            pet->elapsed = 950u;
             pet->updated = lv_tick_get() - ROOM_PET_TICK_MS;
             return;
         }
@@ -948,20 +958,82 @@ static void room_pet_load_normals(room_pet_t *pet, lw_file_cache_t *cache)
     }
 }
 
-static lw_light_scene_t room_pet_lights(void)
+static lw_light_scene_t room_pet_lights(bool snow)
 {
     const bool dark = room.variant == ROOM_DARK;
     const bool dusk = room.variant == ROOM_DUSK;
-    lw_light_scene_t scene = {
-        .ambient_r = dark ? 127 : dusk ? 183 : 247,
-        .ambient_g = dark ? 127 : dusk ? 166 : 240,
-        .ambient_b = dark ? 159 : dusk ? 174 : 232,
-        .lamp = {{.x = 789, .y = 158, .depth = 170, .radius = 441,
-                  .intensity = room.lamp_warm ? 780 : dark ? 530 : dusk ? 365 : 85,
-                  .r = 255, .g = 182, .b = 98}},
-        .lamp_count = 1
+    const bool gray_sky = room.visible_weather >= LW_ENV_ART_CLOUDY;
+    /* The fixtures follow the art: the bulb inside the table shade at
+     * (789, 158) and the window at (161, 111). Depth is projected towards the
+     * camera so the bulb catches front-facing fur, not just top-facing fur. */
+    const lw_light_scene_t scene = {
+        .ambient_r = dark ? 108 : dusk ? 158 : gray_sky ? 172 : 186,
+        .ambient_g = dark ? 120 : dusk ? 151 : gray_sky ? 182 : 191,
+        .ambient_b = dark ? 152 : dusk ? 170 : gray_sky ? 198 : 198,
+        .lamp = {
+            {.x = 789, .y = 158, .depth = 265, .radius = 460,
+             .intensity = room.lamp_warm ? 890 : dark ? 755 : dusk ? 550 : 210,
+             .r = 255, .g = 183, .b = 115},
+            /* Low-intensity floor bounce warms the paws inside the lamp's
+             * pool without flattening the normals on the back and the ears. */
+            {.x = 793, .y = 471, .depth = 115, .radius = 190,
+             .intensity = room.lamp_warm ? 84 : dark ? 73 : dusk ? 57 : 20,
+             .r = 242, .g = 151, .b = 89},
+            {.x = 161, .y = 111, .depth = 240, .radius = 690,
+             .intensity = dark ? (snow ? 155 : gray_sky ? 55 : 115) :
+                          dusk ? 150 : snow ? 334 : gray_sky ? 254 : 384,
+             .r = dark ? 137 : gray_sky || snow ? 177 : 206,
+             .g = dark ? 177 : 220, .b = 255},
+        },
+        .lamp_count = 3
     };
     return scene;
+}
+
+enum { ROOM_CAT_RUG = 381, ROOM_CAT_LAMP = 805, ROOM_CAT_EDGE = -128 };
+
+static void room_pet_stride(room_pet_t *pet, int to)
+{
+    pet->phase = ROOM_PET_WALK;
+    pet->elapsed = 0;
+    pet->path_to = to;
+    pet->left = to < pet->path_from;
+    /* A visit proceeds at the same measured pace from the edge to the rug as
+     * it does between the rug and the lamp. */
+    pet->duration = (uint32_t)abs(to - pet->path_from) * 18u;
+}
+
+static bool room_pet_route(room_pet_t *pet, uint32_t now, uint32_t step)
+{
+    if (!pet->rng) {
+        pet->rng = lw_pet_seed(now, 0x54b782fu);
+        pet->path_from = ROOM_CAT_RUG;
+        room_pet_stride(pet, ROOM_CAT_LAMP);
+        pet->excursion_after = lw_pet_range(&pet->rng, 48000u, 89000u);
+    }
+    pet->elapsed += step;
+    if (pet->phase != ROOM_PET_AWAY) pet->excursion_age += step;
+    if (pet->elapsed < pet->duration) return pet->phase != ROOM_PET_AWAY;
+    pet->elapsed = 0;
+    if (pet->phase == ROOM_PET_WALK) {
+        pet->path_from = pet->path_to;
+        if (pet->path_to == ROOM_CAT_EDGE) {
+            pet->phase = ROOM_PET_AWAY;
+            pet->duration = lw_pet_range(&pet->rng, 15000u, 42000u);
+        } else {
+            pet->phase = ROOM_PET_REST;
+            pet->duration = pet->path_to == ROOM_CAT_LAMP ?
+                lw_pet_range(&pet->rng, 1500u, 5800u) : lw_pet_range(&pet->rng, 2000u, 7500u);
+        }
+    } else if (pet->phase == ROOM_PET_AWAY) {
+        pet->excursion_age = 0;
+        pet->excursion_after = lw_pet_range(&pet->rng, 55000u, 110000u);
+        room_pet_stride(pet, ROOM_CAT_RUG);
+    } else {
+        room_pet_stride(pet, pet->path_from == ROOM_CAT_LAMP ? ROOM_CAT_RUG :
+                        pet->excursion_age >= pet->excursion_after ? ROOM_CAT_EDGE : ROOM_CAT_LAMP);
+    }
+    return pet->phase != ROOM_PET_AWAY;
 }
 
 static void room_pet_tick(void)
@@ -986,28 +1058,35 @@ static void room_pet_tick(void)
     const uint32_t delta = now - pet->updated;
     if (!pet->clip || delta < ROOM_PET_TICK_MS) return;
     pet->updated = now;
-    /* Stay in front of furniture. The rightmost paws end on the clear plank
-     * before the basket, with the rug behind the first two-thirds of the route. */
-    enum { REST_MS = 850, WALK_MS = 8200, HALF = REST_MS + WALK_MS };
-    pet->elapsed = (pet->elapsed + (delta < 100u ? delta : ROOM_PET_TICK_MS)) % (HALF * 2u);
-    const bool left = pet->elapsed >= HALF;
-    const unsigned phase = pet->elapsed % HALF;
-    const unsigned along = phase > REST_MS ? phase - REST_MS : 0;
-    const unsigned distance = left ? WALK_MS - along : along;
-    const unsigned frame = along > 0 ? (along / pet->frame_ms) % pet->frames : 0;
-    const int foot_x = 381 + (int)(distance * 424u / WALK_MS);
-    const int foot_y = 497 - (int)(distance * 65u / WALK_MS);
+    if (!room_pet_route(pet, now, delta < 100u ? delta : ROOM_PET_TICK_MS)) {
+        if (pet->present) visible(pet->object, false);
+        pet->present = false;
+        return;
+    }
+    const bool left = pet->left;
+    const bool walking = pet->phase == ROOM_PET_WALK;
+    const unsigned frame = walking ? (pet->elapsed / pet->frame_ms) % pet->frames : 0;
+    const int foot_x = walking ? pet->path_from + (pet->path_to - pet->path_from) *
+                        (int)pet->elapsed / (int)pet->duration : pet->path_from;
+    /* Extend the existing rug-to-lamp contact path along the foreground
+     * planks towards the living-room exit, without walking through furniture. */
+    const int foot_y = foot_x < ROOM_CAT_RUG ? 497 + (ROOM_CAT_RUG - foot_x) * 37 /
+        (ROOM_CAT_RUG - ROOM_CAT_EDGE) : 497 - (foot_x - ROOM_CAT_RUG) * 65 /
+        (ROOM_CAT_LAMP - ROOM_CAT_RUG);
     const int x = foot_x - (int)(left ? pet->width - 1u - pet->anchor_x : pet->anchor_x);
     const int y = foot_y - (int)pet->anchor_y;
     /* Quantizing the sample coordinates by a few pixels avoids relighting an
      * unchanged sprite on every nudge; the exact contact still moves smoothly. */
     const int light_x = x & ~7, light_y = y & ~3;
-    const unsigned key = 1u + (unsigned)room.variant + (room.lamp_warm ? 4u : 0u) + (left ? 8u : 0u);
+    const lw_env_state_t *env = lw_v52_environment();
+    const bool snow = (env && env->sky == LW_ENV_SKY_SNOW) || lw_v52_weather_art_is_snow(room.scene_image);
+    const unsigned key = 1u + (unsigned)room.variant + (room.lamp_warm ? 4u : 0u) +
+        (left ? 8u : 0u) + (snow ? 16u : 0u) + ((unsigned)room.visible_weather << 5);
     if (!pet->present || pet->light_key != key || pet->lit_frame != frame ||
         pet->light_x != light_x || pet->light_y != light_y) {
         const uint8_t *source = pet->clip + pet->frame_bytes * frame;
         const uint8_t *normals = pet->normals ? pet->normals + pet->frame_bytes * frame : NULL;
-        const lw_light_scene_t scene = room_pet_lights();
+        const lw_light_scene_t scene = room_pet_lights(snow);
         if (!lw_lighting_rgb565a8(pet->lit, source, normals, pet->width, pet->height,
                                  light_x, light_y, left, &scene)) return;
         if (!pet->present) {
@@ -1047,6 +1126,7 @@ static void motion_tick(lv_timer_t *timer)
     if (!lw_v52_effects_mounted()) lw_v52_effects_mount(room.container, false);
     lw_win_tick(&room.window, lv_tick_get());
     lw_v52_effects_room_window(room.window.amount > LW_WIN_MAX * 3 / 4);
+    lw_v52_effects_snow_plate(lw_v52_weather_art_is_snow(room.scene_image));
     const lw_env_state_t presented = lw_v52_effects_present_weather(lw_v52_environment(), room.visible_weather,
                                                                     room.variant == ROOM_DARK);
     lw_v52_effects_room_wet_plate(room.scene_image, room.visible_weather >= LW_ENV_ART_RAIN);
@@ -1266,6 +1346,7 @@ bool lw_v51_room_pet_has_normal_map(void)
     return room.pet.present && room.pet.normals != NULL;
 }
 
+
 void lw_v51_room_photo(const lv_image_dsc_t *photo)
 {
     if (room.photo == NULL) return;
@@ -1426,6 +1507,16 @@ void lw_v51_room_shutdown(void)
     memset(&assets, 0, sizeof(assets));
 }
 
+
+void lw_v51_room_life_react(void)
+{
+    /* Public plates may have no couple reaction clip. Never move a seated
+     * sprite as if it were a walk cycle or overwrite an in-flight tap. */
+    if (!room.container || room.pause || !room.pair || !assets.reaction_count ||
+        room.target_clip != assets.idle_clip ||
+        (room.active_clip && room.active_clip != assets.idle_clip)) return;
+    request_pose(assets.reactions[room.next_reaction]);
+}
 
 unsigned lw_v51_room_window_fraction(void) { return (unsigned)room.window.amount; }
 

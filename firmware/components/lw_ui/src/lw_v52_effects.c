@@ -4,6 +4,7 @@
 #include "lw_v52_loop_clock.h"
 #include "lw_v52_gust_clock.h"
 #include "lw_v52_glass_water.h"
+#include "lw_v52_snow_view.h"
 #include "lw_v52_rain_motion.h"
 #include "lw_pixel_utils.h"
 #include "lw_v52_weather_art.h"
@@ -39,6 +40,8 @@ static struct {
     bool room_window, streamed_room_window, room_glass_active;
     const lv_image_dsc_t *room_plate;
     glass_water_t glass;
+    lw_snow_view_t snow;
+    bool winter_plate;
     lw_env_art_t weather;
     lw_env_quality_t quality;
     uint32_t updated, particle_updated, random;
@@ -147,6 +150,7 @@ void lw_v52_effects_mount(lv_obj_t *parent, bool courtyard)
     }
     if (courtyard) lw_v52_rain_motion_mount(&view.rain, parent);
     else gw_mount(&view.glass, parent);
+    lw_snow_mount(&view.snow, parent, courtyard);
     view.flash = lv_obj_create(parent);
     lv_obj_remove_style_all(view.flash);
     lv_obj_remove_flag(view.flash, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
@@ -410,6 +414,11 @@ void lw_v52_effects_room_wet_plate(const lv_image_dsc_t *plate, bool ready)
     }
 }
 
+void lw_v52_effects_snow_plate(bool present)
+{
+    view.winter_plate = present;
+}
+
 unsigned lw_v52_effects_glass_steps(void)
 {
     return !view.courtyard && view.room_glass_active ? view.glass.steps : 0;
@@ -477,7 +486,9 @@ void lw_v52_effects_update(const lw_env_state_t *env, bool background_ready, boo
     const bool environmental = active && env->quality != LW_ENV_QUALITY_OFF;
     /* Tinted fallback plates must not retain old, untinted authored patches. */
     const bool loops_enabled = environmental && (!view.courtyard || view.tint_opa == LV_OPA_TRANSP);
+    const bool snowing = environmental && env->sky == LW_ENV_SKY_SNOW;
     if (view.active != active || view.weather != weather || view.night != night ||
+        view.snow.active != snowing ||
         view.quality != env->quality || view.loops_enabled != loops_enabled ||
         view.streamed_room_window != view.room_window) {
         view.streamed_room_window = view.room_window;
@@ -489,7 +500,7 @@ void lw_v52_effects_update(const lw_env_state_t *env, bool background_ready, boo
                 /* The legacy wet rectangles contain rain painted into every
                  * frame. Keep dry authored loops, but in rain deform the
                  * clean plate locally and use transparent impact sprites. */
-                if (weather < LW_ENV_ART_RAIN) {
+                if (weather < LW_ENV_ART_RAIN && env->sky != LW_ENV_SKY_SNOW && !view.winter_plate) {
                     configure_loop(&view.loop[0], "vine", 248, 0, weather, night);
                     if (env->quality == LW_ENV_QUALITY_FULL)
                         configure_loop(&view.loop[1], "flowers", 703, 173, weather, night);
@@ -539,7 +550,9 @@ void lw_v52_effects_update(const lw_env_state_t *env, bool background_ready, boo
             else loop->waiting = false;
         }
     }
-    update_plants(env, environmental, now);
+    update_plants(env, environmental && !view.winter_plate, now);
+    lw_snow_update(&view.snow, environmental && env->sky == LW_ENV_SKY_SNOW,
+                   env->quality == LW_ENV_QUALITY_FULL, view.winter_plate, night, view.gust_strength, now);
     if (!environmental || env->rain < 100u) {
         for (unsigned i = 0; i < DROPS; ++i) lv_obj_add_flag(view.drop[i], LV_OBJ_FLAG_HIDDEN);
         view.particle_updated = now;
@@ -562,7 +575,7 @@ lw_v52_effects_sample_t lw_v52_effects_sample(void)
     lw_v52_effects_sample_t out = {.art = view.weather, .active = view.active,
                                   .night = view.night, .updated = view.updated,
                                   .gust_strength = view.gust_strength, .gust_count = view.gust_count,
-                                  .rain_ticks = view.rain_ticks,
+                                  .rain_ticks = view.rain_ticks, .snow = view.snow.flakes_visible, .breaths = view.snow.breaths,
                                   .umbrella_drips = view.rain.visible_drips, .ripples = view.rain.visible_ripples};
     if (!view.parent) return out;
     out.flash = !lv_obj_has_flag(view.flash, LV_OBJ_FLAG_HIDDEN);

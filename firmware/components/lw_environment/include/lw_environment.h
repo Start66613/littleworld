@@ -77,6 +77,7 @@ typedef struct {
     lw_env_art_t     manual_art;   /* used unless mode == AUTO */
     lw_env_quality_t quality;
     bool             night;        /* from the UI clock, not from the observation */
+    bool             manual_snow;  /* a dry winter variant of the overcast baseline */
 } lw_env_settings_t;
 
 typedef struct {
