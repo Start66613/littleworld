@@ -29,6 +29,7 @@
 
 #include "lw_path.h"
 #include "src/misc/cache/instance/lv_image_cache.h"
+#include "lw_v52_room_actor_light.h"
 
 #ifdef ESP_PLATFORM
 #include <sys/stat.h>
@@ -167,6 +168,8 @@ static struct {
     uint32_t pair_holds;
     room_pet_t pet;
     room_winter_t winter;
+    room_actor_light_t pair_light, eye_light[2];
+    room_actor_contact_t seat_contact;
     room_variant_t variant;
     lw_env_art_t weather;            /* requested by the shared model */
     lw_env_art_t visible_weather;    /* committed to the background object */
@@ -1415,6 +1418,46 @@ static void room_pet_tick(void)
         lv_obj_set_pos(pet->object, x, y);
 }
 
+static void relight_room_actors(void)
+{
+    int x=PAIR_ANCHOR_X-PAIR_SOURCE_X, y=PAIR_ANCHOR_Y-PAIR_SOURCE_Y;
+    lv_obj_t *object=room.pair_image;
+    const lv_image_dsc_t *source=object ? &assets.default_pair : NULL;
+    unsigned frame=0;
+    if (room.winter.pin) {
+        room_winter_t *w=&room.winter;
+        x=(int)w->x; y=(int)w->y;
+        object=w->object;
+        frame=w->frame;
+        source=&w->frames[w->count==ROOM_WINTER_STREAM_FRAMES ? w->stream_slot : frame];
+    } else if (room.active_clip) {
+        object=lw_sprite_object(room.pair);
+        frame=lw_sprite_frame(room.pair);
+        source=lw_sprite_frame_source(room.pair,&x,&y);
+    }
+    const lw_env_state_t *env=lw_v52_environment();
+    const unsigned key=room.variant==ROOM_DARK && room.scene_image && source ?
+        1u | (room.lamp_warm ? 2u : 0u) |
+        (env && env->sky==LW_ENV_SKY_SNOW ? 4u : 0u) : 0u;
+    if (key) room_actor_light_apply(&room.pair_light,object,source,x,y,frame,key);
+    else {
+        if (room.pair_light.pixels) room_actor_light_reset(&room.pair_light,object,source);
+        if (object && source && lv_image_get_src(object)!=source) lv_image_set_src(object,source);
+    }
+    room_actor_seat_contact(&room.seat_contact,key &&
+        (room.winter.pin || !room.active_clip || room.active_clip==assets.idle_clip));
+    for (unsigned i=0; i<2; ++i) {
+        room_winter_blink_t *b=&room.winter.blink;
+        const unsigned pose=b->shown[i];
+        const lv_image_dsc_t *eye=pose ? &b->image[i][pose-1u] : NULL;
+        if (key && eye)
+            room_actor_light_apply(&room.eye_light[i],b->object[i],eye,
+                (int)(room.winter.x+b->x[i]),(int)(room.winter.y+b->y[i])-(frame==i+1u),pose,key);
+        else if (!key && room.eye_light[i].pixels)
+            room_actor_light_reset(&room.eye_light[i],b->object[i],eye);
+    }
+}
+
 static void motion_tick(lv_timer_t *timer)
 {
     (void)timer;
@@ -1480,6 +1523,7 @@ static void motion_tick(lv_timer_t *timer)
         }
     }
     breathe_pair();
+    relight_room_actors();
     /* Motes drift in the moonlight too: at night they are the only thing that
      * keeps the room from looking like a screenshot. */
     drift_mote();
@@ -1544,6 +1588,8 @@ bool lw_v51_room_mount(lv_obj_t *parent, const char *root, bool courtyard_availa
     lv_obj_set_style_pad_top(room.next, 3, 0);
     lv_obj_set_style_radius(room.next, 5, 0);
 
+    room.seat_contact.object=image(room.container,416,268,NULL);
+    visible(room.seat_contact.object,false);
     if (assets.default_pair.data != NULL) {
         room.pair_image = image(room.container, PAIR_ANCHOR_X - PAIR_SOURCE_X,
                                 PAIR_ANCHOR_Y - PAIR_SOURCE_Y, &assets.default_pair);
@@ -1736,6 +1782,10 @@ const char *lw_v51_room_reaction_asset(void)
     return room.active_clip != NULL && room.active_clip != assets.idle_clip ? room.active_clip->asset_id : NULL;
 }
 unsigned lw_v51_room_pair_frame(void) { return room.active_clip != NULL ? lw_sprite_frame(room.pair) : 0; }
+bool lw_v51_room_pair_relit(void)
+{
+    return room.pair_light.object && lv_image_get_src(room.pair_light.object)==&room.pair_light.image;
+}
 uint32_t lw_v51_room_pair_holds(void) { return room.pair_holds; }
 
 /* The room keeps its entries inside the scene, so there is no widget per action.
@@ -1797,6 +1847,13 @@ void lw_v51_room_unmount(void)
         lv_image_cache_drop(&room.thumbnail);
     }
     lw_v51_glass_clear();
+    room_actor_light_reset(&room.pair_light,NULL,NULL);
+    for (unsigned i=0; i<2; ++i) room_actor_light_reset(&room.eye_light[i],NULL,NULL);
+    if (room.seat_contact.pixels) {
+        lv_image_set_src(room.seat_contact.object,NULL);
+        lv_image_cache_drop(&room.seat_contact.image);
+        free(room.seat_contact.pixels);
+    }
     lw_win_release(&room.window);
     lw_v52_effects_unmount();
     if (room.pet.image.data) {

@@ -37,6 +37,7 @@ bool lw_v51_room_has_pair(void);
 bool lw_v51_room_has_full_scene(void);
 const char *lw_v51_room_reaction_asset(void);
 unsigned lw_v51_room_pair_frame(void);
+bool lw_v51_room_pair_relit(void);
 uint32_t lw_v51_room_pair_holds(void);
 
 /* Geometry of one room entry, for callers that need a real widget to point at

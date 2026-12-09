@@ -1777,6 +1777,8 @@ static void check_room_weather_replacement(const char *root, const char *out)
             }
         }
         expect(settled, "night room switches plates and resumes wet glass without restarting");
+        expect(!lw_v51_room_has_pair() || lw_v51_room_pair_relit(),
+               "the regular seated actors use room lighting in night weather");
         /* Let the clear curtain/vine actively stream before the next switch. */
         for (unsigned warm = 0; warm < 40; ++warm) {
             wait_for_asset_worker(4);
@@ -1865,6 +1867,27 @@ static void check_snow_and_life(const char *root, const char *out)
     }
     screenshot(out, "snow-room");
     life_preview_frames(out,"snow-room-clip",wardrobe ? 195 : 54);
+    if (wardrobe || getenv("LW_ROOM_LIGHT_CAPTURE")) {
+        v5_host_test_clock((lw_date_t){2026, 11, 29}, 22, 10, true);
+        lw_v5_show(LW_V5_NIGHT);
+        for (unsigned i = 0; i < 60; ++i) {
+            wait_for_asset_worker(3);
+            v5_host_test_advance(75);
+        }
+        expect(lw_v51_room_winter_visible() && lw_v51_room_pair_relit(),
+               "the actual winter sprite is lit in the snow-night room without changing the clip");
+        for (unsigned i = 0; getenv("LW_ROOM_LIGHT_CAPTURE") && i < 78; ++i) {
+            char name[48];
+            snprintf(name, sizeof(name), "room-night-light-%04u", i);
+            wait_for_asset_worker(2);
+            v5_host_test_advance(40);
+            screenshot(out, name);
+        }
+        v5_host_test_clock((lw_date_t){2026, 11, 29}, 10, 30, true);
+        lw_v5_show(LW_V5_HOME);
+        v5_host_test_advance(75);
+        expect(!lw_v51_room_pair_relit(),"returning to day restores the untouched source colors");
+    }
     expect(lw_v5_control(LW_V5_LIFE_DIARY) == NULL, "the closed room has no floating diary control");
     swipe(512, 587, 0, -100);
     v5_host_test_advance(350);

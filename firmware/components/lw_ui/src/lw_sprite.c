@@ -217,6 +217,16 @@ static bool present(lw_sprite_t *s, const lw_clip_t *clip, uint16_t frame)
     return true;
 }
 
+const lv_image_dsc_t *lw_sprite_frame_source(lw_sprite_t *s, int *x, int *y)
+{
+    if (!s || !s->lease || !s->shown_id || s->scale != LV_SCALE_NONE) return NULL;
+    const lw_asset_spec_t *spec = lw_assets_find(s->shown_id);
+    if (!spec) return NULL;
+    if (x) *x = s->anchor_x - spec->anchor_x;
+    if (y) *y = s->anchor_y - spec->anchor_y;
+    return lw_asset_image(s->lease);
+}
+
 static void prefetch_window(const lw_clip_t *clip, uint16_t index, uint8_t frames)
 {
     const lw_asset_spec_t *spec = lw_assets_find(clip->asset_id);

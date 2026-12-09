@@ -44,6 +44,8 @@ python3 tools/package_v52_weather.py build/v52-weather-card
 
 Meowa 版在原来的双人坐姿上逐帧换衣，裁切不改变锚点；保持 16 帧、每帧 125 ms。它使用同名的 `room-wardrobe-winter.lww`，按帧异步读取；读到下一帧之前保留当前帧，不跳过眨眼抢进度。八帧及旧三帧卡仍兼容。
 
+夜间客厅不再把紫色统一叠到角色上：人物像素分别接收画面右边台灯的暖光、左侧窗光及少量环境反光，沙发坐垫在人物后方单独绘制柔和的接触影。限定在人物与沙发区域，普通服装与冬装均沿用原来的像素和动作；白天回到原始配色，不改变背景和宠物光影。
+
 庭院实时雪层在固定时间步推进，读取与植物共用的风况，模拟不同远近的雪花在阵风中的拖曳、摆动和翻转。背风位置的侧移更弱，夜里掠过壁灯的雪花偏暖。匹配冬季底图时，少数雪花落在石板后停留并消隐。客厅只在窗景的有效区域绘制，轻量模式限制粒子数。
 
 设计参照 [snow-fx 的前后层与固定粒子池](https://github.com/Alphaproject1998/snow-fx)、[Godot 的 2D 粒子时间步与绘制节奏](https://docs.godotengine.org/en/stable/tutorials/2d/particle_systems_2d.html)，以及 [SnowSimulation 的空中沉降与表面积雪分离](https://github.com/lscholte/SnowSimulation)。这里只借鉴设计，不引入浏览器脚本、第三方渲染器或全屏积雪缓冲。
