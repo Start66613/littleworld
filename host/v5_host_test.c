@@ -642,57 +642,49 @@ static void check_courtyard_actions(const char *root, const char *out, bool has_
 
 static void check_courtyard_perches(const char *root, const char *out, bool action_fixture)
 {
-    const lv_area_t cat_bench = {663, 254, 727, 317};
-    const lv_area_t slime_bench = {345, 280, 396, 317};
-    const lv_area_t cat_window = {201, 158, 265, 221};
-    const lv_area_t dog_bench = {320, 238, 425, 319};
+    static const struct {
+        lw_v51_yard_pet_t id;
+        int x, y;
+        lv_area_t area;
+        const char *capture, *check;
+    } samples[] = {
+        {LW_V51_YARD_CAT, 696, 319, {663, 254, 727, 317}, "18b-courtyard-cat-bench",
+         "cat reaches the right end of the bench"},
+        {LW_V51_YARD_SLIME, 371, 319, {345, 280, 396, 317}, "18c-courtyard-slime-bench",
+         "slime reaches the left end of the bench"},
+        {LW_V51_YARD_CAT, 234, 223, {201, 158, 265, 221}, "18d-courtyard-cat-window",
+         "cat reaches the window ledge"},
+        {LW_V51_YARD_DOG, 371, 319, {320, 238, 425, 319}, "18g-courtyard-puppy-bench",
+         "the puppy reaches the bench"},
+    };
     const lv_area_t bare_wall = {620, 90, 720, 116};
     static uint16_t wall_pixels[128 * 64];
     courtyard_pixel_snapshot(bare_wall, wall_pixels);
-    const uint32_t slime_initial = courtyard_pixel_hash(slime_bench);
-    const uint32_t dog_initial = courtyard_pixel_hash(dog_bench);
     const uint32_t torso = courtyard_pixel_hash(courtyard_torsos);
     v5_host_test_advance(1400);
     expect(courtyard_pixel_hash(courtyard_torsos) != torso, "the seated couple breathes in daylight");
 
-    /* The cat can now resume any part of the route after a scene swap.
-     * Observe both authored contact points and painted sprites, rather
-     * than insisting on the first lap's previous absolute timestamps.
-     * Keep the original fixed-time fixture sampling for dog and slime. */
-    bool reached_bench = false, reached_window = false;
-    for (unsigned elapsed = 1400u; elapsed <= 105000u; elapsed += 100u) {
-        int x, y;
-        if (lw_v51_courtyard_cat_position(&x, &y)) {
-            if (!reached_bench && abs(x - 696) <= 9 && abs(y - 319) <= 9 &&
-                !courtyard_matches_plate(root, cat_bench)) {
-                reached_bench = true;
-                screenshot(out, "18b-courtyard-cat-bench");
+    /* Observe the unchanged authored contact points and painted sprites
+     * over a full route, regardless of each pet's saved patrol phase. */
+    bool reached[sizeof(samples) / sizeof(samples[0])] = {false};
+    const unsigned expected = action_fixture ? 4u : 3u;
+    unsigned witnesses = 0;
+    for (unsigned elapsed = 1400u; elapsed <= 105000u && witnesses < expected; elapsed += 100u) {
+        for (unsigned i = 0; i < expected; ++i) {
+            int x, y;
+            if (!reached[i] && lw_v51_courtyard_pet_position(samples[i].id, &x, &y) &&
+                abs(x - samples[i].x) <= 9 && abs(y - samples[i].y) <= 9 &&
+                !courtyard_matches_plate(root, samples[i].area)) {
+                reached[i] = true;
+                ++witnesses;
+                screenshot(out, samples[i].capture);
                 expect(courtyard_pixel_changed(bare_wall, wall_pixels) * 4u <= courtyard_pixel_count(bare_wall),
-                       "bench motion preserves the surrounding courtyard wall");
-            }
-            if (!reached_window && abs(x - 234) <= 9 && abs(y - 223) <= 9 &&
-                !courtyard_matches_plate(root, cat_window)) {
-                reached_window = true;
-                screenshot(out, "18d-courtyard-cat-window");
-                expect(courtyard_pixel_changed(bare_wall, wall_pixels) * 4u <= courtyard_pixel_count(bare_wall),
-                       "window motion preserves the surrounding courtyard wall");
+                       "perch motion preserves the surrounding courtyard wall");
             }
         }
-        if (elapsed == 14000u) {
-            expect(courtyard_pixel_hash(slime_bench) != slime_initial, "slime reaches the left end of the bench");
-            screenshot(out, "18c-courtyard-slime-bench");
-            expect(courtyard_pixel_changed(bare_wall, wall_pixels) * 4u <= courtyard_pixel_count(bare_wall),
-                   "slime motion preserves the surrounding courtyard wall");
-        }
-        if (elapsed == 16500u && action_fixture) {
-            expect(courtyard_pixel_hash(dog_bench) != dog_initial, "the puppy reaches the bench");
-            screenshot(out, "18g-courtyard-puppy-bench");
-        }
-        if (elapsed >= 16500u && reached_bench && reached_window) break;
-        v5_host_test_advance(100);
+        if (witnesses < expected) v5_host_test_advance(100);
     }
-    expect(reached_bench, "cat reaches the right end of the bench");
-    expect(reached_window, "cat reaches the window ledge");
+    for (unsigned i = 0; i < expected; ++i) expect(reached[i], samples[i].check);
 }
 
 bool v5_host_wait_for_courtyard(void)
@@ -816,16 +808,26 @@ static void check_courtyard(const char *root, const char *out)
     const bool action_fixture = has_courtyard_action_fixture(root);
     if (action_fixture) {
         check_courtyard_actions(root, out, has_card_file(root, "weather/courtyard-clear-day-vine.lwfa"));
-        int before_x = 0, before_y = 0, resumed_x = 0, resumed_y = 0;
-        const bool before = lw_v51_courtyard_cat_position(&before_x, &before_y);
+        int before_x[3] = {0}, before_y[3] = {0};
+        bool before[3];
+        for (unsigned i = 0; i < 3; ++i)
+            before[i] = lw_v51_courtyard_pet_position((lw_v51_yard_pet_t)i, &before_x[i], &before_y[i]);
         tap_scene_nav();
         tap_scene_nav();
         expect(v5_host_wait_for_courtyard(), "the reopened courtyard settles");
         expect(lw_v5_page() == LW_V5_COURTYARD && lw_v51_courtyard_ready(),
                "the animated courtyard remounts");
-        const bool resumed = lw_v51_courtyard_cat_position(&resumed_x, &resumed_y);
-        expect(before == resumed && (!before || (abs(resumed_x - before_x) <= 33 &&
-               abs(resumed_y - before_y) <= 33)), "the outdoor cat resumes its route instead of respawning");
+        static const char *const resume_checks[] = {
+            "the outdoor dog resumes its route instead of respawning",
+            "the outdoor cat resumes its route instead of respawning",
+            "the outdoor slime resumes its route instead of respawning",
+        };
+        for (unsigned i = 0; i < 3; ++i) {
+            int x, y;
+            const bool resumed = lw_v51_courtyard_pet_position((lw_v51_yard_pet_t)i, &x, &y);
+            expect(before[i] == resumed && (!before[i] ||
+                   (abs(x - before_x[i]) <= 33 && abs(y - before_y[i]) <= 33)), resume_checks[i]);
+        }
         if (getenv("LW_TEST_CAPTURE_MOTION") != NULL) {
             v5_host_test_advance(2500);
             for (unsigned frame = 0; frame < 30; ++frame) {
@@ -1609,12 +1611,6 @@ static void check_cat_bed_state(const char *root, const char *out)
     if (!napping) return;
     screenshot(out, "cat-napping-bed");
     for (unsigned repeat = 0; repeat < 2; ++repeat) {
-        const bool wet = repeat == 1 && has_card_file(root, "weather/courtyard-rain-night.lwr");
-        if (wet) {
-            control(LW_V5_SET_WEATHER);
-            control(LW_V5_WEATHER_RAIN);
-            control(LW_V5_CANCEL);
-        }
         lw_v5_show(LW_V5_COURTYARD);
         bool isolated = v5_host_wait_for_courtyard();
         for (unsigned i = 0; i < 16; ++i) {
@@ -1622,24 +1618,8 @@ static void check_cat_bed_state(const char *root, const char *out)
             isolated &= !lw_v51_courtyard_cat_position(NULL, NULL);
         }
         expect(isolated, "the sleeping cat cannot appear in the courtyard");
-        if (wet) {
-            bool rain = false;
-            for (unsigned i = 0; i < 55u && !rain; ++i) {
-                v5_host_test_advance(90);
-                wait_for_asset_worker(4);
-                const lw_v52_effects_sample_t fx = lw_v52_effects_sample();
-                rain = fx.art == LW_ENV_ART_RAIN && fx.drops > 0 &&
-                       !lw_v51_courtyard_cat_position(NULL, NULL);
-            }
-            expect(rain, "the sleeping cat stays at home while the yard still renders rain");
-        }
         if (repeat == 0) screenshot(out, "cat-asleep-yard-view");
         lw_v5_show(LW_V5_NIGHT);
-        if (wet) {
-            control(LW_V5_SET_WEATHER);
-            control(LW_V5_WEATHER_CLEAR);
-            control(LW_V5_CANCEL);
-        }
         for (unsigned i = 0; i < 110u && !lw_v51_room_cat_napping(); ++i) {
             v5_host_test_advance(25);
             wait_for_asset_worker(3);

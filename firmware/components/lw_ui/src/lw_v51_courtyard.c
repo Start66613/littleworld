@@ -1222,13 +1222,15 @@ static void install_assets(const request_t *request)
             continue;
         }
         const perch_t *where = pets[id].route;
-        const lw_cat_yard_life_t *saved = &lw_v52_cat_life.yard;
-        if (id == CAT && saved->valid && saved->perch < pets[id].count && saved->phase <= PET_ENTERING) {
+        const lw_pet_yard_life_t *saved = &lw_v52_cat_life.yard[id];
+        if (saved->valid && saved->perch < pets[id].count && saved->phase <= PET_ENTERING) {
             actor->phase = (pet_phase_t)saved->phase;
             actor->perch = saved->perch;
             actor->left = saved->left;
             actor->settle = saved->settle;
             actor->ready_to_move = saved->ready_to_move;
+            actor->reacting = saved->reacting;
+            actor->react_after_rise = saved->react_after_rise;
             actor->completed_first_tour = saved->completed_first_tour;
             actor->travel_ms = saved->travel_ms;
             actor->habit_rng = saved->rng;
@@ -1908,17 +1910,21 @@ static void input(lv_event_t *event)
 static void detach(lv_event_t *event)
 {
     (void)event;
-    const actor_t *cat = &court.actor[CAT];
-    if (court.ready && cat->object && !court.approaching && !umbrella_scene() && !lw_cat_at_home_bed()) {
+    if (court.ready && !court.approaching && !umbrella_scene()) {
         const uint32_t now = lv_tick_get();
-        lw_v52_cat_life.yard = (lw_cat_yard_life_t){
-            .valid = true, .left = cat->left, .settle = cat->settle,
-            .ready_to_move = cat->ready_to_move, .completed_first_tour = cat->completed_first_tour,
-            .phase = (unsigned)cat->phase, .perch = cat->perch, .travel_ms = cat->travel_ms,
-            .rng = cat->habit_rng, .phase_age = now - cat->last_motion,
-            .excursion_age = now - cat->excursion_started, .excursion_wait = cat->excursion_wait,
-            .pause_ms = cat->pause_ms, .x = cat->contact_x, .y = cat->contact_y,
-        };
+        for (unsigned id = 0; id < PETS; ++id) {
+            const actor_t *pet = &court.actor[id];
+            if (!pet->object || (id == CAT && lw_cat_at_home_bed())) continue;
+            lw_v52_cat_life.yard[id] = (lw_pet_yard_life_t){
+                .valid = true, .left = pet->left, .settle = pet->settle,
+                .ready_to_move = pet->ready_to_move, .completed_first_tour = pet->completed_first_tour,
+                .reacting = pet->reacting, .react_after_rise = pet->react_after_rise,
+                .phase = (unsigned)pet->phase, .perch = pet->perch, .travel_ms = pet->travel_ms,
+                .rng = pet->habit_rng, .phase_age = now - pet->last_motion,
+                .excursion_age = now - pet->excursion_started, .excursion_wait = pet->excursion_wait,
+                .pause_ms = pet->pause_ms, .x = pet->contact_x, .y = pet->contact_y,
+            };
+        }
     }
     if (court.request != NULL) loader_set(&court.request->canceled, 1);
     if (court.timer != NULL) lv_timer_delete(court.timer);
@@ -2117,13 +2123,19 @@ unsigned lw_v51_courtyard_shelter_frames(void) { return court.shelter.advances; 
 bool lw_v51_courtyard_dragon_visible(void) { return court.flying; }
 
 
+bool lw_v51_courtyard_pet_position(lw_v51_yard_pet_t pet, int *x, int *y)
+{
+    if ((unsigned)pet >= PETS) return false;
+    const actor_t *actor = &court.actor[(unsigned)pet];
+    if (!actor->object || !actor->shown || lv_obj_has_flag(actor->object, LV_OBJ_FLAG_HIDDEN)) return false;
+    if (x) *x = actor->contact_x;
+    if (y) *y = actor->contact_y;
+    return true;
+}
+
 bool lw_v51_courtyard_cat_position(int *x, int *y)
 {
-    const actor_t *cat = &court.actor[CAT];
-    if (!cat->object || !cat->shown || lv_obj_has_flag(cat->object, LV_OBJ_FLAG_HIDDEN)) return false;
-    if (x) *x = cat->contact_x;
-    if (y) *y = cat->contact_y;
-    return true;
+    return lw_v51_courtyard_pet_position(LW_V51_YARD_CAT, x, y);
 }
 
 bool lw_v51_courtyard_cat_has_normal_map(void)

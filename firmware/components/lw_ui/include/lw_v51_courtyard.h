@@ -28,6 +28,8 @@ bool lw_v51_courtyard_dragon_visible(void);
 
 /* Native diagnostics: visible sprite's ground anchor and whether this exact
  * rendered frame used an aligned normal map rather than the local fallback. */
+typedef enum { LW_V51_YARD_DOG, LW_V51_YARD_CAT, LW_V51_YARD_SLIME } lw_v51_yard_pet_t;
+bool lw_v51_courtyard_pet_position(lw_v51_yard_pet_t pet, int *x, int *y);
 bool lw_v51_courtyard_cat_position(int *x, int *y);
 bool lw_v51_courtyard_cat_has_normal_map(void);
 
