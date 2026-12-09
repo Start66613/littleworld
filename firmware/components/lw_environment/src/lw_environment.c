@@ -263,7 +263,7 @@ void lw_env_step(lw_env_state_t *env, const lw_env_weather_input_t *in,
     /* A real observation can only ever push things further than the art
      * baseline, never back towards calm: a sunny sky with 70 km/h wind must
      * still show strong wind. */
-    env->wind_dir_deg = LW_ENV_DIR_UNKNOWN;
+    if (!observed) env->wind_dir_deg = LW_ENV_DIR_UNKNOWN;
     if (observed) {
         const uint16_t observed_wind = from_float(in->wind_kmh, WIND_FULL_KMH);
         const uint16_t observed_rain = from_float(in->precipitation_mm, RAIN_FULL_MM);
