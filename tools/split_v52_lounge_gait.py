@@ -15,9 +15,21 @@ LAYOUTS={
     "female": (4, 2, 84, 106, 42, 96, (
         "down", "down_left", "left", "up_left", "up", "up_right", "right", "down_right")),
     "male": (2, 2, 96, 116, 48, 104, ("down", "left", "up", "right")),
+    "male-diagonal": (2, 2, 96, 116, 48, 104, ("down_left", "up_left", "up_right", "down_right")),
+    "male-front": (2, 1, 96, 116, 48, 104, ("down", "down_right")),
 }
 
-def split(src, role, dest, proof):
+def verify_face_side(arr, first_row, direction):
+    # Specific to this gray/yellow chef hood: the front and profile expose
+    # warm human skin in the head aperture, the back view never does.
+    w=arr.shape[1]
+    r,g,b,a=arr[first_row+20:first_row+43,w//2-20:w//2+20].astype(np.int16).transpose(2,0,1)
+    skin=((a>160)&(r>155)&(b>110)&(r-b>22)&(r-g>12)&(r-g<67)&(g-b<35))
+    if (skin.sum()>55) != (not direction.startswith("up")):
+        raise ValueError("the hood turned away from the authored direction")
+
+
+def split(src, role, dest, proof, inspect=False):
     cols,rows,w,h,ax,ay,names = LAYOUTS[role]
     im=Image.open(src)
     if im.size != (cols*w,rows*h) or im.n_frames != 8:
@@ -39,6 +51,8 @@ def split(src, role, dest, proof):
                     raise ValueError("sprite or hat within two pixels of the tile edge")
                 if not (h//2<ays.max()<=ay+7 and ays.min()<h//3):
                     raise ValueError("unexpected head and foot placement")
+                if not inspect:
+                    verify_face_side(arr, ays.min(), d)
                 l,n=label(alpha)
                 sizes=np.bincount(l.ravel())[1:]
                 if not n or sizes.max() < .80*alpha.sum():
@@ -72,5 +86,6 @@ if __name__ == "__main__":
     p.add_argument("role",choices=LAYOUTS)
     p.add_argument("output",type=Path)
     p.add_argument("--proof",type=Path)
+    p.add_argument("--inspect-vendor",action="store_true",help="split a vendor proof for review only; disregards facing")
     a=p.parse_args()
-    split(a.source,a.role,a.output,a.proof)
+    split(a.source,a.role,a.output,a.proof,a.inspect_vendor)
