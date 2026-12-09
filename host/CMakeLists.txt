@@ -237,6 +237,13 @@ if(BUILD_TESTING)
         add_test(NAME our-little-home-gift COMMAND LittleWorldAnniversary --home-test "${LW_V51_SAMPLE_ROOT}"
             "${CMAKE_CURRENT_BINARY_DIR}/home-gift")
         find_package(Python3 QUIET COMPONENTS Interpreter)
+        if(Python3_Interpreter_FOUND AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND
+           CMAKE_GENERATOR STREQUAL "Unix Makefiles" AND
+           EXISTS "${CMAKE_CURRENT_LIST_DIR}/../dist/littleworld-v51-sd/littleworld/courtyard-night.lwr")
+            add_test(NAME courtyard-scene-io-cancel COMMAND "${Python3_EXECUTABLE}"
+                "${CMAKE_CURRENT_LIST_DIR}/../tools/run_courtyard_io_probe.py"
+                "${CMAKE_CURRENT_BINARY_DIR}")
+        endif()
         if(Python3_Interpreter_FOUND AND EXISTS "${CMAKE_CURRENT_LIST_DIR}/../dist/littleworld-v52-weather/littleworld/weather/courtyard-clear-day-vine.lwfa")
             add_test(NAME our-little-home-weather-card COMMAND "${Python3_EXECUTABLE}"
                 "${CMAKE_CURRENT_LIST_DIR}/../tools/run_v52_yard_card_test.py"

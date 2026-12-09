@@ -6,10 +6,11 @@
 #include <stdio.h>
 #include <string.h>
 
-enum { WIDTH = 1024, HEIGHT = 600, HEADER = 16, FILE_BYTES = HEADER + WIDTH * HEIGHT * 2 };
+enum { WIDTH = 1024, HEIGHT = 600, HEADER = 16, FILE_BYTES = HEADER + WIDTH * HEIGHT * 2,
+       RAIN_PACK_BYTES = 1359184 };
 typedef struct { const uint8_t *pin; lv_image_dsc_t image; char name[80]; } slot_t;
 static struct {
-    lw_file_cache_t *cache, *rain_cache;
+    lw_file_cache_t *cache, *courtyard_cache;
     char root[512];
     bool attached;
     slot_t slots[2];
@@ -28,16 +29,16 @@ void lw_v52_weather_art_start(const char *root)
     art.attached = true;
     /* One displayed file plus at most one replacement. This budget does not
      * allocate pixels up front. All reads and allocations occur in the worker. */
-    if (art.cache == NULL) art.cache = lw_file_cache_open(root, 2u * FILE_BYTES + 1536u * 1024u);
+    if (art.cache == NULL) art.cache = lw_file_cache_open_async(root, 2u * FILE_BYTES + 1536u * 1024u);
 }
 
 lw_file_cache_t *lw_v52_weather_art_cache(void) { return art.attached ? art.cache : NULL; }
 
-lw_file_cache_t *lw_v52_weather_art_rain_cache(size_t bytes)
+lw_file_cache_t *lw_v52_weather_art_courtyard_cache(void)
 {
     if (!art.attached) return NULL;
-    if (!art.rain_cache) art.rain_cache = lw_file_cache_open(art.root, bytes);
-    return art.rain_cache;
+    if (!art.courtyard_cache) art.courtyard_cache = lw_file_cache_open_async(art.root, FILE_BYTES + RAIN_PACK_BYTES);
+    return art.courtyard_cache;
 }
 lw_file_cache_stats_t lw_v52_weather_art_stats(void) { return lw_file_cache_stats(art.cache); }
 
@@ -66,7 +67,7 @@ void lw_v52_weather_art_stop(void)
 {
     if (!art.attached) return;
     lw_v52_weather_art_clear();
-    if (art.rain_cache != NULL) lw_file_cache_invalidate(art.rain_cache);
+    if (art.courtyard_cache != NULL) lw_file_cache_invalidate(art.courtyard_cache);
     art.attached = false;
 }
 
@@ -76,7 +77,7 @@ void lw_v52_weather_art_shutdown(void)
     /* Only stop the workers when destroying the entire app, before storage
      * is unmounted. Scene changes only invalidate their generation. */
     lw_file_cache_close(art.cache);
-    lw_file_cache_close(art.rain_cache);
+    lw_file_cache_close(art.courtyard_cache);
     memset(&art, 0, sizeof(art));
 }
 

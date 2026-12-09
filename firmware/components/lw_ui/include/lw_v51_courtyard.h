@@ -27,3 +27,10 @@ bool lw_v51_courtyard_dragon_visible(void);
  * rendered frame used an aligned normal map rather than the local fallback. */
 bool lw_v51_courtyard_cat_position(int *x, int *y);
 bool lw_v51_courtyard_cat_has_normal_map(void);
+
+/* Resident authored dry pixels, not the complete scene/PSRAM footprint. */
+typedef struct {
+    size_t backdrop_bytes, motion_bytes, largest_motion_clip;
+    bool requested_plate_ready;
+} lw_v51_courtyard_assets_t;
+lw_v51_courtyard_assets_t lw_v51_courtyard_asset_stats(void);

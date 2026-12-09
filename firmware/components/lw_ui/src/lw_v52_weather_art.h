@@ -9,7 +9,8 @@ void lw_v52_weather_art_start(const char *root);
 void lw_v52_weather_art_stop(void);
 /* True application shutdown only, before unmounting the resource root. */
 void lw_v52_weather_art_shutdown(void);
-lw_file_cache_t *lw_v52_weather_art_rain_cache(size_t bytes);
+/* Independently budget the alternate dry plate and optional rain motion. */
+lw_file_cache_t *lw_v52_weather_art_courtyard_cache(void);
 void lw_v52_weather_art_release(const lv_image_dsc_t *image);
 void lw_v52_weather_art_clear(void);
 /* NULL means either an optional asset is not ready yet or it is unavailable.

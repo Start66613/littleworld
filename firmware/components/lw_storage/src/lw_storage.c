@@ -109,15 +109,39 @@ static bool make_key(lw_file_cache_t *c,const char *file,uint64_t offset,size_t 
 }
 static bool same(const cache_key_t *a,const cache_key_t *b)
 { return a->offset==b->offset && a->bytes==b->bytes && a->generation==b->generation && !strcmp(a->file,b->file); }
-static bool read_file(lw_file_cache_t *c,const cache_key_t *key,void *dst)
+static bool read_current(lw_file_cache_t *c, const cache_key_t *key)
 {
+    lock(c);
+    const bool current = !c->stop && key->generation == c->generation;
+    unlock(c);
+    return current;
+}
+static bool read_file(lw_file_cache_t *c,const cache_key_t *key,void *dst,bool read_ahead)
+{
+    if (read_ahead && !read_current(c,key)) return false;
     char path[648]; if (!lw_path_join(path,sizeof(path),c->root,key->file)) return false;
     /* Injected read failure: reported exactly like a missing file, so the
      * caller keeps whatever frame is already on screen. */
     bool injected=lw_fault_should_fail(LW_FAULT_CACHE_READ);
     FILE *f=injected ? NULL : fopen(path,"rb"); bool ok=false;
-    if (f) { ok=fseek(f,(long)key->offset,SEEK_SET)==0 && fread(dst,1,key->bytes,f)==key->bytes; fclose(f); }
-    lock(c); c->stats.reads++; if (!ok) c->stats.failures++; unlock(c); return ok;
+    if (f) {
+        if (fseek(f,(long)key->offset,SEEK_SET)==0) {
+            size_t done=0;
+            while (done<key->bytes && (!read_ahead || read_current(c,key))) {
+                size_t chunk=key->bytes-done;
+                if (read_ahead && chunk>128u*1024u) chunk=128u*1024u;
+                if (fread((uint8_t *)dst+done,1,chunk,f)!=chunk) break;
+                done+=chunk;
+            }
+            ok=done==key->bytes;
+        }
+        fclose(f);
+    }
+    lock(c);
+    c->stats.reads++;
+    if (!ok && (!read_ahead || (key->generation==c->generation && !c->stop))) c->stats.failures++;
+    unlock(c);
+    return ok;
 }
 /* Called while locked. In-flight buffers count against the same byte cap. */
 static entry_t *reserve(lw_file_cache_t *c,const cache_key_t *key)
@@ -154,12 +178,12 @@ static bool load_key(lw_file_cache_t *c,cache_key_t key,void *dst)
             if (e->state==2) { e->used=++c->clock; c->stats.hits++; if (dst) memcpy(dst,e->data,key.bytes); unlock(c); return true; }
             /* A worker already owns this key. Demand may read into its own
              * destination without waiting for worker I/O or extra cache RAM. */
-            c->stats.misses++; unlock(c); return dst ? read_file(c,&key,dst) : true;
+            c->stats.misses++; unlock(c); return dst ? read_file(c,&key,dst,false) : true;
         }
     }
     c->stats.misses++; entry_t *e=reserve(c,&key); unlock(c);
-    if (!e) return dst ? read_file(c,&key,dst) : false;
-    bool ok=read_file(c,&key,e->data);
+    if (!e) return dst ? read_file(c,&key,dst,false) : false;
+    bool ok=read_file(c,&key,e->data,dst==NULL);
     lock(c); c->stats.loading--;
     if (ok && dst) memcpy(dst,e->data,key.bytes);
     if (ok && key.generation==c->generation && !c->stop) { e->state=2; if (!dst) c->stats.prefetched++; }
@@ -188,7 +212,7 @@ static const uint8_t *borrow(lw_file_cache_t *c, const char *relative, uint64_t 
     entry_t *e=allow_read ? reserve(c,&key) : NULL;
     unlock(c);
     if (!e) return NULL;
-    bool ok=read_file(c,&key,e->data);
+    bool ok=read_file(c,&key,e->data,false);
     lock(c); c->stats.loading--;
     if (ok && key.generation==c->generation && !c->stop) {
         e->state=2; e->pins=1; e->used=++c->clock;
@@ -255,10 +279,11 @@ static DWORD WINAPI worker(void *arg) { worker_loop(arg); return 0; }
 #else
 static void *worker(void *arg) { worker_loop(arg); return NULL; }
 #endif
-lw_file_cache_t *lw_file_cache_open(const char *root,size_t budget)
+static lw_file_cache_t *open_cache(const char *root,size_t budget,bool validate_root)
 {
     struct stat info;
-    if (!root || !*root || strlen(root)>=512 || !budget || budget>16u*1024u*1024u || stat(root,&info) || !(info.st_mode&S_IFDIR)) return NULL;
+    if (!root || !*root || strlen(root)>=512 || !budget || budget>16u*1024u*1024u) return NULL;
+    if (validate_root && (stat(root,&info) || !(info.st_mode&S_IFDIR))) return NULL;
     lw_file_cache_t *c=calloc(1,sizeof(*c)); if (!c) return NULL;
     strcpy(c->root,root); c->stats.budget_bytes=budget; c->stats.metadata_bytes=sizeof(*c);
 #ifdef ESP_PLATFORM
@@ -292,6 +317,12 @@ lw_file_cache_t *lw_file_cache_open(const char *root,size_t budget)
 #endif
     return c;
 }
+lw_file_cache_t *lw_file_cache_open(const char *root,size_t budget)
+{ return open_cache(root,budget,true); }
+
+lw_file_cache_t *lw_file_cache_open_async(const char *root,size_t budget)
+{ return open_cache(root,budget,false); }
+
 bool lw_file_cache_read(lw_file_cache_t *c,const char *file,uint64_t offset,void *dst,size_t bytes)
 { cache_key_t key; return dst && make_key(c,file,offset,bytes,&key) && load_key(c,key,dst); }
 bool lw_file_cache_prefetch(lw_file_cache_t *c,const char *file,uint64_t offset,size_t bytes)

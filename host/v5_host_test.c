@@ -781,8 +781,22 @@ static void check_courtyard(const char *root, const char *out)
                !lw_v51_courtyard_is_night(), "reopening resets the daytime courtyard");
     }
 
+    const lw_v51_courtyard_assets_t dry_assets = lw_v51_courtyard_asset_stats();
+    expect(dry_assets.requested_plate_ready && dry_assets.backdrop_bytes == 1228816u,
+           "entering the yard does not load the unused alternate day/night plate");
+    if (motion_fixture)
+        expect(dry_assets.motion_bytes > 0 && dry_assets.largest_motion_clip < dry_assets.motion_bytes,
+               "dry motion loads in validated clip ranges, not one contiguous pack");
     tap(785, 78);
     expect(lw_v51_courtyard_is_night(), "wall lantern switches the courtyard to night");
+    for (unsigned i = 0; i < 250 && !lw_v51_courtyard_asset_stats().requested_plate_ready; ++i) {
+        wait_for_asset_worker(4);
+        v5_host_test_advance(25);
+    }
+    if (has_card_file(root, "courtyard-night.lwr"))
+        expect(lw_v51_courtyard_asset_stats().requested_plate_ready &&
+               lw_v51_courtyard_asset_stats().backdrop_bytes == dry_assets.backdrop_bytes * 2u,
+               "the alternate authored plate is fetched when the lantern requests it");
     screenshot(out, "19-courtyard-night");
     if (motion_fixture) {
         const uint32_t torso = courtyard_pixel_hash(courtyard_torsos);

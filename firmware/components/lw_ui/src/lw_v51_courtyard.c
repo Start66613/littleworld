@@ -35,7 +35,7 @@ LV_FONT_DECLARE(lw_font_22);
 enum {
     WIDTH = 1024, HEIGHT = 600, ROOM_HEADER = 16,
     ROOM_SIZE = ROOM_HEADER + WIDTH * HEIGHT * 2,
-    PACK_HEADER = 16, PACK_RECORD = 32, PACK_LIMIT = 8 * 1024 * 1024,
+    PACK_HEADER = 16, PACK_RECORD = 32, PACK_LIMIT = 8 * 1024 * 1024, PACK_CLIPS = 48,
     READ_CHUNK = 16 * 1024,
     PATH_LIMIT = 512, AMBIENT_TICK_MS = 32, MOTION_TICK_MS = 16
 };
@@ -122,14 +122,19 @@ static unsigned loader_drop_ref(loader_atomic_t *value) { return atomic_fetch_su
 #endif
 
 typedef enum {
-    LOAD_PENDING, LOAD_FIRST_BACKDROP, LOAD_BACKDROPS, LOAD_COMPLETE, LOAD_FAILED
+    LOAD_PENDING, LOAD_FIRST_BACKDROP, LOAD_COMPLETE, LOAD_FAILED
 } load_stage_t;
 
 typedef struct {
     char root[PATH_LIMIT];
     uint8_t *backdrop[2];
-    uint8_t *pack;
-    size_t pack_bytes;
+    struct {
+        char name[13];
+        clip_t clip;
+        uint32_t offset;
+    } clips[PACK_CLIPS];
+    unsigned clip_count;
+    size_t motion_bytes, largest_clip;
     bool requested_night, first_night;
     loader_atomic_t refs, stage, canceled;
 } request_t;
@@ -193,14 +198,15 @@ static struct {
     bool approaching, waiting_night, shown_night, wet_assets;
     lw_file_cache_t *rain_cache;
     const uint8_t *rain_pin;
-    uint32_t rain_requested;
-    unsigned rain_attempts;
+    uint32_t rain_requested, alternate_requested;
+    unsigned rain_attempts, alternate_attempts;
+    const uint8_t *alternate_pin;
     void (*return_room)(void);
     lv_point_t pressed;
     uint32_t dragon_started, dragon_wait, heart_started, breath_started;
     int heart_y;
     bool night, backdrop_ready, ready, failed, tracking, flying, heart_visible, fast_timer;
-    bool weather_started;
+    bool weather_started, alternate_invalid;
 } court;
 
 static unsigned u16(const uint8_t *p)
@@ -218,39 +224,161 @@ static bool request_canceled(request_t *request)
     return loader_get(&request->canceled) != 0;
 }
 
-static uint8_t *read_asset(request_t *request, const char *name, bool backdrop, size_t max_bytes, size_t *bytes)
+static unsigned pack_record_count(const uint8_t *header, size_t size)
+{
+    if (size < PACK_HEADER || memcmp(header, "LWFA0001", 8) != 0 ||
+        u16(header + 8) != 1 || u32(header + 12) != size) return 0;
+    const unsigned count = u16(header + 10);
+    return count != 0 && count <= PACK_CLIPS && PACK_HEADER + count * PACK_RECORD <= size ? count : 0;
+}
+
+/* The disk reader and the optional already-cached wet pack use the same
+ * fixed-length index and byte bounds. Never derive an allocation from a
+ * record before validating its size, alignment and file-relative offset. */
+static bool pack_record(const uint8_t *record, unsigned count, size_t size,
+                        clip_t *clip, uint32_t *offset)
+{
+    const unsigned frames = u16(record + 12);
+    const unsigned w = u16(record + 14), h = u16(record + 16);
+    const unsigned x = u16(record + 18), y = u16(record + 20);
+    const unsigned frame_ms = u16(record + 24);
+    const uint32_t at = u32(record + 28);
+    if (w == 0 || w > 512 || h == 0 || h > 384 || x > w || y > h ||
+        frames == 0 || frames > 32 || frame_ms < 20 || frame_ms > 2000 ||
+        at < PACK_HEADER + count * PACK_RECORD || at > size || (at & 1u) != 0 ||
+        (frames > 1 && (w * h & 1u) != 0) ||
+        (uint64_t)w * h * 3 * frames > size - at) return false;
+    *clip = (clip_t){NULL, w, h, x, y, frames, frame_ms};
+    *offset = at;
+    return true;
+}
+
+static bool read_pixels(request_t *request, FILE *file, uint8_t *dst, size_t offset, size_t bytes)
+{
+    if (request_canceled(request) || fseek(file, (long)offset, SEEK_SET) != 0) return false;
+    for (size_t done = 0; done < bytes;) {
+        size_t chunk = READ_CHUNK - (offset + done) % READ_CHUNK;
+        if (chunk > bytes - done) chunk = bytes - done;
+        if (request_canceled(request) || fread(dst + done, 1, chunk, file) != chunk) return false;
+        done += chunk;
+    }
+    return !request_canceled(request);
+}
+
+static FILE *open_asset(request_t *request, const char *name, size_t *bytes)
 {
     char path[PATH_LIMIT + 32];
     if (request_canceled(request) || !lw_path_join(path, sizeof(path), request->root, name)) return NULL;
     FILE *file = fopen(path, "rb");
     if (file == NULL) return NULL;
     const long size = fseek(file, 0, SEEK_END) == 0 ? ftell(file) : -1;
-    uint8_t header[ROOM_HEADER];
-    const bool size_ok = backdrop ? size == ROOM_SIZE : size >= PACK_HEADER && (unsigned long)size <= max_bytes;
-    const bool read_header = size_ok && fseek(file, 0, SEEK_SET) == 0 &&
-                             fread(header, 1, sizeof(header), file) == sizeof(header);
-    const bool valid = read_header && (backdrop ?
-        memcmp(header, "LWSR0001", 8) == 0 && u16(header + 8) == WIDTH && u16(header + 10) == HEIGHT :
-        memcmp(header, "LWFA0001", 8) == 0 && u16(header + 8) == 1 && u32(header + 12) == (uint32_t)size &&
-        u16(header + 10) > 0 && u16(header + 10) <= 48 &&
-        PACK_HEADER + PACK_RECORD * u16(header + 10) <= (size_t)size);
-    uint8_t *data = valid && !request_canceled(request) ? lw_pixel_alloc((size_t)size) : NULL;
-    size_t done = sizeof(header);
-    if (data != NULL) memcpy(data, header, done);
-    while (data != NULL && done < (size_t)size && !request_canceled(request)) {
-        size_t chunk = (size_t)size - done;
-        const size_t boundary = READ_CHUNK - done % READ_CHUNK;
-        if (chunk > boundary) chunk = boundary;
-        if (fread(data + done, 1, chunk, file) != chunk) break;
-        done += chunk;
-    }
-    fclose(file);
-    if (data == NULL || done != (size_t)size || request_canceled(request)) {
-        free(data);
+    if (size < PACK_HEADER || fseek(file, 0, SEEK_SET) != 0) {
+        fclose(file);
         return NULL;
     }
-    *bytes = done;
+    *bytes = (size_t)size;
+    return file;
+}
+
+static bool valid_backdrop(const uint8_t *header)
+{
+    return memcmp(header, "LWSR0001", 8) == 0 && u16(header + 8) == WIDTH && u16(header + 10) == HEIGHT;
+}
+
+static uint8_t *read_backdrop(request_t *request, const char *name)
+{
+    size_t size;
+    FILE *file = open_asset(request, name, &size);
+    if (file == NULL) return NULL;
+    uint8_t header[ROOM_HEADER];
+    uint8_t *data = NULL;
+    if (size == ROOM_SIZE && fread(header, 1, sizeof(header), file) == sizeof(header) &&
+        valid_backdrop(header) && !request_canceled(request)) {
+        data = lw_pixel_alloc(size);
+        if (data != NULL) {
+            memcpy(data, header, sizeof(header));
+            if (!read_pixels(request, file, data + sizeof(header), sizeof(header), size - sizeof(header))) {
+                free(data);
+                data = NULL;
+            }
+        }
+    }
+    fclose(file);
     return data;
+}
+
+/* Read only the ranges consumed by the renderer. In particular, never hold
+ * all three generations of the dragon at once (one is selected at runtime),
+ * and the corrected dry daytime girl has no independent blink overlay. */
+static bool used_dry_clip(const char *name)
+{
+    static const char *const fixed[] = {"couple.day", "couple.night", "boy.day", "boy.night", "girl.night"};
+    static const char *const suffix[] = {
+        "", ".walk", ".left", ".idleL", ".tap", ".stand", ".standL",
+        ".rest", ".restL", ".rise", ".riseL", ".jump", ".jumpL",
+    };
+    for (size_t i = 0; i < sizeof(fixed) / sizeof(fixed[0]); ++i)
+        if (strcmp(name, fixed[i]) == 0) return true;
+    for (unsigned i = 0; i < PETS; ++i) {
+        const size_t length = strlen(pets[i].name);
+        if (strncmp(name, pets[i].name, length) != 0) continue;
+        for (size_t j = 0; j < sizeof(suffix) / sizeof(suffix[0]); ++j)
+            if (strcmp(name + length, suffix[j]) == 0) return true;
+    }
+    return false;
+}
+
+static bool load_clip(request_t *request, FILE *file, unsigned i, size_t *budget)
+{
+    clip_t *clip = &request->clips[i].clip;
+    if (clip->pixels != NULL || clip->frames == 0 || request_canceled(request)) return false;
+    const size_t bytes = (size_t)clip->width * clip->height * clip->frames * 3u;
+    /* Reject a malformed index which duplicates oversized spans. All selected
+     * ranges together are bounded by the original container's file size. */
+    if (bytes > *budget) return false;
+    uint8_t *data = lw_pixel_alloc(bytes);
+    if (data == NULL) return false;
+    if (!read_pixels(request, file, data, request->clips[i].offset, bytes)) {
+        free(data);
+        return false;
+    }
+    *budget -= bytes;
+    request->motion_bytes += bytes;
+    if (bytes > request->largest_clip) request->largest_clip = bytes;
+    clip->pixels = data;
+    return true;
+}
+
+static void read_motion_pack(request_t *request)
+{
+    size_t size;
+    FILE *file = open_asset(request, "courtyard.lwfa", &size);
+    if (file == NULL) return;
+    uint8_t header[PACK_HEADER];
+    if (size <= PACK_LIMIT && fread(header, 1, sizeof(header), file) == sizeof(header)) {
+        request->clip_count = pack_record_count(header, size);
+        for (unsigned i = 0; i < request->clip_count && !request_canceled(request); ++i) {
+            uint8_t record[PACK_RECORD];
+            if (fread(record, 1, sizeof(record), file) != sizeof(record)) {
+                request->clip_count = 0;
+                break;
+            }
+            memcpy(request->clips[i].name, record, sizeof(request->clips[i].name) - 1u);
+            (void)pack_record(record, request->clip_count, size, &request->clips[i].clip,
+                              &request->clips[i].offset);
+        }
+        size_t budget = size - PACK_HEADER - request->clip_count * PACK_RECORD;
+        for (unsigned i = 0; i < request->clip_count && !request_canceled(request); ++i) {
+            if (used_dry_clip(request->clips[i].name)) (void)load_clip(request, file, i, &budget);
+        }
+        static const char *const dragons[] = {"dragon.flap", "dragon.glide", "dragon"};
+        for (unsigned v = 0; v < sizeof(dragons) / sizeof(dragons[0]) && !request_canceled(request); ++v)
+            for (unsigned i = 0; i < request->clip_count; ++i)
+                if (strcmp(request->clips[i].name, dragons[v]) == 0 && load_clip(request, file, i, &budget))
+                    goto done;
+    }
+done:
+    fclose(file);
 }
 
 static void request_release(request_t *request)
@@ -258,33 +386,27 @@ static void request_release(request_t *request)
     if (request == NULL) return;
     if (loader_drop_ref(&request->refs) != 0) return;
     for (unsigned i = 0; i < 2; ++i) free(request->backdrop[i]);
-    free(request->pack);
+    for (unsigned i = 0; i < request->clip_count; ++i) free((void *)request->clips[i].clip.pixels);
     free(request);
 }
 
 static void load_assets(request_t *request)
 {
-    /* Publish a usable image as soon as one is read. The two descriptors
-     * and the much larger motion pack are never prerequisites for entry. */
+    /* Publish one visible full-resolution plate before opening motion.
+     * The other time of day is only requested when it is needed. */
     const bool night = request->requested_night;
-    size_t backdrop_bytes = 0;
     request->first_night = night;
-    request->backdrop[night] = read_asset(request, backgrounds[night], true, ROOM_SIZE, &backdrop_bytes);
+    request->backdrop[night] = read_backdrop(request, backgrounds[night]);
     if (request->backdrop[night] == NULL) {
         request->first_night = !night;
-        request->backdrop[!night] = read_asset(request, backgrounds[!night], true, ROOM_SIZE, &backdrop_bytes);
+        request->backdrop[!night] = read_backdrop(request, backgrounds[!night]);
         if (request->backdrop[!night] == NULL) {
             loader_set(&request->stage, LOAD_FAILED);
             return;
         }
     }
     loader_set(&request->stage, LOAD_FIRST_BACKDROP);
-    if (request->first_night == night) {
-        /* Warm the lantern's other view while the current view is on screen. */
-        request->backdrop[!night] = read_asset(request, backgrounds[!night], true, ROOM_SIZE, &backdrop_bytes);
-    }
-    loader_set(&request->stage, LOAD_BACKDROPS);
-    request->pack = read_asset(request, "courtyard.lwfa", false, PACK_LIMIT, &request->pack_bytes);
+    read_motion_pack(request);
     loader_set(&request->stage, LOAD_COMPLETE);
 }
 
@@ -344,34 +466,30 @@ static void start_request(void)
 
 static clip_t find_pack_clip(const uint8_t *pack, size_t size, const char *name)
 {
-    if (pack == NULL || size < PACK_HEADER || memcmp(pack, "LWFA0001", 8) != 0 ||
-        u16(pack + 8) != 1 || u32(pack + 12) != size) return (clip_t){0};
-    const unsigned records = u16(pack + 10);
-    const size_t first_frame = PACK_HEADER + (size_t)records * PACK_RECORD;
-    if (records == 0 || records > 48 || first_frame > size) return (clip_t){0};
+    if (pack == NULL) return (clip_t){0};
+    const unsigned records = pack_record_count(pack, size);
     for (unsigned i = 0; i < records; ++i) {
         const uint8_t *record = pack + PACK_HEADER + i * PACK_RECORD;
         char key[13] = {0};
         memcpy(key, record, 12);
         if (strcmp(key, name) != 0) continue;
-        const unsigned frames = u16(record + 12);
-        const unsigned w = u16(record + 14), h = u16(record + 16);
-        const unsigned x = u16(record + 18), y = u16(record + 20);
-        const unsigned frame_ms = u16(record + 24);
-        const uint32_t offset = u32(record + 28);
-        if (w == 0 || w > 512 || h == 0 || h > 384 || x > w || y > h ||
-            frames == 0 || frames > 32 || frame_ms < 20 || frame_ms > 2000 ||
-            offset < first_frame || offset > size || (offset & 1u) != 0 ||
-            (frames > 1 && (w * h & 1u) != 0) ||
-            (uint64_t)w * h * 3 * frames > size - offset) break;
-        return (clip_t){pack + offset, w, h, x, y, frames, frame_ms};
+        clip_t clip;
+        uint32_t offset;
+        if (pack_record(record, records, size, &clip, &offset)) {
+            clip.pixels = pack + offset;
+            return clip;
+        }
+        break;
     }
     return (clip_t){0};
 }
 
 static clip_t find_clip(const request_t *request, const char *name)
 {
-    return find_pack_clip(request->pack, request->pack_bytes, name);
+    for (unsigned i = 0; i < request->clip_count; ++i)
+        if (strcmp(request->clips[i].name, name) == 0)
+            return request->clips[i].clip.pixels ? request->clips[i].clip : (clip_t){0};
+    return (clip_t){0};
 }
 
 /* The only moving outdoor light interaction is the existing lantern control.
@@ -794,6 +912,32 @@ static void install_backdrop(const request_t *request, bool night)
     }
 }
 
+/* The lantern keeps the fallback plate tinted while this exact alternate
+ * loads; no read (even stat) is done on the LVGL thread. */
+static void poll_alternate_backdrop(void)
+{
+    const unsigned night = court.night;
+    const char *file = backgrounds[night];
+    if (court.backgrounds[night].data || court.alternate_invalid) return;
+    lw_file_cache_t *cache = lw_v52_weather_art_courtyard_cache();
+    if (!cache) return;
+    const uint8_t *pin = lw_file_cache_borrow_ready(cache, file, 0, ROOM_SIZE);
+    if (pin != NULL) {
+        if (valid_backdrop(pin)) {
+            court.alternate_pin = pin;
+            court.backgrounds[night] = lw_pixel_rgb565_image(pin + ROOM_HEADER, WIDTH, HEIGHT, false);
+        } else {
+            lw_file_cache_unborrow(cache, pin);
+            court.alternate_invalid = true;
+        }
+    } else if (court.alternate_attempts < 2 &&
+               (court.alternate_attempts == 0 || lv_tick_elaps(court.alternate_requested) >= 2200u) &&
+               lw_file_cache_prefetch(cache, file, 0, ROOM_SIZE)) {
+        ++court.alternate_attempts;
+        court.alternate_requested = lv_tick_get();
+    }
+}
+
 static void install_wet_assets(const uint8_t *pack, size_t bytes)
 {
     static const char *const heads[2][2] = {
@@ -823,7 +967,7 @@ static void poll_rain_assets(void)
     static const char file[] = "weather/rain.lwfa";
     if (court.wet_assets || court.wet != WET_LIVE_ALIGNED) return;
     if (!court.rain_cache) {
-        court.rain_cache = lw_v52_weather_art_rain_cache(RAIN_PACK_BYTES);
+        court.rain_cache = lw_v52_weather_art_courtyard_cache();
         if (!court.rain_cache) { court.wet_assets = true; return; }
     }
     court.rain_pin = lw_file_cache_borrow_ready(court.rain_cache, file, 0, RAIN_PACK_BYTES);
@@ -1299,7 +1443,6 @@ static void tick(lv_timer_t *timer)
                 court.failed = true;
             } else if (stage >= LOAD_FIRST_BACKDROP) {
                 install_backdrop(request, request->first_night);
-                if (stage >= LOAD_BACKDROPS) install_backdrop(request, !request->first_night);
                 if (!court.backdrop_ready) {
                     refresh_backdrop(court.night);
                     lv_obj_delete(court.loading);
@@ -1315,6 +1458,7 @@ static void tick(lv_timer_t *timer)
                     lw_v52_weather_art_start(court.root);
                     court.weather_started = true;
                 }
+                poll_alternate_backdrop();
                 refresh_backdrop(court.night);
                 if (stage >= LOAD_COMPLETE) {
                     install_assets(request);
@@ -1344,6 +1488,7 @@ static void tick(lv_timer_t *timer)
         return;
     }
     {
+        poll_alternate_backdrop();
         refresh_backdrop(court.night);
         if (!lw_v52_effects_mounted()) lw_v52_effects_mount(court.scene, true);
         /* The shelter approach may anticipate the requested rain, but
@@ -1510,6 +1655,7 @@ static void detach(lv_event_t *event)
         if (court.walk_normals[id].pin)
             lw_file_cache_unborrow(lw_v52_weather_art_cache(), court.walk_normals[id].pin);
     }
+    if (court.alternate_pin) lw_file_cache_unborrow(lw_v52_weather_art_courtyard_cache(), court.alternate_pin);
     lw_v52_weather_art_stop();
     memset(&court, 0, sizeof(court));
 }
@@ -1625,6 +1771,19 @@ void lw_v51_courtyard_close(void)
 {
     if (court.scene == NULL) return;
     lv_obj_delete(court.scene);
+}
+
+lw_v51_courtyard_assets_t lw_v51_courtyard_asset_stats(void)
+{
+    lw_v51_courtyard_assets_t stats = {0};
+    stats.backdrop_bytes = ROOM_SIZE * (unsigned)((court.backgrounds[0].data != NULL) +
+                                                   (court.backgrounds[1].data != NULL));
+    stats.requested_plate_ready = court.backgrounds[court.night].data != NULL;
+    if (court.ready && court.request) {
+        stats.motion_bytes = court.request->motion_bytes;
+        stats.largest_motion_clip = court.request->largest_clip;
+    }
+    return stats;
 }
 
 bool lw_v51_courtyard_backdrop_ready(void) { return court.backdrop_ready; }
