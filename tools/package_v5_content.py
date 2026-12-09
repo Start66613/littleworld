@@ -17,6 +17,8 @@ import sys
 import tempfile
 import zipfile
 
+from private_card_paths import public_card_files
+
 from studio_to_device import (
     ConversionError, FIXED_JSON, Report, STUDIO_COMPAT, STUDIO_SCHEMA, check_date,
     open_archive, photo_path, read_json, read_media, require_list, require_object,
@@ -394,9 +396,8 @@ def main() -> int:
             else:
                 staged = Path(scratch) / "card.zip"
                 with zipfile.ZipFile(staged, "w", compression=zipfile.ZIP_DEFLATED) as card:
-                    for file in sorted(out.rglob("*")):
-                        if file.is_file():
-                            card.write(file, file.relative_to(out.parent).as_posix())
+                    for file in public_card_files(out):
+                        card.write(file, file.relative_to(out.parent).as_posix())
                 staged.rename(target)
         print(json.dumps(report, ensure_ascii=False))
     except ImportError as exc:
