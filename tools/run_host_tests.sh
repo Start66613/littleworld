@@ -36,6 +36,7 @@ run_suite almanac test_lw_almanac.c "${state[@]}" "$components/lw_core/src/lw_al
 run_suite app_state test_lw_app_state.c "${state[@]}" "$components/lw_ui/src/lw_app_state.c"
 run_suite engine test_lw_engine.c "$components"/lw_engine/src/{lw_day,lw_stage,lw_ui9,lw_ui_asset}.c "$components/lw_core/src/lw_time.c"
 run_suite lwfa test_lw_lwfa.c
+run_suite audio_delivery test_lw_audio_delivery.c "-I$components/lw_backend/src"
 run_suite duo test_lw_duo.c "$components/lw_duo/src/lw_duo.c"
 run_suite rpg test_rpg.c rpg/src/{lw_rpg,lw_rpg_save}.c rpg/data/lw_rpg_home.c
 

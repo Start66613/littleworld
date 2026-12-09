@@ -16,8 +16,10 @@
 #include <stdatomic.h>
 #include <string.h>
 #include "lw_bgm.h"
+#include "lw_audio_delivery.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "freertos/semphr.h"
 #endif
 
 static const char *TAG = "lw_hw";
@@ -268,31 +270,52 @@ static atomic_bool s_room_music;
 static const uint8_t *s_music_pcm;
 static unsigned s_music_bytes;
 static portMUX_TYPE s_effect_mux = portMUX_INITIALIZER_UNLOCKED;
-static struct {
+typedef struct {
     int16_t pcm[256];
     size_t bytes;
-    bool (*current)(const void *);
-    const void *request;
-    TaskHandle_t producer;
-    bool ok;
-} s_effect;
+    bool (*current)(lw_hw_effect_ticket_t);
+    lw_hw_effect_ticket_t ticket;
+    uint64_t sequence;
+} effect_chunk_t;
+static effect_chunk_t s_effect;
+static uint64_t s_effect_sequence;
+static lw_audio_delivery_t s_effect_delivery;
+static StaticSemaphore_t s_effect_ack_storage;
+static SemaphoreHandle_t s_effect_ack;
 
 static bool effect_waiting(void)
 {
     portENTER_CRITICAL(&s_effect_mux);
-    const bool waiting = s_effect.producer != NULL;
+    const bool waiting = lw_audio_pending(s_effect_delivery, s_effect.sequence);
     portEXIT_CRITICAL(&s_effect_mux);
     return waiting;
 }
 
-static void finish_effect(bool ok)
+static bool take_effect(effect_chunk_t *out)
 {
     portENTER_CRITICAL(&s_effect_mux);
-    TaskHandle_t producer = s_effect.producer;
-    s_effect.ok = ok;
-    s_effect.producer = NULL;
+    const bool waiting = lw_audio_pending(s_effect_delivery, s_effect.sequence);
+    if (waiting) *out = s_effect;
     portEXIT_CRITICAL(&s_effect_mux);
-    if (producer != NULL) xTaskNotifyGive(producer);
+    return waiting;
+}
+
+static bool effect_current(uint64_t sequence)
+{
+    portENTER_CRITICAL(&s_effect_mux);
+    const bool current = lw_audio_pending(s_effect_delivery, sequence);
+    portEXIT_CRITICAL(&s_effect_mux);
+    return current;
+}
+
+static void finish_effect(uint64_t sequence, bool ok)
+{
+    portENTER_CRITICAL(&s_effect_mux);
+    const bool waiting = lw_audio_acknowledge(&s_effect_delivery, sequence, ok);
+    portEXIT_CRITICAL(&s_effect_mux);
+    /* The semaphore is a wake hint only. A late signal cannot finish a
+     * different chunk: the producer rechecks the sequence and done flag. */
+    if (waiting) (void)xSemaphoreGive(s_effect_ack);
 }
 
 static void take_music(unsigned *offset, int16_t *pcm, unsigned bytes)
@@ -342,18 +365,26 @@ static void room_audio_task(void *arg)
     int16_t pcm[256];
     bool opened = false;
     unsigned offset = 0;
+    TickType_t failure_at = 0;
+    bool cooling_down = false;
     for (;;) {
         uint32_t commands = 0;
         /* Briefly wait for the next copied chunk after an effect. The reader
          * has lower priority, so closing immediately would reopen I2S on
          * every chunk when the music bed is off. */
-        const bool buffered = atomic_load(&s_room_music) || effect_waiting();
-        const TickType_t wait = buffered ? 0 : opened ? pdMS_TO_TICKS(45) : portMAX_DELAY;
+        const TickType_t retry = pdMS_TO_TICKS(500) ? pdMS_TO_TICKS(500) : 1;
+        const TickType_t elapsed = xTaskGetTickCount() - failure_at;
+        if (cooling_down && elapsed >= retry) cooling_down = false;
+        const bool wants_music = atomic_load(&s_room_music);
+        const bool buffered = (wants_music && !cooling_down) || effect_waiting();
+        const TickType_t wait = buffered ? 0 : opened ? pdMS_TO_TICKS(45) :
+                                wants_music && cooling_down ? retry - elapsed : portMAX_DELAY;
         (void)xTaskNotifyWait(0, UINT32_MAX, &commands, wait);
-        const bool playing = atomic_load(&s_room_music);
+        const bool playing = atomic_load(&s_room_music) && !cooling_down;
         const bool chime = (commands & (AUDIO_ALERT | AUDIO_TAP)) != 0;
-        const bool effect = effect_waiting();
-        if (!playing && !chime && !effect) {
+        effect_chunk_t effect;
+        const bool got_effect = take_effect(&effect);
+        if (!playing && !chime && !got_effect) {
             if (opened) (void)esp_codec_dev_close(s_speaker);
             opened = false;
             offset = 0;
@@ -361,31 +392,30 @@ static void room_audio_task(void *arg)
         }
         if (!opened) opened = esp_codec_dev_open(s_speaker, &format) == ESP_CODEC_DEV_OK;
         if (!opened) {
-            if (effect) finish_effect(false);
-            atomic_store(&s_room_music, false);
-            ESP_LOGW(TAG, "room speaker could not open");
+            if (got_effect) finish_effect(effect.sequence, false);
+            if (!cooling_down) ESP_LOGW(TAG, "room speaker could not open");
+            failure_at = xTaskGetTickCount();
+            cooling_down = true;
             continue;
         }
         bool ok = true;
         if (chime) {
             ok = write_chime((commands & AUDIO_ALERT) != 0);
-        } else if (effect) {
-            /* The SFX worker cannot reuse this single mailbox until the
-             * acknowledgment below. No codec call or callback holds a lock. */
-            if (s_effect.current(s_effect.request)) {
-                const unsigned bytes = (unsigned)s_effect.bytes;
+        } else if (got_effect) {
+            if (effect_current(effect.sequence) && effect.current(effect.ticket)) {
+                const unsigned bytes = (unsigned)effect.bytes;
                 if (playing) {
                     take_music(&offset, pcm, bytes);
                     for (unsigned i = 0; i < bytes / sizeof(pcm[0]); ++i) {
-                        const int mixed = ((int)pcm[i] * 3 + (int)s_effect.pcm[i] * 2) / 4;
+                        const int mixed = ((int)pcm[i] * 3 + (int)effect.pcm[i] * 2) / 4;
                         pcm[i] = mixed > INT16_MAX ? INT16_MAX : mixed < INT16_MIN ? INT16_MIN : (int16_t)mixed;
                     }
                 } else {
-                    memcpy(pcm, s_effect.pcm, bytes);
+                    memcpy(pcm, effect.pcm, bytes);
                 }
                 ok = esp_codec_dev_write(s_speaker, pcm, (int)bytes) == ESP_CODEC_DEV_OK;
             }
-            finish_effect(ok);
+            finish_effect(effect.sequence, ok);
         } else if (playing) {
             unsigned count = s_music_bytes - offset;
             if (count > sizeof(pcm)) count = sizeof(pcm);
@@ -393,12 +423,15 @@ static void room_audio_task(void *arg)
             ok = esp_codec_dev_write(s_speaker, pcm, (int)count) == ESP_CODEC_DEV_OK;
         }
         if (!ok) {
-            if (chime && effect) finish_effect(false);
+            if (chime && got_effect) finish_effect(effect.sequence, false);
             (void)esp_codec_dev_close(s_speaker);
             opened = false;
             offset = 0;
-            atomic_store(&s_room_music, false);
-            ESP_LOGW(TAG, "room speaker write failed");
+            if (!cooling_down) ESP_LOGW(TAG, "room speaker write failed");
+            failure_at = xTaskGetTickCount();
+            cooling_down = true;
+        } else {
+            cooling_down = false;
         }
     }
 }
@@ -411,7 +444,8 @@ static TaskHandle_t wake_audio(void)
     if (atomic_flag_test_and_set(&s_room_audio_starting)) return NULL;
     worker = atomic_load(&s_room_audio);
     if (worker == NULL) {
-        if (xTaskCreate(room_audio_task, "lw_room_audio", 4096, NULL, 4, &worker) == pdPASS)
+        if (s_effect_ack == NULL) s_effect_ack = xSemaphoreCreateBinaryStatic(&s_effect_ack_storage);
+        if (s_effect_ack && xTaskCreate(room_audio_task, "lw_room_audio", 4096, NULL, 4, &worker) == pdPASS)
             atomic_store(&s_room_audio, worker);
         else
             worker = NULL;
@@ -438,32 +472,38 @@ bool lw_hw_room_music(bool play)
 }
 
 bool lw_hw_room_effect_write(const void *pcm, size_t bytes,
-                             bool (*current)(const void *), const void *request)
+                             bool (*current)(lw_hw_effect_ticket_t), lw_hw_effect_ticket_t ticket)
 {
     if (!pcm || !current || bytes == 0 || bytes > sizeof(s_effect.pcm) || (bytes & 1u)) return false;
     TaskHandle_t worker = wake_audio();
-    if (worker == NULL) return false;
-    TaskHandle_t producer = xTaskGetCurrentTaskHandle();
-    if (producer == worker) return false;
+    if (worker == NULL || xTaskGetCurrentTaskHandle() == worker) return false;
+    uint64_t sequence = 0;
     portENTER_CRITICAL(&s_effect_mux);
-    const bool free_slot = s_effect.producer == NULL;
-    if (free_slot) {
+    if (s_effect_delivery.sequence == 0) {
+        if (++s_effect_sequence == 0) ++s_effect_sequence;
+        sequence = s_effect_sequence;
         memcpy(s_effect.pcm, pcm, bytes);
         s_effect.bytes = bytes;
         s_effect.current = current;
-        s_effect.request = request;
-        s_effect.producer = producer;
+        s_effect.ticket = ticket;
+        s_effect.sequence = sequence;
+        s_effect_delivery = (lw_audio_delivery_t){.sequence = sequence};
     }
     portEXIT_CRITICAL(&s_effect_mux);
-    if (!free_slot) return false;
-    (void)xTaskNotify(worker, AUDIO_EFFECT, eSetBits);
-    /* Dedicated producer (the SFX worker) uses a semaphore for its own wake,
-     * leaving its default task notification exclusively for this reply. */
-    (void)ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
-    portENTER_CRITICAL(&s_effect_mux);
-    const bool ok = s_effect.ok;
-    portEXIT_CRITICAL(&s_effect_mux);
-    return ok;
+    if (sequence == 0) return false;
+    bool expired = xTaskNotify(worker, AUDIO_EFFECT, eSetBits) != pdPASS;
+    TickType_t remaining = pdMS_TO_TICKS(400) ? pdMS_TO_TICKS(400) : 1;
+    TimeOut_t timeout;
+    vTaskSetTimeOutState(&timeout);
+    for (;;) {
+        portENTER_CRITICAL(&s_effect_mux);
+        bool ok = false;
+        const bool done = lw_audio_finish_wait(&s_effect_delivery, sequence, expired, &ok);
+        portEXIT_CRITICAL(&s_effect_mux);
+        if (done) return ok;
+        if (xTaskCheckForTimeOut(&timeout, &remaining) == pdTRUE) expired = true;
+        else (void)xSemaphoreTake(s_effect_ack, remaining);
+    }
 }
 
 void lw_hw_play_reminder(void)

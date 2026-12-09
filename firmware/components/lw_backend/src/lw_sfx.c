@@ -1,5 +1,6 @@
 /* One-shot and ambient sound effects read from the card. SPDX-License-Identifier: MIT */
 #include "lw_sfx.h"
+#include "lw_audio_delivery.h"
 
 #include <stdint.h>
 #include <stdio.h>
@@ -12,6 +13,7 @@
 #include "freertos/task.h"
 #include "freertos/semphr.h"
 #include "esp_heap_caps.h"
+#include "esp_log.h"
 #if CONFIG_LW_BOOT_MODE_V5
 #include "lw_hw.h"
 #else
@@ -145,41 +147,56 @@ static bool ensure_codec(unsigned rate)
 }
 #endif
 
-static bool current(const void *context)
+static bool request_current(unsigned generation, unsigned ambient_revision, sound_kind_t kind)
 {
-    const sound_request_t *request = context;
     portENTER_CRITICAL(&s_mux);
-    const bool ok = s_enabled && request->generation == s.generation &&
-        (request->kind == ACTION || (request->ambient_revision == s.ambient_revision &&
-         s.queued == s.taken && (request->kind != LOOP || s.detail[0] == '\0')));
+    const bool ok = s_enabled && generation == s.generation &&
+        (kind == ACTION || (ambient_revision == s.ambient_revision &&
+         s.queued == s.taken && (kind != LOOP || s.detail[0] == '\0')));
     portEXIT_CRITICAL(&s_mux);
     return ok;
 }
+
+#if CONFIG_LW_BOOT_MODE_V5
+static bool ticket_current(lw_hw_effect_ticket_t ticket)
+{
+    return request_current(ticket.generation, ticket.ambient_revision, (sound_kind_t)ticket.kind);
+}
+#endif
 
 /* A loop or an optional detail yields between small PCM chunks when a user
  * cue arrives; switching weather or returning home also invalidates it. */
 static bool stream(const sound_request_t *request, const uint8_t *pcm, unsigned bytes, unsigned rate)
 {
-    if (!current(request)) return true;
+    if (!request_current(request->generation, request->ambient_revision, request->kind)) return true;
 #if CONFIG_LW_BOOT_MODE_V5
     /* Use the device's one low-DMA, mono PCM16 speaker worker. Only this
      * file-reader task waits for the mailbox, not LVGL or user code. */
     if (rate != 22050u) return false;
+    const lw_hw_effect_ticket_t ticket = {request->generation, request->ambient_revision, request->kind};
 #else
     if (!ensure_codec(rate)) return false;
 #endif
     do {
         for (unsigned sent = 0; sent < bytes;) {
-            if (!current(request)) return true;
+            if (!request_current(request->generation, request->ambient_revision, request->kind)) return true;
             unsigned n = bytes - sent;
             if (n > CHUNK_BYTES) n = CHUNK_BYTES;
 #if CONFIG_LW_BOOT_MODE_V5
-            if (!lw_hw_room_effect_write(pcm + sent, n, current, request)) return false;
+            const bool wrote = lw_hw_room_effect_write(pcm + sent, n, ticket_current, ticket);
             portENTER_CRITICAL(&s_mux);
-            s.available = true;
+            s.available = wrote;
             portEXIT_CRITICAL(&s_mux);
+            if (!wrote) return false;
 #else
-            if (esp_codec_dev_write(s_dev, (void *)(pcm + sent), (int)n) != ESP_OK) return false;
+            if (esp_codec_dev_write(s_dev, (void *)(pcm + sent), (int)n) != ESP_OK) {
+                (void)esp_codec_dev_close(s_dev);
+                s_dev = NULL;
+                portENTER_CRITICAL(&s_mux);
+                s.available = false;
+                portEXIT_CRITICAL(&s_mux);
+                return false;
+            }
 #endif
             sent += n;
         }
@@ -187,9 +204,18 @@ static bool stream(const sound_request_t *request, const uint8_t *pcm, unsigned 
     return true;
 }
 
-static bool next_request(sound_request_t *request)
+typedef struct {
+    unsigned generation, ambient_revision, failures;
+    TickType_t start, delay;
+} ambient_retry_t;
+
+static bool next_request(sound_request_t *request, ambient_retry_t *retry, TickType_t *wait)
 {
+    const TickType_t now = xTaskGetTickCount();
+    *wait = portMAX_DELAY;
     portENTER_CRITICAL(&s_mux);
+    if (retry->generation != s.generation || retry->ambient_revision != s.ambient_revision)
+        *retry = (ambient_retry_t){.generation = s.generation, .ambient_revision = s.ambient_revision};
     const char *name = NULL;
     if (s_enabled && s.root[0]) {
         if (s.queued != s.taken) {
@@ -201,8 +227,12 @@ static bool next_request(sound_request_t *request)
             name = request->name;
             request->kind = DETAIL;
         } else if (s.loop[0]) {
-            name = s.loop;
-            request->kind = LOOP;
+            const TickType_t elapsed = now - retry->start;
+            if (elapsed < retry->delay) *wait = retry->delay - elapsed;
+            else {
+                name = s.loop;
+                request->kind = LOOP;
+            }
         }
     }
     if (name) {
@@ -218,19 +248,33 @@ static bool next_request(sound_request_t *request)
 static void sfx_task(void *arg)
 {
     (void)arg;
+    ambient_retry_t retry = {0};
     for (;;) {
-        xSemaphoreTake(s_wake, portMAX_DELAY);
         sound_request_t request;
-        while (next_request(&request)) {
-            unsigned len = 0, bytes = 0, rate = 0;
-            const uint8_t *pcm = NULL;
-            uint8_t *data = read_clip(&request, &len);
-            const bool ok = data && parse_wav(data, len, &pcm, &bytes, &rate) &&
-                            stream(&request, pcm, bytes, rate);
-            free(data);
-            /* Bad or absent ambient: stay quiet until the next actual request,
-             * rather than looping card reads. One-shots can still proceed. */
-            if (!ok && request.kind == LOOP) break;
+        TickType_t wait;
+        if (!next_request(&request, &retry, &wait)) {
+            (void)xSemaphoreTake(s_wake, wait);
+            continue;
+        }
+        unsigned len = 0, bytes = 0, rate = 0;
+        const uint8_t *pcm = NULL;
+        uint8_t *data = read_clip(&request, &len);
+        const bool ok = data && parse_wav(data, len, &pcm, &bytes, &rate) &&
+                        stream(&request, pcm, bytes, rate);
+        free(data);
+        if (request.kind != LOOP) continue;
+        if (ok) {
+            retry.failures = 0;
+            retry.delay = 0;
+        } else {
+            /* Up to one retry per 8 seconds for a persistently absent card
+             * clip. New weather, mute and scene changes interrupt this wait;
+             * action sounds and one-shot details skip it altogether. */
+            const unsigned ms = lw_audio_retry_ms(&retry.failures);
+            retry.delay = pdMS_TO_TICKS(ms);
+            if (!retry.delay) retry.delay = 1;
+            retry.start = xTaskGetTickCount();
+            ESP_LOGW("lw_sfx", "ambient %s unavailable; retry in %u ms", request.name, ms);
         }
     }
 }

@@ -29,7 +29,7 @@ void lw_sfx_set_enabled(bool enabled);
 bool lw_sfx_loop(const char *name);
 void lw_sfx_stop_loop(void);
 
-/* True when a codec opened at least once, which is what the console reports. */
+/* True after a successful codec open or write; a later output failure clears it. */
 bool lw_sfx_available(void);
 
 #endif /* LW_SFX_H */
