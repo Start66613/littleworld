@@ -20,6 +20,7 @@ void lw_v51_room_set_fallback_root(const char *root);
 bool lw_v51_room_mount(lv_obj_t *parent, const char *resource_root, bool courtyard_available,
                        void (*action)(lw_v51_room_action_t));
 void lw_v51_room_tick(const lw_ui_clock_t *clock, bool night);
+void lw_v51_room_set_lamp_warm(bool warm);
 void lw_v51_room_pause(bool pause);
 void lw_v51_room_unmount(void);
 void lw_v51_room_shutdown(void);
@@ -42,3 +43,6 @@ lv_obj_t *lw_v51_room_control(lw_v51_room_action_t action);
 
 /* Native simulator diagnostic: visible backdrop is from the weather pack. */
 bool lw_v51_room_has_weather_scene(void);
+/* Foot contact of the visible roaming pet; false on cards without its clip. */
+bool lw_v51_room_pet_position(int *x, int *y);
+bool lw_v51_room_pet_has_normal_map(void);

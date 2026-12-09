@@ -18,6 +18,7 @@
 #include "lw_v52_weather_art.h"
 #include "lw_v52_scene_nav.h"
 #include "lw_v52_effects.h"
+#include "lw_v52_lighting.h"
 
 #include "lw_path.h"
 #include "src/misc/cache/instance/lv_image_cache.h"
@@ -46,7 +47,9 @@ enum {
     DOCK_X = 268, DOCK_Y = 506, DOCK_W = 474, DOCK_H = 57, DOCK_ITEM_W = 92,
     ROOM_MOTES = 3, ROOM_IDLE_TICK_MS = 25, ROOM_REACTION_TICK_MS = 16,
     MOTE_TICK_MS = 25, PAIR_CACHE_FRAMES = 8,
-    REACTION_START_LIMIT_MS = 700, SCENE_POLL_MS = 100, SCENE_RETRY_MS = 3000
+    REACTION_START_LIMIT_MS = 700, SCENE_POLL_MS = 100, SCENE_RETRY_MS = 3000,
+    ROOM_PET_HEADER = 16, ROOM_PET_RECORD = 32, ROOM_PET_CAP = 96 * 1024,
+    ROOM_PET_POLL_MS = 85, ROOM_PET_TICK_MS = 48, ROOM_PET_DELAY_MS = 650
 };
 
 typedef enum { ROOM_DAY, ROOM_DUSK, ROOM_DARK, ROOM_VARIANTS } room_variant_t;
@@ -62,6 +65,20 @@ typedef struct {
 #endif
     bool attempted;
 } room_asset_t;
+
+typedef struct {
+    lv_obj_t *object;
+    lv_image_dsc_t image;
+    const uint8_t *clip, *normal_pin, *normals;
+    uint8_t *lit;
+    uint32_t created, polled, asked, normal_asked, updated, elapsed;
+    uint32_t file_length, offset;
+    unsigned records, frames, width, height, anchor_x, anchor_y, frame_ms, attempts, normal_attempts;
+    size_t frame_bytes, clip_bytes;
+    int x, y, light_x, light_y;
+    unsigned lit_frame, light_key;
+    bool present, unavailable, normals_done;
+} room_pet_t;
 
 static const char *const room_files[] = {"daily-room-day.lwr", "daily-room.lwr", "daily-room-night.lwr"};
 static const char *const weekdays[] = {"周日", "周一", "周二", "周三", "周四", "周五", "周六"};
@@ -118,13 +135,14 @@ static struct {
     uint8_t mote_index;
     int8_t breathing_offset;
     uint32_t pair_holds;
+    room_pet_t pet;
     room_variant_t variant;
     lw_env_art_t weather;            /* what the sky is doing right now */
     lw_v51_glass_style_t glass_style;
     const lw_clip_t *active_clip, *target_clip;
     unsigned next_reaction;
     bool phase_set, tracking, glass, dock_open, using_full_scene, motion_suspended, pause;
-    bool scene_pending;
+    bool scene_pending, lamp_warm;
 } room;
 
 static bool valid_room(const uint8_t header[16])
@@ -751,6 +769,192 @@ static void breathe_pair(void)
     lv_obj_set_style_translate_y(drawable, offset, 0);
 }
 
+static unsigned room_pet_u16(const uint8_t *p)
+{
+    return (unsigned)p[0] | (unsigned)p[1] << 8;
+}
+
+static uint32_t room_pet_u32(const uint8_t *p)
+{
+    return (uint32_t)room_pet_u16(p) | (uint32_t)room_pet_u16(p + 2) << 16;
+}
+
+static const uint8_t *room_pet_read(lw_file_cache_t *cache, const char *name, uint32_t offset,
+                                   size_t bytes, unsigned *attempts, uint32_t *asked)
+{
+    const uint8_t *pin = lw_file_cache_borrow_ready(cache, name, offset, bytes);
+    if (!pin && *attempts < 2 && (!*attempts || lv_tick_elaps(*asked) >= 1200u) &&
+        lw_file_cache_prefetch(cache, name, offset, bytes)) {
+        *asked = lv_tick_get();
+        ++*attempts;
+    }
+    return pin;
+}
+
+static void room_pet_load(room_pet_t *pet, lw_file_cache_t *cache)
+{
+    static const char filename[] = "courtyard.lwfa";
+    if (pet->unavailable || pet->clip) return;
+    if (!cache) { pet->unavailable = true; return; }
+    const uint32_t offset = pet->clip_bytes ? pet->offset : pet->records ? ROOM_PET_HEADER : 0;
+    const size_t bytes = pet->clip_bytes ? pet->clip_bytes : pet->records ?
+                         ROOM_PET_RECORD * pet->records : ROOM_PET_HEADER;
+    const uint8_t *pin = room_pet_read(cache, filename, offset, bytes, &pet->attempts, &pet->asked);
+    if (!pin) {
+        if (pet->attempts >= 2 && lv_tick_elaps(pet->asked) >= 1200u) pet->unavailable = true;
+        return;
+    }
+    pet->attempts = 0;
+    if (pet->clip_bytes) {
+        pet->lit = lw_pixel_alloc(pet->frame_bytes);
+        if (pet->lit != NULL) {
+            pet->clip = pin;
+            pet->elapsed = 950u;
+            pet->updated = lv_tick_get() - ROOM_PET_TICK_MS;
+            return;
+        }
+        pet->unavailable = true;
+    } else if (pet->records) {
+        for (unsigned i = 0; i < pet->records; ++i) {
+            const uint8_t *record = pin + i * ROOM_PET_RECORD;
+            if (memcmp(record, "cat.walk\0\0\0", 12) != 0) continue;
+            const unsigned n = room_pet_u16(record + 12);
+            const unsigned w = room_pet_u16(record + 14), h = room_pet_u16(record + 16);
+            const unsigned ax = room_pet_u16(record + 18), ay = room_pet_u16(record + 20);
+            const unsigned ms = room_pet_u16(record + 24);
+            const uint32_t start = room_pet_u32(record + 28);
+            if (n < 2 || n > 8 || w == 0 || w > 120 || h == 0 || h > 100 || ax >= w || ay >= h ||
+                ms < 40 || ms > 450 || (w * h & 1u) || (start & 1u) ||
+                start < ROOM_PET_HEADER + ROOM_PET_RECORD * pet->records ||
+                start > pet->file_length || (size_t)n * w * h * 3u > pet->file_length - start ||
+                (size_t)n * w * h * 3u > ROOM_PET_CAP) break;
+            pet->frames = n;
+            pet->width = w;
+            pet->height = h;
+            pet->anchor_x = ax;
+            pet->anchor_y = ay;
+            pet->frame_ms = ms;
+            pet->offset = start;
+            pet->frame_bytes = (size_t)w * h * 3u;
+            pet->clip_bytes = pet->frame_bytes * n;
+            break;
+        }
+        if (!pet->clip_bytes) pet->unavailable = true;
+    } else {
+        const unsigned records = room_pet_u16(pin + 10);
+        const uint32_t length = room_pet_u32(pin + 12);
+        if (memcmp(pin, "LWFA0001", 8) == 0 && room_pet_u16(pin + 8) == 1 &&
+            records > 0 && records <= 48 && length >= ROOM_PET_HEADER + ROOM_PET_RECORD * records &&
+            length <= 8u * 1024u * 1024u) {
+            pet->records = records;
+            pet->file_length = length;
+        } else pet->unavailable = true;
+    }
+    lw_file_cache_unborrow(cache, pin);
+}
+
+static void room_pet_load_normals(room_pet_t *pet, lw_file_cache_t *cache)
+{
+    if (pet->normals_done || !pet->present || !cache) return;
+    const size_t bytes = lw_lighting_normal_pack_size(pet->width, pet->height, pet->frames);
+    if (!bytes || bytes > ROOM_PET_CAP + 16u) { pet->normals_done = true; return; }
+    const uint8_t *pin = room_pet_read(cache, "lighting/cat.walk.lwn", 0, bytes,
+                                      &pet->normal_attempts, &pet->normal_asked);
+    if (pin) {
+        pet->normals_done = true;
+        pet->normals = lw_lighting_normal_pack(pin, bytes, pet->width, pet->height, pet->frames);
+        if (pet->normals) {
+            pet->normal_pin = pin;
+            pet->light_key = 0;
+        } else lw_file_cache_unborrow(cache, pin);
+    } else if (pet->normal_attempts >= 2 && lv_tick_elaps(pet->normal_asked) >= 1200u) {
+        pet->normals_done = true;
+    }
+}
+
+static lw_light_scene_t room_pet_lights(void)
+{
+    const bool dark = room.variant == ROOM_DARK;
+    const bool dusk = room.variant == ROOM_DUSK;
+    lw_light_scene_t scene = {
+        .ambient_r = dark ? 127 : dusk ? 183 : 247,
+        .ambient_g = dark ? 127 : dusk ? 166 : 240,
+        .ambient_b = dark ? 159 : dusk ? 174 : 232,
+        .lamp = {{.x = 789, .y = 158, .depth = 170, .radius = 441,
+                  .intensity = room.lamp_warm ? 780 : dark ? 530 : dusk ? 365 : 85,
+                  .r = 255, .g = 182, .b = 98}},
+        .lamp_count = 1
+    };
+    return scene;
+}
+
+static void room_pet_tick(void)
+{
+    room_pet_t *pet = &room.pet;
+    const uint32_t now = lv_tick_get();
+    if (!pet->object || pet->unavailable || now - pet->created < ROOM_PET_DELAY_MS) return;
+    if (!room.scene_image) {
+        if (pet->present) {
+            visible(pet->object, false);
+            pet->present = false;
+            pet->updated = now;
+        }
+        return;
+    }
+    if (now - pet->polled >= ROOM_PET_POLL_MS) {
+        pet->polled = now;
+        lw_file_cache_t *cache = lw_v52_weather_art_cache();
+        room_pet_load(pet, cache);
+        if (pet->clip) room_pet_load_normals(pet, cache);
+    }
+    const uint32_t delta = now - pet->updated;
+    if (!pet->clip || delta < ROOM_PET_TICK_MS) return;
+    pet->updated = now;
+    /* Stay in front of furniture. The rightmost paws end on the clear plank
+     * before the basket, with the rug behind the first two-thirds of the route. */
+    enum { REST_MS = 850, WALK_MS = 8200, HALF = REST_MS + WALK_MS };
+    pet->elapsed = (pet->elapsed + (delta < 100u ? delta : ROOM_PET_TICK_MS)) % (HALF * 2u);
+    const bool left = pet->elapsed >= HALF;
+    const unsigned phase = pet->elapsed % HALF;
+    const unsigned along = phase > REST_MS ? phase - REST_MS : 0;
+    const unsigned distance = left ? WALK_MS - along : along;
+    const unsigned frame = along > 0 ? (along / pet->frame_ms) % pet->frames : 0;
+    const int foot_x = 381 + (int)(distance * 424u / WALK_MS);
+    const int foot_y = 497 - (int)(distance * 65u / WALK_MS);
+    const int x = foot_x - (int)(left ? pet->width - 1u - pet->anchor_x : pet->anchor_x);
+    const int y = foot_y - (int)pet->anchor_y;
+    /* Quantizing the sample coordinates by a few pixels avoids relighting an
+     * unchanged sprite on every nudge; the exact contact still moves smoothly. */
+    const int light_x = x & ~7, light_y = y & ~3;
+    const unsigned key = 1u + (unsigned)room.variant + (room.lamp_warm ? 4u : 0u) + (left ? 8u : 0u);
+    if (!pet->present || pet->light_key != key || pet->lit_frame != frame ||
+        pet->light_x != light_x || pet->light_y != light_y) {
+        const uint8_t *source = pet->clip + pet->frame_bytes * frame;
+        const uint8_t *normals = pet->normals ? pet->normals + pet->frame_bytes * frame : NULL;
+        const lw_light_scene_t scene = room_pet_lights();
+        if (!lw_lighting_rgb565a8(pet->lit, source, normals, pet->width, pet->height,
+                                 light_x, light_y, left, &scene)) return;
+        if (!pet->present) {
+            if (pet->image.data) lv_image_cache_drop(&pet->image);
+            pet->image = lw_pixel_rgb565_image(pet->lit, pet->width, pet->height, true);
+            lv_image_set_src(pet->object, &pet->image);
+            visible(pet->object, true);
+            pet->present = true;
+        } else {
+            lv_image_cache_drop(&pet->image);
+            lv_obj_invalidate(pet->object);
+        }
+        pet->light_key = key;
+        pet->light_x = light_x;
+        pet->light_y = light_y;
+        pet->lit_frame = frame;
+    }
+    pet->x = foot_x;
+    pet->y = foot_y;
+    if (lv_obj_get_x(pet->object) != x || lv_obj_get_y(pet->object) != y)
+        lv_obj_set_pos(pet->object, x, y);
+}
+
 static void motion_tick(lv_timer_t *timer)
 {
     /* The loops run on their own clocks; this only tells them what the sky is
@@ -771,6 +975,7 @@ static void motion_tick(lv_timer_t *timer)
      * while the room sat still. Animating underneath an overlay costs the room's
      * own rectangle and is what makes the house feel alive behind a panel. */
     if (room.pause) {
+        room.pet.updated = lv_tick_get();
         room.motion_suspended = true;
         return;
     }
@@ -822,6 +1027,7 @@ static void motion_tick(lv_timer_t *timer)
     /* Motes drift in the moonlight too: at night they are the only thing that
      * keeps the room from looking like a screenshot. */
     drift_mote();
+    room_pet_tick();
 }
 
 void lw_v51_room_set_embedded(const uint8_t *background, size_t background_bytes,
@@ -888,6 +1094,11 @@ bool lw_v51_room_mount(lv_obj_t *parent, const char *root, bool courtyard_availa
             lw_sprite_set_read_ahead(room.pair, 3);
         }
     }
+    room.pet.object = image(room.container, 0, 0, NULL);
+    if (room.pet.object != NULL) {
+        visible(room.pet.object, false);
+        room.pet.created = lv_tick_get();
+    }
     if (courtyard_available)
         room.courtyard_entry = lw_scene_nav_create(room.container, false, open_courtyard);
     build_todo();
@@ -938,6 +1149,24 @@ void lw_v51_room_tick(const lw_ui_clock_t *clock, bool night)
 void lw_v51_room_pause(bool pause)
 {
     if (room.container != NULL) room.pause = pause;
+}
+
+void lw_v51_room_set_lamp_warm(bool warm)
+{
+    room.lamp_warm = warm;
+}
+
+bool lw_v51_room_pet_position(int *x, int *y)
+{
+    if (!room.pet.present) return false;
+    if (x) *x = room.pet.x;
+    if (y) *y = room.pet.y;
+    return true;
+}
+
+bool lw_v51_room_pet_has_normal_map(void)
+{
+    return room.pet.present && room.pet.normals != NULL;
 }
 
 void lw_v51_room_photo(const lv_image_dsc_t *photo)
@@ -1056,6 +1285,14 @@ void lw_v51_room_unmount(void)
     }
     lw_v51_glass_clear();
     lw_v52_effects_unmount();
+    if (room.pet.image.data) {
+        lv_image_set_src(room.pet.object, NULL);
+        lv_image_cache_drop(&room.pet.image);
+    }
+    lw_file_cache_t *pet_cache = lw_v52_weather_art_cache();
+    lw_file_cache_unborrow(pet_cache, room.pet.normal_pin);
+    lw_file_cache_unborrow(pet_cache, room.pet.clip);
+    free(room.pet.lit);
     lv_obj_delete(room.container);
     lw_v52_weather_art_stop();
 #ifdef ESP_PLATFORM

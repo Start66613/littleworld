@@ -1002,6 +1002,7 @@ static void update_room(bool rotate)
         if (clock.phase >= LW_DAY_PHASE_NIGHT) clock.phase = LW_DAY_PHASE_DUSK;
         else ui.lamp_warm = false;
     }
+    lw_v51_room_set_lamp_warm(ui.lamp_warm);
     lw_v51_room_tick(present ? &clock : NULL, ui.current == LW_V5_NIGHT);
 }
 

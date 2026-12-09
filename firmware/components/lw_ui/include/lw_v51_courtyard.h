@@ -20,3 +20,8 @@ bool lw_v51_courtyard_is_night(void);
 bool lw_v51_courtyard_sheltered(void);
 
 bool lw_v51_courtyard_dragon_visible(void);
+
+/* Native diagnostics: visible sprite's ground anchor and whether this exact
+ * rendered frame used an aligned normal map rather than the local fallback. */
+bool lw_v51_courtyard_cat_position(int *x, int *y);
+bool lw_v51_courtyard_cat_has_normal_map(void);

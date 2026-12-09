@@ -52,6 +52,7 @@ add_executable(LittleWorldAnniversary
     ${LW_COMPONENTS}/lw_ui/src/lw_v51_perf.c
     ${LW_COMPONENTS}/lw_ui/src/lw_v51_ime.c
     ${LW_COMPONENTS}/lw_ui/src/lw_v51_pinyin_dict.c
+    ${LW_COMPONENTS}/lw_ui/src/lw_v52_lighting.c
     ${LW_COMPONENTS}/lw_ui/src/lw_v51_room.c
     ${LW_COMPONENTS}/lw_ui/src/lw_v52_effects.c
     ${LW_COMPONENTS}/lw_backend/src/lw_sfx.c
@@ -205,6 +206,10 @@ endif()
 set(LW_V5_SAMPLE_ROOT "${CMAKE_CURRENT_LIST_DIR}/../dist/littleworld-v5-sd/littleworld" CACHE PATH "Public sample card directory")
 set(LW_V51_SAMPLE_ROOT "${CMAKE_CURRENT_LIST_DIR}/../dist/littleworld-v51-sd/littleworld" CACHE PATH "Our Little Home public sample card directory")
 if(BUILD_TESTING)
+    add_executable(V52LightingTests "../tests/host/test_lw_v52_lighting.c"
+        ${LW_COMPONENTS}/lw_ui/src/lw_v52_lighting.c)
+    target_include_directories(V52LightingTests PRIVATE ${LW_COMPONENTS}/lw_ui/src)
+    add_test(NAME sprite-lighting-model COMMAND V52LightingTests)
     add_test(NAME anniversary-reminders COMMAND AnniversaryReminderTests)
     add_test(NAME storage COMMAND StorageTests "${CMAKE_CURRENT_BINARY_DIR}/storage-fixtures")
     add_test(NAME rpg COMMAND RPGModelTests)

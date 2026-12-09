@@ -1183,6 +1183,72 @@ int v51_host_test(const char *root, const char *out, lw_system_t *system)
 }
 
 
+static void check_moving_lamps(const char *root, const char *out)
+{
+    if (!has_card_file(root, "courtyard.lwfa")) return;
+    const bool expect_room_map = has_card_file(root, "lighting/cat.walk.lwn");
+    const bool expect_yard_map = has_card_file(root, "lighting/cat.left.lwn");
+    const bool film = getenv("LW_TEST_CAPTURE_LIGHTING") != NULL;
+    control(LW_V5_SET_WEATHER);
+    control(LW_V5_WEATHER_CLEAR);
+    set_home_time(22, 12);
+    lw_v5_show(LW_V5_NIGHT);
+    int x = 0, y = 0;
+    bool room_ready = false;
+    for (unsigned i = 0; i < 240 && !room_ready; ++i) {
+        v5_host_test_advance(25);
+        wait_for_asset_worker(4);
+        room_ready = lw_v51_room_pet_position(&x, &y) &&
+                     (!expect_room_map || lw_v51_room_pet_has_normal_map());
+    }
+    expect(room_ready, "the room lamp shades an actual moving pet with a matching normal pack if present");
+    if (!room_ready) return;
+    const int first_x = x;
+    expect(first_x < 485 && y > 465, "the first indoor pet sample is away from the lamp");
+    screenshot(out, "lighting-room-far");
+    bool near = false;
+    unsigned frame = 0;
+    for (unsigned i = 0; i < 120 && !near; ++i) {
+        v5_host_test_advance(100);
+        if (film) {
+            char stem[56];
+            snprintf(stem, sizeof(stem), "moving-light-room-%03u", frame++);
+            screenshot(out, stem);
+        }
+        near = lw_v51_room_pet_position(&x, &y) && x >= 788;
+    }
+    expect(near && x - first_x > 285 && y < 450, "the indoor cat walks through the pool of the table lamp");
+    screenshot(out, "lighting-room-near");
+
+    lw_v5_show(LW_V5_COURTYARD);
+    expect(v5_host_wait_for_courtyard() && lw_v51_courtyard_is_night(),
+           "the courtyard opens at night for the wall-lamp test");
+    bool lit_sample = false, distant = false;
+    frame = 0;
+    for (unsigned i = 0; i < 440 && !distant; ++i) {
+        v5_host_test_advance(80);
+        if (expect_yard_map) wait_for_asset_worker(2);
+        if (!lw_v51_courtyard_cat_position(&x, &y)) continue;
+        const bool mapped = lw_v51_courtyard_cat_has_normal_map();
+        if (!lit_sample && x > 690 && (!expect_yard_map || mapped)) {
+            screenshot(out, "lighting-yard-near");
+            lit_sample = true;
+        }
+        if (film && lit_sample) {
+            char stem[56];
+            snprintf(stem, sizeof(stem), "moving-light-yard-%03u", frame++);
+            screenshot(out, stem);
+        }
+        if (lit_sample && x < 500 && (!expect_yard_map || mapped)) {
+            screenshot(out, "lighting-yard-far");
+            distant = true;
+        }
+    }
+    expect(lit_sample && distant, "the courtyard cat crosses the wall lamp with authored walk normals when provided");
+    tap_scene_nav();
+    expect(lw_v5_page() == LW_V5_NIGHT, "leaving a lit courtyard reaches the same night room");
+}
+
 LV_FONT_DECLARE(lw_font_device_18);
 LV_FONT_DECLARE(lw_font_device_22);
 
@@ -1284,6 +1350,7 @@ int v52_host_weather_test(const char *root, const char *out)
     control(LW_V5_WIFI_BACKUP);
     control(LW_V5_WIFI_BACKUP_TOGGLE);
     expect(has_label(lw_v5_root(), "TF 卡 Wi-Fi 备份已关闭"), "TF backup can be disabled again");
+    check_moving_lamps(root, out);
     printf("V5.2 native weather: %u checks, %u failures\n", s_checks, s_failures);
     return s_failures ? 1 : 0;
 }
