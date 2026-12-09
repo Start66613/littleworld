@@ -1321,6 +1321,68 @@ static void check_blank_weather(void)
            "room resumes without replaying the time spent blank");
 }
 
+static bool wait_yard_weather(lw_env_art_t art, bool night, bool *saw_approach,
+                             bool *effects_agree)
+{
+    for (unsigned i = 0; i < 100; ++i) {
+        v5_host_test_advance(100);
+        wait_for_asset_worker(12);
+        const lw_v52_effects_sample_t frame = lw_v52_effects_sample();
+        if (lw_v51_courtyard_approaching_shelter()) {
+            if (saw_approach) *saw_approach = true;
+            *effects_agree &= frame.art < LW_ENV_ART_RAIN && frame.drops == 0 && !frame.flash;
+        }
+        if (frame.art != LW_ENV_ART_STORM) *effects_agree &= !frame.flash;
+        if (frame.art < LW_ENV_ART_RAIN) *effects_agree &= frame.drops == 0;
+        if (frame.active && frame.art == art && frame.night == night) return true;
+    }
+    return false;
+}
+
+static void check_live_courtyard_weather(const char *root, const char *out)
+{
+    if (!has_card_file(root, "weather/courtyard-rain-day.lwr") ||
+        !has_card_file(root, "weather/courtyard-storm-day.lwr") ||
+        !has_card_file(root, "weather/courtyard-storm-night.lwr")) return;
+    lw_weather_snapshot_t observation = {
+        .valid = true, .online = true, .status = LW_WEATHER_READY,
+        .temperature_c = 12, .wind_direction_deg = 190, .wind_gust_kmh = -1,
+        .city = "Xiangtan"
+    };
+    v5_host_test_weather(observation);
+    set_home_time(10, 30);
+    lw_v5_show(LW_V5_COURTYARD);
+    bool agree = true, approach = false;
+    expect(wait_yard_weather(LW_ENV_ART_CLEAR, false, NULL, &agree),
+           "automatically observed clear courtyard begins on the actual clear plate");
+    /* Give waiting-room actors time to mount so the shelter lead-in is tested. */
+    for (unsigned i = 0; i < 12; ++i) {
+        v5_host_test_advance(100);
+        wait_for_asset_worker(9);
+    }
+    observation.weather_code = 63;
+    observation.precipitation_mm = 2;
+    v5_host_test_weather(observation);
+    expect(wait_yard_weather(LW_ENV_ART_RAIN, false, &approach, &agree) && approach,
+           "live rain lets the pets approach before publishing the rain painting");
+    screenshot(out, "weather-live-yard-rain");
+    observation.weather_code = 95;
+    v5_host_test_weather(observation);
+    expect(wait_yard_weather(LW_ENV_ART_STORM, false, NULL, &agree),
+           "a live storm replaces the current rainy plate");
+    tap(785, 60);
+    expect(wait_yard_weather(LW_ENV_ART_STORM, true, NULL, &agree),
+           "the night lantern switches to the actual night storm plate");
+    screenshot(out, "weather-live-yard-storm-night");
+    observation.weather_code = 0;
+    observation.precipitation_mm = 0;
+    v5_host_test_weather(observation);
+    expect(wait_yard_weather(LW_ENV_ART_CLEAR, true, NULL, &agree) && agree,
+           "clearing the sky removes rain and flash; no dry frame showed a rain or thunder preview");
+    screenshot(out, "weather-live-yard-clear-night");
+    tap_scene_nav();
+}
+
 int v52_host_weather_test(const char *root, const char *out)
 {
     check_weather_effect_clock();
@@ -1451,6 +1513,7 @@ int v52_host_weather_test(const char *root, const char *out)
     expect(world->sky == LW_ENV_SKY_UNKNOWN && world->art == LW_ENV_ART_OVERCAST,
            "expired observations fall back to a neutral scene");
     expect(v5_host_restart(root) && lw_weather_is_enabled(), "automatic opt-in survives a restart");
+    check_live_courtyard_weather(root, out);
 
     lw_v5_show(LW_V5_SETTINGS);
     control(LW_V5_WIFI_BACKUP);
