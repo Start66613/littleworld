@@ -972,6 +972,9 @@ static void motion_feedback(void)
     lv_obj_set_style_bg_color(obj, normal, 0);
     lv_obj_set_style_bg_color(obj, pressed, LV_STATE_PRESSED);
     lw_v51_motion_press(obj);
+    lv_obj_t *caption = lv_label_create(obj);
+    lv_label_set_text(caption, "OK");
+    lv_obj_center(caption);
 
     lw_v51_motion_enter(obj, LW_V51_MOTION_X, 18, 140);
     expect(lv_obj_get_style_translate_x(obj, 0) == 18, "entrance starts at its intended offset");
@@ -991,6 +994,14 @@ static void motion_feedback(void)
     lv_obj_remove_state(obj, LV_STATE_PRESSED);
     v5_host_test_advance(100);
     expect(lv_color_eq(lv_obj_get_style_bg_color(obj, 0), normal), "released feedback restores its baseline");
+    (void)lv_obj_send_event(obj, LV_EVENT_PRESSED, NULL);
+    v5_host_test_advance(70);
+    expect(lv_obj_get_style_translate_y(caption, 0) == 3 && lv_obj_get_style_translate_y(obj, 0) == 0,
+           "tactile touch dips the caption without shifting the hit area");
+    (void)lv_obj_send_event(obj, LV_EVENT_PRESS_LOST, NULL);
+    v5_host_test_advance(155);
+    expect(lv_obj_get_style_translate_y(caption, 0) == 0 && !lv_anim_get(obj, NULL),
+           "drag-off restores tactile feedback and stops work");
     lw_v51_motion_enter(obj, LW_V51_MOTION_Y, 10, 120);
     lw_v51_motion_enter(obj, LW_V51_MOTION_Y, 0, 0);
     expect(lv_obj_get_style_translate_y(obj, 0) == 0 && lv_anim_get(obj, NULL) == NULL,
@@ -998,6 +1009,74 @@ static void motion_feedback(void)
     lw_v51_motion_enter(obj, LW_V51_MOTION_Y, 10, 120);
     lv_obj_delete(obj);
     v5_host_test_advance(140);
+}
+
+static unsigned motion_capture_index;
+static void motion_capture(const char *out, unsigned frames)
+{
+    if (!getenv("LW_UI_MOTION_CAPTURE")) return;
+    for (unsigned i = 0; i < frames; ++i) {
+        char path[768];
+        const int n = snprintf(path, sizeof(path), "%s/ui-motion-%04u.bmp", out, motion_capture_index++);
+        v5_host_test_advance(20);
+        lv_refr_now(NULL);
+        if (n < 0 || n >= (int)sizeof(path) || lw_host_screenshot_bmp(path) != 0) {
+            expect(false, "save UI animation preview frame");
+            return;
+        }
+    }
+}
+
+static void motion_capture_gesture(const char *out)
+{
+    if (!getenv("LW_UI_MOTION_CAPTURE")) return;
+    lw_host_pointer_t *pointer = lw_host_pointer();
+    motion_capture(out, 12);
+    pointer->x = 978;
+    pointer->y = 10;
+    pointer->pressed = true;
+    for (unsigned i = 0; i < 7; ++i) {
+        motion_capture(out, 1);
+        pointer->y += 18;
+    }
+    pointer->pressed = false;
+    motion_capture(out, 27);
+    pointer->x = 916;
+    pointer->y = 91;
+    pointer->pressed = true;
+    motion_capture(out, 5);
+    pointer->pressed = false;
+    motion_capture(out, 19);
+}
+
+static void settings_motion_test(const char *out)
+{
+    const lw_v5_page_t page = lw_v5_page();
+    lw_v5_show(LW_V5_SETTINGS);
+    v5_host_test_advance(220);
+    motion_capture(out, 12);
+    control(LW_V5_SET_WEATHER);
+    lv_obj_t *cancel = lw_v5_control(LW_V5_CANCEL);
+    lv_obj_t *sheet = cancel ? lv_obj_get_parent(cancel) : NULL;
+    expect(sheet && lv_obj_get_style_translate_x(sheet, 0) != 0,
+           "settings sheet travels from the actual weather row");
+    motion_capture(out, 25);
+    v5_host_test_advance(210);
+    expect(sheet && lv_obj_get_style_translate_x(sheet, 0) == 0 &&
+           lv_obj_get_style_translate_y(sheet, 0) == 0 && !lv_anim_get(sheet, NULL),
+           "settings sheet settles with no running animation");
+    lv_obj_t *old_overlay = sheet ? lv_obj_get_parent(sheet) : NULL;
+    control(LW_V5_CANCEL);
+    expect(lw_v5_control(LW_V5_CANCEL) == NULL && old_overlay && lv_obj_is_valid(old_overlay) &&
+           !lv_obj_has_flag(old_overlay, LV_OBJ_FLAG_CLICKABLE) &&
+           !lv_obj_has_flag(cancel, LV_OBJ_FLAG_CLICKABLE),
+           "the exiting sheet remains visible briefly but accepts no clicks");
+    motion_capture(out, 18);
+    control(LW_V5_SET_WEATHER);
+    expect(lw_v5_control(LW_V5_CANCEL) != NULL, "settings sheet can reopen immediately while exiting");
+    lw_v5_show(page == LW_V5_SETTINGS ? LW_V5_HOME : page);
+    v5_host_test_advance(225);
+    expect(lw_v5_control(LW_V5_CANCEL) == NULL, "navigation cancels sheet callbacks safely");
 }
 
 int v51_host_test(const char *root, const char *out, lw_system_t *system)
@@ -1121,6 +1200,8 @@ int v51_host_test(const char *root, const char *out, lw_system_t *system)
     tap(870, 397);
     tap(501, 338);
     expect(!lw_v51_controls_active() && lw_v5_page() == LW_V5_HOME, "blank screen wakes to the room");
+    motion_capture_gesture(out);
+    settings_motion_test(out);
 
     if (root != NULL && data->photo_count > 0) {
         tap(508, 140);

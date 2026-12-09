@@ -49,6 +49,8 @@ typedef enum { EDIT_TIME, EDIT_ANNIVERSARY, EDIT_INTERVAL, EDIT_NIGHT } edit_kin
 
 static struct {
     lv_obj_t *root, *page, *overlay, *blank, *letter_music, *controls[LW_V5_CONTROL_COUNT];
+    lv_obj_t *sheet, *retiring_sheet;
+    lv_point_t sheet_origin;
     lv_obj_t *weather_summary, *weather_detail;
     lv_obj_t *clock_summary, *backup_detail, *backup_report;
     bool backup_request_rejected;
@@ -596,19 +598,48 @@ static void viewer_tap(lv_event_t *event)
     viewer_visibility(lv_obj_has_flag(ui.viewer_bar, LV_OBJ_FLAG_HIDDEN));
 }
 
+static void retired_sheet_deleted(lv_event_t *event)
+{
+    if (lv_event_get_target_obj(event) == ui.retiring_sheet) ui.retiring_sheet = NULL;
+}
+
+static void enter_sheet(lv_obj_t *sheet, lv_event_t *event)
+{
+    ui.sheet = sheet;
+    if (!ui.home_mode) return;
+    if (ui.retiring_sheet) lv_obj_delete(ui.retiring_sheet);
+    ui.sheet_origin = lw_v51_motion_origin(sheet, event ? lv_event_get_target_obj(event) : NULL,
+                                           (lv_point_t){.x = 0, .y = 20});
+    lw_v51_motion_sheet_open(sheet, ui.sheet_origin);
+}
+
+static void dismiss_sheet(void)
+{
+    lv_obj_t *overlay = ui.overlay;
+    lv_obj_t *sheet = ui.sheet;
+    ui.overlay = ui.sheet = NULL;
+    if (!overlay) return;
+    if (!ui.home_mode || !sheet) {
+        lv_obj_delete(overlay);
+        return;
+    }
+    if (ui.retiring_sheet) lv_obj_delete(ui.retiring_sheet);
+    ui.retiring_sheet = overlay;
+    lv_obj_add_event_cb(overlay, retired_sheet_deleted, LV_EVENT_DELETE, NULL);
+    lw_v51_motion_sheet_close(overlay, sheet, ui.sheet_origin);
+}
+
 static void close_photo_details(lv_event_t *event)
 {
     (void)event;
     if (ui.overlay == NULL) return;
-    lv_obj_delete(ui.overlay);
-    ui.overlay = NULL;
+    dismiss_sheet();
     viewer_visibility(true);
     ui.last_switch = lv_tick_get();
 }
 
 static void open_photo_details(lv_event_t *event)
 {
-    (void)event;
     const unsigned index = lw_v5_photos_index();
     const lw_content_t *content = lw_content_get();
     if (ui.overlay != NULL || index >= content->photo_count) return;
@@ -619,8 +650,7 @@ static void open_photo_details(lv_event_t *event)
     button_press(ui.overlay, close_photo_details, 0);
     lv_obj_t *sheet = box(ui.overlay, 182, 143, 660, 314, SHEET, 12);
     lv_obj_add_flag(sheet, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_t *heading = label(sheet, photo->title, lw_v5_body_font(), 32, 25, 458, INK);
-    lw_v51_motion_enter(heading, LW_V51_MOTION_Y, 9, 115);
+    label(sheet, photo->title, lw_v5_body_font(), 32, 25, 458, INK);
     button(sheet, "关闭", 531, 15, 100, 46, PAPER, ROSE, close_photo_details, 0);
     if (lw_date_valid(photo->date)) {
         char date[32];
@@ -635,6 +665,7 @@ static void open_photo_details(lv_event_t *event)
     const char *story = photo->description;
     label(reading, story != NULL && story[0] ? story : "这张照片还没有说明。",
           lw_v5_body_font(), 0, 0, 578, INK);
+    enter_sheet(sheet, event);
 }
 
 static void paint_home(void)
@@ -1086,6 +1117,7 @@ static void paint_page(lw_v5_page_t page)
     }
     ui.photo = ui.caption = ui.photo_detail = ui.album_list = ui.letter_scroll = ui.viewer_bar = NULL;
     ui.time = ui.date = ui.status = ui.anniversary = ui.next = ui.overlay = ui.letter_music = NULL;
+    ui.sheet = ui.retiring_sheet = NULL;
     memset(ui.controls, 0, sizeof(ui.controls));
     ui.weather_summary = ui.weather_detail = NULL;
     ui.clock_summary = ui.backup_detail = ui.backup_report = NULL;
@@ -1182,6 +1214,7 @@ static lv_obj_t *setting_row(const char *name, const char *value, int x, int y, 
     if (action != NULL) {
         label(row, ">", &lw_font_22, 410, 25, 22, ROSE);
         lv_obj_set_style_bg_color(row, lv_color_hex(MAT), LV_STATE_PRESSED);
+        if (ui.home_mode) lw_v51_motion_press(row);
         button_press(row, action, data);
         if (id < LW_V5_CONTROL_COUNT) ui.controls[id] = row;
     }
@@ -1218,33 +1251,51 @@ static void setting_slider(const char *title, int y, bool volume)
     lv_obj_add_event_cb(slider, slider_event, LV_EVENT_RELEASED, (void *)(intptr_t)volume);
 }
 
+static void setting_value(edit_kind_t kind, char value[72])
+{
+    switch (kind) {
+    case EDIT_TIME: {
+        lw_ui_clock_t clock;
+        if (lw_ui_clock_read(&clock) && clock.trusted)
+            snprintf(value, 72, "%04d-%02u-%02u     %02u:%02u", clock.year, clock.month, clock.day,
+                     clock.hour, clock.minute);
+        else snprintf(value, 72, "请确认本地时间");
+        break;
+    }
+    case EDIT_ANNIVERSARY: {
+        const lw_date_t date = anniversary_date();
+        if (lw_date_valid(date)) snprintf(value, 72, "%04d-%02d-%02d", date.year, date.month, date.day);
+        else snprintf(value, 72, "尚未设置");
+        break;
+    }
+    case EDIT_INTERVAL:
+        snprintf(value, 72, "每 %u 秒切换", ui.prefs.interval);
+        break;
+    case EDIT_NIGHT:
+        if (ui.prefs.night_auto)
+            snprintf(value, 72, "每天 %02u:%02u 开启", ui.prefs.night_start / 60, ui.prefs.night_start % 60);
+        else snprintf(value, 72, "手动开启");
+        break;
+    }
+}
+
 static void paint_settings(void)
 {
     page_head("设置");
-    lw_ui_clock_t clock;
-    const bool present = lw_ui_clock_read(&clock) && clock.trusted;
-    char clock_text[72] = "请确认本地时间";
-    if (present) snprintf(clock_text, sizeof(clock_text), "%04d-%02u-%02u     %02u:%02u",
-                          clock.year, clock.month, clock.day, clock.hour, clock.minute);
-    lv_obj_t *clock_row = setting_row("时间与日期", clock_text, 40, 106, LW_V5_SET_TIME,
+    char value[72];
+    setting_value(EDIT_TIME, value);
+    lv_obj_t *clock_row = setting_row("时间与日期", value, 40, 106, LW_V5_SET_TIME,
                 lw_ui_clock_can_set_manual() ? open_editor : NULL, EDIT_TIME);
     ui.clock_summary = lv_obj_get_child(clock_row, 1);
     if (ui.services.persist_status != NULL)
         lv_obj_set_style_text_font(ui.clock_summary, &lw_font_device_18, 0);
 
-    char anniversary[42] = "尚未设置";
-    const lw_date_t date = anniversary_date();
-    if (lw_date_valid(date)) snprintf(anniversary, sizeof(anniversary), "%04d-%02d-%02d", date.year, date.month, date.day);
-    setting_row("纪念日", anniversary, 40, 201, LW_V5_SET_ANNIVERSARY, open_editor, EDIT_ANNIVERSARY);
-
-    char interval[42];
-    snprintf(interval, sizeof(interval), "每 %u 秒切换", ui.prefs.interval);
-    setting_row("照片轮播", interval, 40, 296, LW_V5_SET_INTERVAL, open_editor, EDIT_INTERVAL);
-
-    char night[60] = "手动开启";
-    if (ui.prefs.night_auto) snprintf(night, sizeof(night), "每天 %02u:%02u 开启",
-                                    ui.prefs.night_start / 60, ui.prefs.night_start % 60);
-    setting_row("夜间模式", night, 40, 391, LW_V5_SET_NIGHT, open_editor, EDIT_NIGHT);
+    setting_value(EDIT_ANNIVERSARY, value);
+    setting_row("纪念日", value, 40, 201, LW_V5_SET_ANNIVERSARY, open_editor, EDIT_ANNIVERSARY);
+    setting_value(EDIT_INTERVAL, value);
+    setting_row("照片轮播", value, 40, 296, LW_V5_SET_INTERVAL, open_editor, EDIT_INTERVAL);
+    setting_value(EDIT_NIGHT, value);
+    setting_row("夜间模式", value, 40, 391, LW_V5_SET_NIGHT, open_editor, EDIT_NIGHT);
 
     setting_slider("屏幕亮度", 106, false);
     setting_slider("提醒音量", 201, true);
@@ -1332,8 +1383,7 @@ static void close_device_panel(lv_event_t *event)
     for (unsigned i = LW_V5_WEATHER_AUTO; i <= LW_V5_WEATHER_STORM; ++i) ui.controls[i] = NULL;
     ui.controls[LW_V5_CANCEL] = NULL;
     ui.controls[LW_V5_WIFI_BACKUP_TOGGLE] = ui.controls[LW_V5_WIFI_BACKUP_RETRY] = NULL;
-    lv_obj_delete(ui.overlay);
-    ui.overlay = NULL;
+    dismiss_sheet();
 }
 
 static void select_weather(lv_event_t *event)
@@ -1354,7 +1404,6 @@ static void select_weather(lv_event_t *event)
 
 static void open_weather(lv_event_t *event)
 {
-    (void)event;
     if (ui.overlay != NULL) return;
     ui.overlay = box(ui.page, 0, 0, WIDTH, HEIGHT, INK, 0);
     lv_obj_set_style_bg_opa(ui.overlay, LV_OPA_40, 0);
@@ -1375,6 +1424,7 @@ static void open_weather(lv_event_t *event)
     }
     ui.controls[LW_V5_CANCEL] = button(panel, "返回", 623, 405, 156, 50, MAT, INK, close_device_panel, 0);
     sync_weather(0);
+    enter_sheet(panel, event);
 }
 
 static const char *persist_text(lw_persist_result_t value)
@@ -1452,7 +1502,6 @@ static void retry_wifi_backup(lv_event_t *event)
 
 static void open_wifi_backup(lv_event_t *event)
 {
-    (void)event;
     if (ui.overlay != NULL || ui.services.wifi_backup_set == NULL || ui.services.persist_status == NULL) return;
     ui.backup_request_rejected = false;
     ui.overlay = box(ui.page, 0, 0, WIDTH, HEIGHT, INK, 0);
@@ -1478,6 +1527,7 @@ static void open_wifi_backup(lv_event_t *event)
                                    &lw_font_device_22, 0);
     }
     sync_persistence();
+    enter_sheet(panel, event);
 }
 
 static struct {
@@ -1531,7 +1581,8 @@ static void adjust_editor(lv_event_t *event)
 
 static void finish_editor(lv_event_t *event)
 {
-    if ((intptr_t)lv_event_get_user_data(event) != 0) {
+    const bool confirm = (intptr_t)lv_event_get_user_data(event) != 0;
+    if (confirm) {
         bool saved;
         if (edit.kind == EDIT_TIME) {
             saved = lw_ui_clock_set_manual(edit.date, edit.hour, edit.minute);
@@ -1558,7 +1609,24 @@ static void finish_editor(lv_event_t *event)
             return;
         }
     }
-    paint_page(LW_V5_SETTINGS);
+    if (!ui.home_mode) {
+        paint_page(LW_V5_SETTINGS);
+        return;
+    }
+    ui.controls[LW_V5_CANCEL] = ui.controls[LW_V5_CONFIRM] = NULL;
+    if (confirm) {
+        static const lw_v5_control_t rows[] = {
+            LW_V5_SET_TIME, LW_V5_SET_ANNIVERSARY, LW_V5_SET_INTERVAL, LW_V5_SET_NIGHT
+        };
+        lv_obj_t *row = ui.controls[rows[edit.kind]];
+        if (row != NULL) {
+            char value[72];
+            setting_value(edit.kind, value);
+            update_label(lv_obj_get_child(row, 1), value);
+        }
+        sync_persistence();
+    }
+    dismiss_sheet();
 }
 
 static void field(lv_obj_t *parent, const char *name, int index, int action, int x, int width)
@@ -1617,8 +1685,7 @@ static void open_editor(lv_event_t *event)
     lv_obj_add_flag(ui.overlay, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_t *panel = box(ui.overlay, 105, 58, 814, 484, SHEET, 8);
     const char *const titles[] = {"设置本地时间", "设置纪念日", "照片轮播", "夜间模式"};
-    lv_obj_t *heading = label(panel, titles[edit.kind], &lw_font_28, 34, 26, 720, INK);
-    if (ui.home_mode) lw_v51_motion_enter(heading, LW_V51_MOTION_Y, 10, 120);
+    label(panel, titles[edit.kind], &lw_font_28, 34, 26, 720, INK);
     if (edit.kind == EDIT_TIME) {
         label(panel, "断电后请重新确认时间。", &lw_font_18, 35, 68, 710, SOFT);
     }
@@ -1643,6 +1710,7 @@ static void open_editor(lv_event_t *event)
     ui.controls[LW_V5_CANCEL] = button(panel, "取消", 482, 394, 116, 56, SHEET, SOFT, finish_editor, 0);
     ui.controls[LW_V5_CONFIRM] = button(panel, "保存", 623, 394, 156, 56, ROSE, SHEET, finish_editor, 1);
     refresh_editor();
+    enter_sheet(panel, event);
 }
 
 static bool start(lw_system_t *system, const char *resource_root, bool home_mode,

@@ -2,6 +2,7 @@
 #pragma once
 
 #include "lvgl.h"
+#include "lw_v51_motion.h"
 
 LV_FONT_DECLARE(lw_font_device_18);
 
@@ -43,6 +44,7 @@ static inline lv_obj_t *lw_scene_nav_create(lv_obj_t *parent, bool returning, lv
     lv_obj_set_style_text_color(caption, lv_color_hex(0xfff1d9), 0);
     lv_label_set_text(caption, returning ? "返回小家" : "去庭院");
     lv_obj_align(caption, LV_ALIGN_LEFT_MID, 42, 0);
+    lw_v51_motion_press(button);
     lv_obj_add_event_cb(button, click, LV_EVENT_CLICKED, NULL);
     return button;
 }

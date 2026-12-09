@@ -1216,8 +1216,7 @@ void lw_v51_room_set_dock(bool show)
     if (show) room.dock_opened = lv_tick_get();
     if (room.dock_open == show) return;
     room.dock_open = show;
-    visible(room.dock, show);
-    lw_v51_motion_enter(room.dock, LW_V51_MOTION_Y, show ? 12 : 0, show ? 100 : 0);
+    lw_v51_motion_strip(room.dock, show, 28);
 }
 
 bool lw_v51_room_dock_visible(void) { return room.dock_open; }
