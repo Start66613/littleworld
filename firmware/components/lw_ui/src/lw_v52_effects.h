@@ -12,6 +12,8 @@ void lw_v52_effects_courtyard_plate(const lv_image_dsc_t *plate, lw_env_art_t ar
                                    lv_color_t tint, lv_opa_t opacity);
 unsigned lw_v52_effects_plant_steps(void);
 unsigned lw_v52_effects_plant_fallbacks(void);
+void lw_v52_effects_room_wet_plate(bool ready);
+unsigned lw_v52_effects_glass_steps(void);
 void lw_v52_effects_update(lw_env_art_t shown_weather, bool night, bool background_ready);
 void lw_v52_effects_unmount(void);
 unsigned lw_v52_effects_loop_count(void);

@@ -6,6 +6,7 @@
 #include <string.h>
 
 #include "lw_content.h"
+#include "lw_sfx.h"
 #include "lw_v51_motion.h"
 
 LV_FONT_DECLARE(lw_font_18);
@@ -159,6 +160,7 @@ static void slider_change(lv_event_t *event)
     int32_t value = lv_slider_get_value(lv_event_get_target_obj(event));
     const bool applied = volume ? lw_system_volume(c.system, value) : lw_system_brightness(c.system, value);
     if (applied) {
+        if (volume) lw_sfx_set_enabled(!c.system->prefs.muted && c.system->prefs.volume != 0);
         char percent[12];
         snprintf(percent, sizeof(percent), "%ld%%", (long)value);
         lv_label_set_text(c.slider_label[volume], percent);
@@ -467,7 +469,10 @@ static void command(lv_event_t *event)
         break;
     case MUTE: {
         const bool ok = lw_system_mute(c.system, !c.system->prefs.muted);
-        if (ok) (void)lw_system_save(c.system);
+        if (ok) {
+            lw_sfx_set_enabled(!c.system->prefs.muted && c.system->prefs.volume != 0);
+            (void)lw_system_save(c.system);
+        }
         render(VIEW_CONTROLS);
         if (!ok) note("声音当前不可用");
         break;

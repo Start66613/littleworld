@@ -25,10 +25,18 @@ def main():
             if not source.is_file():
                 continue
             name = target / folder / source.relative_to(weather / folder)
-            if name.exists():
-                continue  # The base carries the newer four courtyard umbrella plates.
+            # Keep the baked-pet ordinary-rain paintings. For thunderstorms
+            # use the exact overlay paintings matched to rain.lwfa and live pets.
+            paired_storm = folder == "weather" and source.name in {
+                "courtyard-storm-day.lwr", "courtyard-storm-night.lwr"}
+            if name.exists() and not paired_storm:
+                continue
             name.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(source, name)
+    # The original flash-shadow faces match only identified storm paintings.
+    rain_clip = ROOT / "assets-src" / "courtyard-rain-2026-12-07" / "runtime" / "rain.lwfa"
+    if not (target / "weather" / "rain.lwfa").exists() and rain_clip.is_file():
+        shutil.copy2(rain_clip, target / "weather" / "rain.lwfa")
     print(target)
 
 if __name__ == "__main__":

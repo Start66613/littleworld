@@ -8,6 +8,7 @@
 #include "lw/lw_platform.h"
 #include "lw/lw_state.h"
 #include "lw_content.h"
+#include "lw_sfx.h"
 #include "lw_path.h"
 #include "lw_environment.h"
 #include "lw_weather.h"
@@ -1014,11 +1015,17 @@ static void gift_enter_home(void)
     update_room_music();
 }
 
+static void effect_audio_policy(void)
+{
+    lw_sfx_set_enabled(!ui.system || (!ui.system->prefs.muted && ui.system->prefs.volume != 0));
+}
+
 static void tick(lv_timer_t *timer)
 {
     (void)timer;
     refresh_data();
     if (ui.system != NULL) lw_system_tick(ui.system, 1000);
+    effect_audio_policy();
     if (ui.home_mode) {
         sync_weather(1);
         update_room_music();
@@ -1151,6 +1158,7 @@ static void slider_event(lv_event_t *event)
     const int value = lv_slider_get_value(lv_event_get_target_obj(event));
     const bool applied = volume ? lw_system_volume(ui.system, value) : lw_system_brightness(ui.system, value);
     if (applied) {
+        if (volume) effect_audio_policy();
         char text[16];
         snprintf(text, sizeof(text), "%d%%", value);
         update_label(ui.slider_values[volume], text);
@@ -1561,6 +1569,8 @@ static bool start(lw_system_t *system, const char *resource_root, bool home_mode
     if (ui.root != NULL || lv_screen_active() == NULL) return false;
     ui.system = system;
     ui.resource_root = resource_root;
+    lw_sfx_init(resource_root);
+    effect_audio_policy();
     ui.home_mode = home_mode;
     ui.courtyard_available = home_mode && lw_v51_courtyard_available(resource_root);
     if (services != NULL) ui.services = *services;
@@ -1603,6 +1613,8 @@ bool lw_v51_start(lw_system_t *system, const char *resource_root, const lw_v51_s
 
 void lw_v5_stop(void)
 {
+    lw_sfx_stop_loop();
+    lw_sfx_set_enabled(false);
     if (ui.root == NULL) return;
     if (ui.home_mode) {
         lw_weather_set_enabled(false);

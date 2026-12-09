@@ -15,9 +15,11 @@ bool lw_v51_courtyard_backdrop_ready(void);
 /* Optional asset loading is finished; a missing pack leaves a static yard. */
 bool lw_v51_courtyard_ready(void);
 bool lw_v51_courtyard_is_night(void);
-/* True when the umbrella painting is up and every roaming sprite is
- * hidden: the pets are drawn into that backdrop, sheltering under the bench. */
+/* True once the wet painting and its matched pet layers have settled. */
 bool lw_v51_courtyard_sheltered(void);
+bool lw_v51_courtyard_approaching_shelter(void);
+unsigned lw_v51_courtyard_rain_head_mask(void);
+unsigned lw_v51_courtyard_shelter_frames(void);
 
 bool lw_v51_courtyard_dragon_visible(void);
 

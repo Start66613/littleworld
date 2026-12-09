@@ -3,6 +3,7 @@
 #include "lw_sfx.h"
 #include "lw_v52_effects.h"
 #include "lw_v52_lighting.h"
+#include "lw_v52_scene_audio.h"
 #include "lw_v52_weather_art.h"
 #include "lw_v52_scene_nav.h"
 #include "lw_pixel_utils.h"
@@ -40,6 +41,10 @@ enum {
 };
 
 typedef enum { DOG, CAT, SLIME, PETS, DRAGON = PETS, COUPLE, ACTORS } actor_id_t;
+typedef enum { WET_NONE, WET_BAKED_UNKNOWN, WET_BAKED, WET_LIVE, WET_LIVE_ALIGNED } wet_plate_t;
+enum { SHELTER_DURATION = 1520 };
+static const int shelter_x[PETS] = {684, 382, 546};
+static const int shelter_y[PETS] = {408, 410, 416};
 
 static const char *const backgrounds[] = {"courtyard-day.lwr", "courtyard-night.lwr"};
 
@@ -131,7 +136,8 @@ typedef struct {
     unsigned frame, perch, travel_ms;
     int x, y, contact_x, contact_y, light_x, light_y;
     uint32_t last_motion, light_updated;
-    bool night_buffer, normal_buffer;
+    unsigned light_buffer;
+    bool normal_buffer;
     pet_phase_t phase;
     bool left, shown_mirrored, reacting, settle, ready_to_move, react_after_rise;
 } actor_t;
@@ -152,10 +158,27 @@ static struct {
     } walk_normals[PETS];
     lv_image_dsc_t backgrounds[2];
     actor_t actor[ACTORS];
-    actor_t face[2];
+    actor_t face[2], shelter_patch;
+    struct {
+        const uint8_t *pin;
+        unsigned w, h, frames, frame_ms, shown, advances, requests, queued;
+        uint32_t last_frame, last_request, last_prefetch;
+        bool active, night, valid, failed;
+    } shelter;
     frame_bounds_t slime_bounds[32];
     clip_t breathing[2];
-    clip_t faces[2][2];
+    clip_t faces[2][2], rain_faces[2][2], rain_breathing[2];
+    unsigned rain_head_mask;
+    const lv_image_dsc_t *waiting_wet;
+    lw_env_art_t waiting_art, shown_art;
+    wet_plate_t wet;
+    int approach_x[PETS], approach_y[PETS];
+    uint32_t shelter_started;
+    bool approaching, waiting_night, shown_night, wet_assets;
+    lw_file_cache_t *rain_cache;
+    const uint8_t *rain_pin;
+    uint32_t rain_requested;
+    unsigned rain_attempts;
     void (*return_room)(void);
     lv_point_t pressed;
     uint32_t dragon_started, dragon_wait, heart_started, breath_started;
@@ -179,7 +202,7 @@ static bool request_canceled(request_t *request)
     return loader_get(&request->canceled) != 0;
 }
 
-static uint8_t *read_asset(request_t *request, const char *name, bool backdrop, size_t *bytes)
+static uint8_t *read_asset(request_t *request, const char *name, bool backdrop, size_t max_bytes, size_t *bytes)
 {
     char path[PATH_LIMIT + 32];
     if (request_canceled(request) || !lw_path_join(path, sizeof(path), request->root, name)) return NULL;
@@ -187,7 +210,7 @@ static uint8_t *read_asset(request_t *request, const char *name, bool backdrop, 
     if (file == NULL) return NULL;
     const long size = fseek(file, 0, SEEK_END) == 0 ? ftell(file) : -1;
     uint8_t header[ROOM_HEADER];
-    const bool size_ok = backdrop ? size == ROOM_SIZE : size >= PACK_HEADER && size <= PACK_LIMIT;
+    const bool size_ok = backdrop ? size == ROOM_SIZE : size >= PACK_HEADER && (unsigned long)size <= max_bytes;
     const bool read_header = size_ok && fseek(file, 0, SEEK_SET) == 0 &&
                              fread(header, 1, sizeof(header), file) == sizeof(header);
     const bool valid = read_header && (backdrop ?
@@ -230,10 +253,10 @@ static void load_assets(request_t *request)
     const bool night = request->requested_night;
     size_t backdrop_bytes = 0;
     request->first_night = night;
-    request->backdrop[night] = read_asset(request, backgrounds[night], true, &backdrop_bytes);
+    request->backdrop[night] = read_asset(request, backgrounds[night], true, ROOM_SIZE, &backdrop_bytes);
     if (request->backdrop[night] == NULL) {
         request->first_night = !night;
-        request->backdrop[!night] = read_asset(request, backgrounds[!night], true, &backdrop_bytes);
+        request->backdrop[!night] = read_asset(request, backgrounds[!night], true, ROOM_SIZE, &backdrop_bytes);
         if (request->backdrop[!night] == NULL) {
             loader_set(&request->stage, LOAD_FAILED);
             return;
@@ -242,10 +265,10 @@ static void load_assets(request_t *request)
     loader_set(&request->stage, LOAD_FIRST_BACKDROP);
     if (request->first_night == night) {
         /* Warm the lantern's other view while the current view is on screen. */
-        request->backdrop[!night] = read_asset(request, backgrounds[!night], true, &backdrop_bytes);
+        request->backdrop[!night] = read_asset(request, backgrounds[!night], true, ROOM_SIZE, &backdrop_bytes);
     }
     loader_set(&request->stage, LOAD_BACKDROPS);
-    request->pack = read_asset(request, "courtyard.lwfa", false, &request->pack_bytes);
+    request->pack = read_asset(request, "courtyard.lwfa", false, PACK_LIMIT, &request->pack_bytes);
     loader_set(&request->stage, LOAD_COMPLETE);
 }
 
@@ -303,10 +326,8 @@ static void start_request(void)
     loader_set(&loader_busy, 0);
 }
 
-static clip_t find_clip(const request_t *request, const char *name)
+static clip_t find_pack_clip(const uint8_t *pack, size_t size, const char *name)
 {
-    const uint8_t *pack = request->pack;
-    const size_t size = request->pack_bytes;
     if (pack == NULL || size < PACK_HEADER || memcmp(pack, "LWFA0001", 8) != 0 ||
         u16(pack + 8) != 1 || u32(pack + 12) != size) return (clip_t){0};
     const unsigned records = u16(pack + 10);
@@ -332,6 +353,11 @@ static clip_t find_clip(const request_t *request, const char *name)
     return (clip_t){0};
 }
 
+static clip_t find_clip(const request_t *request, const char *name)
+{
+    return find_pack_clip(request->pack, request->pack_bytes, name);
+}
+
 /* The only moving outdoor light interaction is the existing lantern control.
  * Its source coincides with the glass center in the 1024x600 night paintings.
  * The art already includes light on the wall and paving; light only the
@@ -341,6 +367,10 @@ static const lw_light_scene_t courtyard_lantern = {
     .lamp = {{.x = 781, .y = 84, .depth = 195, .radius = 470,
               .intensity = 630, .r = 255, .g = 176, .b = 94}},
     .lamp_count = 1,
+};
+
+static const lw_light_scene_t courtyard_rain_light = {
+    .ambient_r = 173, .ambient_g = 185, .ambient_b = 200
 };
 
 static int light_cell(int value)
@@ -445,10 +475,11 @@ static void pose(actor_t *actor, const clip_t *clip, unsigned frame, int x, int 
     if (actor->object == NULL || clip->pixels == NULL) return;
     const bool animal = actor == &court.actor[DOG] || actor == &court.actor[CAT] ||
                         actor == &court.actor[SLIME] || actor == &court.actor[DRAGON];
-    const bool night_light = animal && court.night;
+    const bool wet_day = animal && (court.wet == WET_LIVE || court.wet == WET_LIVE_ALIGNED);
+    const unsigned light_mode = animal && court.night ? 1u : wet_day ? 2u : 0u;
     const size_t pixels = (size_t)clip->width * clip->height;
     uint8_t *replacement = NULL;
-    if (night_light && pixels * 3u > actor->frame_capacity &&
+    if (light_mode != 0 && pixels * 3u > actor->frame_capacity &&
         pixels * 3u > actor->failed_capacity) {
         /* Most pets reuse the same buffer needed for mirror or walking crop.
          * Single-frame packs and the dragon have no day buffer; allocate one
@@ -464,14 +495,14 @@ static void pose(actor_t *actor, const clip_t *clip, unsigned frame, int x, int 
                          has_buffer && court.slime_bounds[frame].width > 0;
     const frame_bounds_t bounds = compact ? court.slime_bounds[frame] :
                                   (frame_bounds_t){0, 0, clip->width, clip->height};
-    const bool light = night_light && has_buffer;
+    const unsigned light = has_buffer ? light_mode : 0u;
     const uint8_t *normals = light ? walk_normal(clip, frame) : NULL;
     const int anchor_x = mirror ? (int)clip->width - 1 - (int)clip->anchor_x : (int)clip->anchor_x;
     const int anchor_y = (int)clip->anchor_y;
     bool new_position_light = false;
     if (light) {
         const int lx = light_cell(x), ly = light_cell(y);
-        if (!actor->night_buffer || ((lx != actor->light_x || ly != actor->light_y) &&
+        if (actor->light_buffer != light || ((lx != actor->light_x || ly != actor->light_y) &&
                                      lv_tick_elaps(actor->light_updated) >= 96u)) {
             actor->light_x = lx;
             actor->light_y = ly;
@@ -480,7 +511,7 @@ static void pose(actor_t *actor, const clip_t *clip, unsigned frame, int x, int 
         }
     }
     if (actor->shown != clip || actor->frame != frame || actor->shown_mirrored != mirror ||
-        actor->night_buffer != light || actor->normal_buffer != (normals != NULL) ||
+        actor->light_buffer != light || actor->normal_buffer != (normals != NULL) ||
         new_position_light || replacement != NULL) {
         if (actor->picture.data != NULL) lv_image_cache_drop(&actor->picture);
         uint8_t *old_buffer = NULL;
@@ -493,7 +524,8 @@ static void pose(actor_t *actor, const clip_t *clip, unsigned frame, int x, int 
         const bool shaded = light &&
             lw_lighting_rgb565a8(actor->frame_pixels, source, normals, clip->width,
                                  clip->height, actor->light_x - anchor_x,
-                                 actor->light_y - anchor_y, mirror, &courtyard_lantern);
+                                 actor->light_y - anchor_y, mirror,
+                                 light == 1u ? &courtyard_lantern : &courtyard_rain_light);
         if (shaded) {
             source = actor->frame_pixels;
         } else if (mirror) {
@@ -511,7 +543,7 @@ static void pose(actor_t *actor, const clip_t *clip, unsigned frame, int x, int 
         actor->shown = clip;
         actor->frame = frame;
         actor->shown_mirrored = mirror;
-        actor->night_buffer = light;
+        actor->light_buffer = light;
         actor->normal_buffer = shaded && normals != NULL;
     }
     actor->contact_x = x;
@@ -525,60 +557,68 @@ static void pose(actor_t *actor, const clip_t *clip, unsigned frame, int x, int 
     }
 }
 
-/* The rainy backdrops are painted with the couple already holding an umbrella,
- * so the runtime pair must not be drawn on top of it: two heads, one slightly
- * off, is the classic double-draw bug. The same weather keeps the small animals
- * off the wet paving, which is what the "shelter" rule below leans on. */
-static bool umbrella_scene(void)
+/* Sampled signatures of the six shipped wet LWRs. Unknown backgrounds are
+ * never overpainted with a second set of heads or pets. The V52 storm plates
+ * are byte-identical to the original rain animation's source art. */
+static wet_plate_t identify_wet_plate(const lv_image_dsc_t *image)
 {
-    const lw_env_state_t *env = lw_v52_environment();
-    const void *displayed = court.backdrop != NULL ? lv_image_get_src(court.backdrop) : NULL;
-    return env != NULL && (env->art == LW_ENV_ART_RAIN || env->art == LW_ENV_ART_STORM) &&
-           displayed != NULL && displayed != &court.backgrounds[0] && displayed != &court.backgrounds[1];
+    uint32_t hash = UINT32_C(2166136261);
+    for (unsigned y = 19; y < HEIGHT; y += 23) for (unsigned x = 11; x < WIDTH; x += 17) {
+        hash = (hash ^ u16(image->data + ((size_t)y * WIDTH + x) * 2u)) * UINT32_C(16777619);
+    }
+    switch (hash) {
+    case 0x82a5afa9u: case 0x573431eeu: return WET_BAKED;
+    case 0x767487e5u: case 0x64f00f0bu: return WET_LIVE;
+    case 0x880ff3e2u: case 0x4249ac20u: return WET_LIVE_ALIGNED;
+    default: return WET_BAKED_UNKNOWN;
+    }
 }
+
+static bool umbrella_scene(void) { return court.wet != WET_NONE; }
 
 static void breathe(void)
 {
     actor_t *couple = &court.actor[COUPLE];
-    const clip_t *clip = &court.breathing[court.night];
     if (couple->object == NULL) return;
-    if (umbrella_scene() || clip->pixels == NULL || court.backgrounds[court.night].data == NULL) {
+    const bool rain = court.wet == WET_LIVE_ALIGNED && court.shown_night == court.night;
+    const clip_t *clip = rain ? &court.rain_breathing[court.shown_night] : &court.breathing[court.night];
+    if ((!rain && (umbrella_scene() || court.backgrounds[court.night].data == NULL)) || clip->pixels == NULL) {
         lv_obj_add_flag(couple->object, LV_OBJ_FLAG_HIDDEN);
         return;
     }
-    if (lv_obj_has_flag(couple->object, LV_OBJ_FLAG_HIDDEN)) {
-        lv_obj_remove_flag(couple->object, LV_OBJ_FLAG_HIDDEN);
-    }
     const unsigned frame = (lv_tick_elaps(court.breath_started) / clip->frame_ms) % clip->frames;
     pose(couple, clip, frame, 533, 278);
+    lv_obj_remove_flag(couple->object, LV_OBJ_FLAG_HIDDEN);
 }
 
 static void animate_faces(void)
 {
     static const struct {
-        int x, y;
+        int x, y, rain_x, rain_y;
         unsigned period, offset;
     } people[] = {
-        {420, 145, 5700, 1000},
-        {532, 150, 7300, 3400},
+        {420, 145, 420, 140, 5700, 1000},
+        {532, 150, 542, 146, 7300, 3400},
     };
     const bool base_plate = lv_image_get_src(court.backdrop) == &court.backgrounds[court.night];
+    const bool rain = court.wet == WET_LIVE_ALIGNED && court.shown_night == court.night;
+    court.rain_head_mask = 0;
     const uint32_t elapsed = lv_tick_elaps(court.breath_started);
     for (unsigned i = 0; i < 2; ++i) {
         actor_t *face = &court.face[i];
-        const clip_t *clip = &court.faces[i][court.night];
+        const clip_t *clip = rain ? &court.rain_faces[i][court.shown_night] : &court.faces[i][court.night];
         if (face->object == NULL) continue;
         const unsigned time = (elapsed + people[i].offset) % people[i].period;
-        /* Frame zero is a rest pose, not a transparent eye patch. The
-         * daytime girl's whole clip uses a different face; keep the painted
-         * eyes. The other original clips only show during their actual blink
-         * on the matching plate. Weather plates keep their painted faces. */
-        if (!base_plate || (i == 1 && !court.night) || clip->pixels == NULL ||
+        /* Weather overlays never touch a different painting. Preserve the
+         * original open eyes between blinks and the corrected dry day face. */
+        if ((!rain && (!base_plate || (i == 1 && !court.night))) || clip->pixels == NULL ||
             time < clip->frame_ms || time >= clip->frames * clip->frame_ms) {
             lv_obj_add_flag(face->object, LV_OBJ_FLAG_HIDDEN);
             continue;
         }
-        pose(face, clip, time / clip->frame_ms, people[i].x, people[i].y);
+        pose(face, clip, time / clip->frame_ms, rain ? people[i].rain_x : people[i].x,
+             rain ? people[i].rain_y : people[i].y);
+        if (rain) court.rain_head_mask |= 1u << i;
         lv_obj_remove_flag(face->object, LV_OBJ_FLAG_HIDDEN);
     }
 }
@@ -587,24 +627,94 @@ static void refresh_backdrop(bool night)
 {
     const lw_env_state_t *env = lw_v52_environment();
     const lw_env_art_t art = env != NULL ? env->art : LW_ENV_ART_CLEAR;
-    const lv_image_dsc_t *backdrop = lw_v52_weather_art_get(true, art, night);
-    if (backdrop == NULL) backdrop = &court.backgrounds[night];
-    if (backdrop->data == NULL) backdrop = &court.backgrounds[!night];
-    const void *previous = lv_image_get_src(court.backdrop);
+    const bool wet_requested = art == LW_ENV_ART_RAIN || art == LW_ENV_ART_STORM;
+    if (court.waiting_wet && (court.waiting_art != art || court.waiting_night != night)) {
+        lw_v52_weather_art_release(court.waiting_wet);
+        court.waiting_wet = NULL;
+    }
+    if (!wet_requested) court.approaching = false;
+    const lv_image_dsc_t *previous = lv_image_get_src(court.backdrop);
+    const lv_image_dsc_t *weather = court.ready ? lw_v52_weather_art_get(true, art, night) : NULL;
+    const lv_image_dsc_t *backdrop = weather;
+    lw_env_art_t shown_art = art;
+    bool shown_night = night;
+    if (wet_requested && weather && court.wet == WET_NONE) {
+        if (!court.approaching) {
+            for (unsigned i = 0; i < PETS; ++i) {
+                actor_t *pet = &court.actor[i];
+                if (pet->shown == NULL) continue;
+                court.approaching = true;
+                court.approach_x[i] = pet->contact_x;
+                court.approach_y[i] = pet->contact_y;
+                pet->reacting = pet->react_after_rise = false;
+                pet->travel_ms = 0;
+                pet->phase = PET_STANDING;
+            }
+            court.shelter_started = lv_tick_get();
+        }
+        if (court.approaching && lv_tick_elaps(court.shelter_started) < SHELTER_DURATION) {
+            court.waiting_wet = weather;
+            court.waiting_art = art;
+            court.waiting_night = night;
+            backdrop = NULL;
+            if (previous != &court.backgrounds[0] && previous != &court.backgrounds[1]) {
+                backdrop = previous;
+                shown_art = court.shown_art;
+                shown_night = court.shown_night;
+            }
+        } else {
+            court.waiting_wet = NULL;
+            court.approaching = false;
+        }
+    } else if (wet_requested && weather == NULL && court.approaching &&
+               lv_tick_elaps(court.shelter_started) >= 2600u) {
+        court.approaching = false;
+    } else if (wet_requested && weather == NULL && court.wet != WET_NONE) {
+        /* Keep the current wet scene alive while another wet variant loads. */
+        backdrop = previous;
+        shown_art = court.shown_art;
+        shown_night = court.shown_night;
+    }
+    if (backdrop == NULL) {
+        backdrop = &court.backgrounds[night];
+        if (backdrop->data == NULL) backdrop = &court.backgrounds[!night];
+        shown_art = LW_ENV_ART_CLEAR;
+        shown_night = backdrop == &court.backgrounds[1];
+    }
     if (backdrop->data == NULL) return;
-    const bool tint_backdrop = backdrop == &court.backgrounds[!night];
     if (previous != backdrop) {
+        const wet_plate_t old_wet = court.wet;
+        court.wet = shown_art >= LW_ENV_ART_RAIN ? identify_wet_plate(backdrop) : WET_NONE;
+        court.shown_art = shown_art;
+        court.shown_night = shown_night;
         lv_image_set_src(court.backdrop, backdrop);
         lw_v52_weather_art_release(previous);
+        if (old_wet != WET_NONE && court.wet == WET_NONE) {
+            /* Restart the dry route from its closest ground perch rather
+             * than fast-forwarding through movements during the shower. */
+            for (unsigned i = 0; i < PETS; ++i) {
+                actor_t *pet = &court.actor[i];
+                int best = INT32_MAX;
+                for (unsigned j = 0; j < pets[i].count; ++j) {
+                    const perch_t *at = &pets[i].route[j];
+                    if (at->y < 430) continue;
+                    const int distance = abs(at->x - shelter_x[i]) + abs(at->y - shelter_y[i]);
+                    if (distance < best) { best = distance; pet->perch = j; }
+                }
+                pet->phase = PET_STANDING;
+                pet->travel_ms = 0;
+                pet->reacting = pet->settle = pet->ready_to_move = false;
+                pet->last_motion = lv_tick_get();
+            }
+        }
     }
-    const lv_opa_t opacity = tint_backdrop ? LV_OPA_40 : LV_OPA_TRANSP;
+    const lv_opa_t opacity = shown_night != night ? LV_OPA_40 : LV_OPA_TRANSP;
     const lv_color_t tint = lv_color_hex(night ? 0x253354 : 0xffca92);
     if (lv_obj_get_style_image_recolor_opa(court.backdrop, 0) != opacity) {
         lv_obj_set_style_image_recolor(court.backdrop, tint, 0);
         lv_obj_set_style_image_recolor_opa(court.backdrop, opacity, 0);
     }
-    const bool weather_plate = backdrop != &court.backgrounds[0] && backdrop != &court.backgrounds[1];
-    lw_v52_effects_courtyard_plate(backdrop, weather_plate ? art : LW_ENV_ART_CLEAR, tint, opacity);
+    lw_v52_effects_courtyard_plate(backdrop, shown_art, tint, opacity);
 }
 
 static void set_light(bool night)
@@ -665,6 +775,49 @@ static void install_backdrop(const request_t *request, bool night)
     if (court.backgrounds[night].data == NULL && request->backdrop[night] != NULL) {
         court.backgrounds[night] =
             lw_pixel_rgb565_image(request->backdrop[night] + ROOM_HEADER, WIDTH, HEIGHT, false);
+    }
+}
+
+static void install_wet_assets(const uint8_t *pack, size_t bytes)
+{
+    static const char *const heads[2][2] = {
+        {"boy.rainD", "boy.rainN"}, {"girl.rainD", "girl.rainN"},
+    };
+    court.wet_assets = true;
+    for (unsigned i = 0; i < 2; ++i) {
+        court.rain_breathing[i] = find_pack_clip(pack, bytes,
+                                                i ? "couple.rainN" : "couple.rainD");
+        for (unsigned j = 0; j < 2; ++j) {
+            court.rain_faces[i][j] = find_pack_clip(pack, bytes, heads[i][j]);
+        }
+        if (!court.face[i].object && (court.rain_faces[i][0].pixels || court.rain_faces[i][1].pixels))
+            court.face[i].object = actor_image();
+    }
+    if (!court.actor[COUPLE].object && (court.rain_breathing[0].pixels || court.rain_breathing[1].pixels))
+        court.actor[COUPLE].object = actor_image();
+}
+
+/* This optional pack exceeds a single weather frame. Load it only when
+ * its exact compatible art is visible, in an independent store so it cannot
+ * displace leaves, puddles or the next full backdrop. The dry path does no
+ * rain-pack I/O and holds no rain pixels. */
+static void poll_rain_assets(void)
+{
+    enum { RAIN_PACK_BYTES = 1359184 };
+    static const char file[] = "weather/rain.lwfa";
+    if (court.wet_assets || court.wet != WET_LIVE_ALIGNED) return;
+    if (!court.rain_cache) {
+        court.rain_cache = lw_file_cache_open(court.root, RAIN_PACK_BYTES);
+        if (!court.rain_cache) { court.wet_assets = true; return; }
+    }
+    court.rain_pin = lw_file_cache_borrow_ready(court.rain_cache, file, 0, RAIN_PACK_BYTES);
+    if (court.rain_pin != NULL) {
+        install_wet_assets(court.rain_pin, RAIN_PACK_BYTES);
+    } else if (court.rain_attempts < 2 &&
+               (court.rain_attempts == 0 || lv_tick_elaps(court.rain_requested) >= 2200u) &&
+               lw_file_cache_prefetch(court.rain_cache, file, 0, RAIN_PACK_BYTES)) {
+        ++court.rain_attempts;
+        court.rain_requested = lv_tick_get();
     }
 }
 
@@ -823,15 +976,139 @@ static unsigned loop_frame(const clip_t *clip, uint32_t elapsed)
     return (elapsed / clip->frame_ms) % clip->frames;
 }
 
+static void animate_shelter(actor_id_t id)
+{
+    actor_t *pet = &court.actor[id];
+    if (court.wet == WET_BAKED || court.wet == WET_BAKED_UNKNOWN) {
+        /* The painting already contains these three silhouettes. */
+        lv_obj_add_flag(pet->object, LV_OBJ_FLAG_HIDDEN);
+        return;
+    }
+    lv_obj_remove_flag(pet->object, LV_OBJ_FLAG_HIDDEN);
+    const uint32_t elapsed = lv_tick_elaps(court.shelter_started);
+    const int from_x = court.approach_x[id], from_y = court.approach_y[id];
+    const int to_x = shelter_x[id], to_y = shelter_y[id];
+    if (court.approaching) {
+        const unsigned offset = (unsigned)id * 65u;
+        unsigned t = elapsed <= offset ? 0u : elapsed - offset;
+        t = t > SHELTER_DURATION - offset ? SHELTER_DURATION - offset : t;
+        const int phase = (int)(t * 256u / (SHELTER_DURATION - offset));
+        const int ease = phase * phase * (768 - 2 * phase) / 65536;
+        const int lane[PETS] = {58, 28, 46};
+        const int x = from_x + (to_x - from_x) * ease / 256;
+        const int y = from_y + (to_y - from_y) * ease / 256 + lane[id] * phase * (256 - phase) / 16384;
+        pet->left = to_x < from_x;
+        const clip_t *stride = pet->left && pet->walk_left.pixels ? &pet->walk_left : &pet->walk;
+        if (!stride->pixels) stride = pet_idle(pet);
+        pose(pet, stride, loop_frame(stride, (uint32_t)t), x, y - (id == SLIME ? (int)(t % 220u) / 25 : 0));
+        return;
+    }
+    pet->left = id == DOG;
+    const clip_t *rest = pet_rest(pet);
+    pose(pet, rest, loop_frame(rest, elapsed + id * 230u), to_x, to_y);
+}
+
+static void clear_shelter_patch(void)
+{
+    if (court.shelter_patch.object) {
+        lv_image_set_src(court.shelter_patch.object, NULL);
+        lv_obj_add_flag(court.shelter_patch.object, LV_OBJ_FLAG_HIDDEN);
+        lv_image_cache_drop(&court.shelter_patch.picture);
+    }
+    if (court.shelter.pin)
+        lw_file_cache_unborrow(lw_v52_weather_art_cache(), court.shelter.pin);
+    memset(&court.shelter, 0, sizeof(court.shelter));
+}
+
+static void animate_shelter_patch(void)
+{
+    enum { HEADER = PACK_HEADER + PACK_RECORD };
+    const bool applicable = court.wet == WET_BAKED && court.night == court.shown_night;
+    if (court.shelter.active && (!applicable || court.shelter.night != court.shown_night))
+        clear_shelter_patch();
+    if (!applicable || court.shelter.failed) return;
+    court.shelter.active = true;
+    court.shelter.night = court.shown_night;
+    const char *file = court.shown_night ? "weather/shelter-night.lwfa" : "weather/shelter-day.lwfa";
+    lw_file_cache_t *cache = lw_v52_weather_art_cache();
+    if (!cache) return;
+    if (!court.shelter.valid) {
+        if (court.shelter.requests >= 2 && lv_tick_elaps(court.shelter.last_request) > 3200u) return;
+        const uint8_t *header = lw_file_cache_borrow_ready(cache, file, 0, HEADER);
+        if (!header) {
+            if (court.shelter.requests < 2 &&
+                (court.shelter.requests == 0 || lv_tick_elaps(court.shelter.last_request) >= 3000u) &&
+                lw_file_cache_prefetch(cache, file, 0, HEADER)) {
+                ++court.shelter.requests;
+                court.shelter.last_request = lv_tick_get();
+            }
+            return;
+        }
+        const unsigned n = u16(header + 28), w = u16(header + 30), h = u16(header + 32);
+        const unsigned ms = u16(header + 40);
+        const char *key = court.shown_night ? "shelter.N" : "shelter.D";
+        const bool valid = memcmp(header, "LWFA0001", 8) == 0 && u16(header + 8) == 1 &&
+            u16(header + 10) == 1 && memcmp(header + PACK_HEADER, key, 10) == 0 &&
+            n >= 3 && n <= 16 && w == 390 && h == 104 && ms >= 100 && ms <= 600 &&
+            u16(header + 34) == 0 && u16(header + 36) == 0 &&
+            u32(header + 44) == HEADER && u32(header + 12) == HEADER + (size_t)n * w * h * 3u;
+        lw_file_cache_unborrow(cache, header);
+        if (!valid) {
+            court.shelter.requests = 2;
+            court.shelter.last_request = lv_tick_get() - 4000u;
+            return;
+        }
+        court.shelter.w = w; court.shelter.h = h;
+        court.shelter.frames = n; court.shelter.frame_ms = ms;
+        court.shelter.valid = true;
+        court.shelter.queued = UINT32_MAX;
+        court.shelter.last_frame = lv_tick_get();
+    }
+    const size_t bytes = (size_t)court.shelter.w * court.shelter.h * 3u;
+    const unsigned next = court.shelter.pin ? (court.shelter.shown + 1u) % court.shelter.frames : 0;
+    if (!court.shelter.pin || lv_tick_elaps(court.shelter.last_frame) >= court.shelter.frame_ms) {
+        const uint8_t *pixels = lw_file_cache_borrow_ready(cache, file, HEADER + bytes * next, bytes);
+        if (pixels) {
+            if (!court.shelter_patch.object) {
+                court.shelter_patch.object = actor_image();
+                lv_obj_move_to_index(court.shelter_patch.object, 1);
+                lv_obj_set_pos(court.shelter_patch.object, 350, 325);
+            }
+            const uint8_t *old = court.shelter.pin;
+            if (old) lv_image_cache_drop(&court.shelter_patch.picture);
+            court.shelter_patch.picture = lw_pixel_rgb565_image(pixels, court.shelter.w, court.shelter.h, true);
+            lv_image_set_src(court.shelter_patch.object, &court.shelter_patch.picture);
+            lv_obj_remove_flag(court.shelter_patch.object, LV_OBJ_FLAG_HIDDEN);
+            court.shelter.pin = pixels;
+            court.shelter.shown = next;
+            court.shelter.last_frame = lv_tick_get();
+            ++court.shelter.advances;
+            if (old) lw_file_cache_unborrow(cache, old);
+        }
+    }
+    if (lv_tick_elaps(court.shelter.last_frame) >= 2700u) {
+        /* Malformed/truncated optional art must leave the still painting
+         * behind instead of causing endless SD reads or a frozen overlay. */
+        clear_shelter_patch();
+        court.shelter.active = true;
+        court.shelter.night = court.shown_night;
+        court.shelter.failed = true;
+        return;
+    }
+    const unsigned ahead = court.shelter.pin ? (court.shelter.shown + 1u) % court.shelter.frames : 0;
+    if ((court.shelter.queued != ahead || lv_tick_elaps(court.shelter.last_prefetch) >= 160u) &&
+        lw_file_cache_prefetch(cache, file, HEADER + bytes * ahead, bytes)) {
+        court.shelter.queued = ahead;
+        court.shelter.last_prefetch = lv_tick_get();
+    }
+}
+
 static void animate_pet(actor_id_t id)
 {
     actor_t *actor = &court.actor[id];
     if (actor->object == NULL) return;
-    if (umbrella_scene()) {
-        /* The umbrella paintings already carry the kitten, the slime and the
-         * puppy sheltering under the bench. Two of each is worse than none, so
-         * the sprites stand down while the painted ones are on screen. */
-        lv_obj_add_flag(actor->object, LV_OBJ_FLAG_HIDDEN);
+    if (court.approaching || umbrella_scene()) {
+        animate_shelter(id);
         return;
     }
     lv_obj_remove_flag(actor->object, LV_OBJ_FLAG_HIDDEN);
@@ -989,14 +1266,7 @@ static void show_heart(void)
  * sounds like too, so both can never disagree. */
 static void audio_tick(const lw_env_state_t *env)
 {
-    static int last_thunder;
-    const bool wet = env != NULL && (env->art == LW_ENV_ART_RAIN || env->art == LW_ENV_ART_STORM);
-    lw_sfx_loop(wet ? "rain" : "wind");
-    const int thunder = env != NULL ? (int)env->thunder_level : 0;
-    if (thunder > 0 && last_thunder == 0) {
-        lw_sfx_play("thunder");
-    }
-    last_thunder = thunder;
+    lw_v52_scene_audio_tick(env, court.night, lv_tick_get());
 }
 
 static void tick(lv_timer_t *timer)
@@ -1048,10 +1318,12 @@ static void tick(lv_timer_t *timer)
         lw_v52_effects_update(art, court.night, true);
         audio_tick(env);
     }
+    poll_rain_assets();
     animate_flight();
     breathe();
     animate_faces();
-    bool animating = false;
+    animate_shelter_patch();
+    bool animating = court.approaching;
     for (unsigned i = 0; i < PETS; ++i) {
         animate_pet((actor_id_t)i);
         animating |= court.actor[i].reacting || court.actor[i].travel_ms != 0 ||
@@ -1125,7 +1397,7 @@ static void tap(lv_point_t at)
                 /* Each creature answers in its own voice; the clip is one shot,
                  * so a second tap restarts it instead of stacking. */
                 lw_sfx_play(id == DOG ? "dog-bark" : (id == CAT ? "cat-meow" : "slime-hop"));
-                react(&court.actor[id]);
+                if (!umbrella_scene() && !court.approaching) react(&court.actor[id]);
                 return;
             }
         }
@@ -1133,6 +1405,12 @@ static void tap(lv_point_t at)
     if (!court.ready) return;
     if (in_box(at, 909, 183, 98, 166) || in_box(at, 904, 0, 120, 169)) {
         start_flight();
+        return;
+    }
+    /* Only the currently displayed wet plates have this fixed puddle
+     * on the paving. A tap disturbs the water without faking pet footsteps. */
+    if (court.wet >= WET_BAKED && in_box(at, 425, 463, 82, 20)) {
+        lw_v52_scene_audio_puddle(true, lv_tick_get());
         return;
     }
     if (in_box(at, 346, 145, 394, 261)) show_heart();
@@ -1168,8 +1446,10 @@ static void detach(lv_event_t *event)
     (void)event;
     if (court.request != NULL) loader_set(&court.request->canceled, 1);
     if (court.timer != NULL) lv_timer_delete(court.timer);
-    lw_sfx_stop_loop();
+    lw_v52_scene_audio_stop();
     lw_v52_effects_unmount();
+    lw_v52_weather_art_release(court.waiting_wet);
+    clear_shelter_patch();
     if (court.backdrop != NULL) {
         const void *previous = lv_image_get_src(court.backdrop);
         lv_image_set_src(court.backdrop, NULL);
@@ -1190,6 +1470,8 @@ static void detach(lv_event_t *event)
         if (face->picture.data != NULL) lv_image_cache_drop(&face->picture);
     }
     request_release(court.request);
+    if (court.rain_pin != NULL) lw_file_cache_unborrow(court.rain_cache, court.rain_pin);
+    if (court.rain_cache != NULL) lw_file_cache_close(court.rain_cache);
     for (unsigned id = 0; id < PETS; ++id) {
         if (court.walk_normals[id].pin)
             lw_file_cache_unborrow(lw_v52_weather_art_cache(), court.walk_normals[id].pin);
@@ -1273,13 +1555,20 @@ bool lw_v51_courtyard_ready(void) { return court.ready; }
 bool lw_v51_courtyard_is_night(void) { return court.night; }
 bool lw_v51_courtyard_sheltered(void)
 {
-    if (!umbrella_scene()) return false;
+    if (!umbrella_scene() || court.approaching) return false;
+    const bool live = court.wet == WET_LIVE || court.wet == WET_LIVE_ALIGNED;
     for (unsigned i = 0; i < PETS; ++i) {
-        if (court.actor[i].object == NULL) continue;
-        if (!lv_obj_has_flag(court.actor[i].object, LV_OBJ_FLAG_HIDDEN)) return false;
+        const actor_t *pet = &court.actor[i];
+        if (pet->object == NULL) continue;
+        if (live == lv_obj_has_flag(pet->object, LV_OBJ_FLAG_HIDDEN)) return false;
+        if (live && (pet->contact_x != shelter_x[i] || pet->contact_y != shelter_y[i])) return false;
     }
     return true;
 }
+
+bool lw_v51_courtyard_approaching_shelter(void) { return court.approaching; }
+unsigned lw_v51_courtyard_rain_head_mask(void) { return court.rain_head_mask; }
+unsigned lw_v51_courtyard_shelter_frames(void) { return court.shelter.advances; }
 
 bool lw_v51_courtyard_dragon_visible(void) { return court.flying; }
 

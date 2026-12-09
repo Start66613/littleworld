@@ -1315,6 +1315,14 @@ int v52_host_weather_test(const char *root, const char *out)
             }
             expect(lw_v5_page() == LW_V5_HOME && lw_v51_room_has_weather_scene(),
                    "room replaces the daylight fallback with an asynchronously loaded storm plate");
+            if (has_card_file(root, "weather/room-glass-rain.lwfa")) {
+                for (unsigned i = 0; i < 26 && lw_v52_effects_glass_steps() < 2; ++i) {
+                    v5_host_test_advance(120);
+                    wait_for_asset_worker(20);
+                }
+                expect(lw_v52_effects_glass_steps() >= 2,
+                       "weather room advances the real Meowa rain-on-glass frames");
+            }
             screenshot(out, "weather-room-storm");
         }
         lw_v5_show(LW_V5_COURTYARD);
@@ -1324,8 +1332,37 @@ int v52_host_weather_test(const char *root, const char *out)
         }
         expect(lw_v5_page() == LW_V5_COURTYARD && lw_v51_courtyard_sheltered(),
                "wet courtyard finishes the asynchronous backdrop swap and avoids duplicate pets");
+        if (has_card_file(root, "weather/rain.lwfa")) {
+            unsigned head_mask = 0;
+            for (unsigned i = 0; i < 100 && head_mask != 3u; ++i) {
+                v5_host_test_advance(100);
+                wait_for_asset_worker(3);
+                head_mask |= lw_v51_courtyard_rain_head_mask();
+            }
+            expect(head_mask == 3u, "both authored umbrella faces animate on the exact storm backdrop");
+        }
         screenshot(out, "weather-courtyard-storm");
         tap(82, 567);
+
+        if (has_card_file(root, "weather/shelter-day.lwfa")) {
+            lw_v5_show(LW_V5_SETTINGS);
+            control(LW_V5_SET_WEATHER);
+            control(LW_V5_WEATHER_RAIN);
+            lw_v5_show(LW_V5_HOME);
+            lw_v5_show(LW_V5_COURTYARD);
+            bool approaching = false;
+            for (unsigned i = 0; i < 120 && lw_v51_courtyard_shelter_frames() < 3u; ++i) {
+                v5_host_test_advance(100);
+                wait_for_asset_worker(14);
+                approaching |= lw_v51_courtyard_approaching_shelter();
+            }
+            expect(approaching && lw_v51_courtyard_sheltered(),
+                   "rain pets approach the bench before the wet painting replaces them");
+            expect(lw_v51_courtyard_shelter_frames() >= 3u && lw_v51_courtyard_rain_head_mask() == 0u,
+                   "the baked day-rain plate uses the real Meowa shelter loop without mismatching face overlays");
+            screenshot(out, "weather-courtyard-shelter-day");
+            tap(82, 567);
+        }
     }
     lw_v5_show(LW_V5_SETTINGS);
     control(LW_V5_SET_WEATHER);

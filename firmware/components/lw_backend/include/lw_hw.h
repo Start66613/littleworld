@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: MIT */
 #pragma once
 #include <stdbool.h>
+#include <stddef.h>
 #include <time.h>
 
 #ifdef __cplusplus
@@ -25,6 +26,11 @@ unsigned lw_hw_brightness_last(void);
 bool lw_hw_volume_set(unsigned percent, bool muted);
 void lw_hw_play_reminder(void); /* request a short asynchronous chime */
 bool lw_hw_room_music(bool play);
+/* SFX worker only. Copy at most 512 bytes of 22.05 kHz mono PCM16 into the
+ * existing speaker task, wait for one acknowledgment, and then reuse the
+ * source. The predicate can invalidate queued effects before output. */
+bool lw_hw_room_effect_write(const void *pcm, size_t bytes,
+                             bool (*current)(const void *), const void *request);
 void lw_hw_touch_feedback(void);
 void lw_hw_screen_blank(bool blank);
 bool lw_hw_time_get(struct tm *out);

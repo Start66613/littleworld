@@ -19,7 +19,7 @@ typedef struct {
     uint32_t requested, motion_ms, waiting_since, frame_requested;
     unsigned w, h, frames, frame_ms, shown, requests, queued_frame;
     int x, y;
-    bool header_ready, waiting;
+    bool header_ready, waiting, glass;
     unsigned steps;
 } loop_t;
 typedef struct {
@@ -29,7 +29,7 @@ typedef struct {
     int last_bend;
 } plant_t;
 static struct {
-    bool courtyard, active, mounted, night;
+    bool courtyard, active, mounted, night, wet_room_plate;
     lw_env_art_t weather;
     lw_env_quality_t quality;
     uint32_t updated, particle_updated, random;
@@ -174,8 +174,8 @@ static void update_loop(loop_t *loop, unsigned index, uint32_t elapsed, const lw
 {
     lw_file_cache_t *cache = lw_v52_weather_art_cache();
     if (!cache || !loop->file[0] || (!loop->header_ready && !load_header(loop, cache))) return;
-    const float speed = 0.65f + env->wind_speed * 0.00075f;
-    const bool reverse = env->wind_dir_deg != LW_ENV_DIR_UNKNOWN && env->wind_dir_deg > 180u;
+    const float speed = loop->glass ? 1.0f : 0.65f + env->wind_speed * 0.00075f;
+    const bool reverse = !loop->glass && env->wind_dir_deg != LW_ENV_DIR_UNKNOWN && env->wind_dir_deg > 180u;
     const uint32_t delta = (uint32_t)((float)elapsed * speed);
     loop->motion_ms += delta;
     if (loop->motion_ms > loop->frame_ms) loop->motion_ms = loop->frame_ms;
@@ -331,7 +331,9 @@ static void update_plants(const lw_env_state_t *env, bool environmental, uint32_
 
 static void update_particles(const lw_env_state_t *env)
 {
-    const unsigned limit = env->quality == LW_ENV_QUALITY_OFF || env->rain < 100u ? 0 :
+    const bool authored_glass = !view.courtyard && view.wet_room_plate &&
+                                view.loop[2].glass && view.loop[2].pin != NULL;
+    const unsigned limit = authored_glass || env->quality == LW_ENV_QUALITY_OFF || env->rain < 100u ? 0 :
         env->quality == LW_ENV_QUALITY_REDUCED ? 6u : env->rain > 700u ? DROPS : 10u;
     for (unsigned i = 0; i < DROPS; ++i) {
         if (i >= limit) { lv_obj_add_flag(view.drop[i], LV_OBJ_FLAG_HIDDEN); continue; }
@@ -347,6 +349,19 @@ static void update_particles(const lw_env_state_t *env)
         lv_obj_set_pos(view.drop[i], view.x[i], view.y[i]);
         lv_obj_remove_flag(view.drop[i], LV_OBJ_FLAG_HIDDEN);
     }
+}
+
+void lw_v52_effects_room_wet_plate(bool ready)
+{
+    if (view.mounted && !view.courtyard) {
+        view.wet_room_plate = ready;
+        if (!ready && view.loop[2].object) lv_obj_add_flag(view.loop[2].object, LV_OBJ_FLAG_HIDDEN);
+    }
+}
+
+unsigned lw_v52_effects_glass_steps(void)
+{
+    return !view.courtyard && view.wet_room_plate && view.loop[2].glass ? view.loop[2].steps : 0;
 }
 
 void lw_v52_effects_update(lw_env_art_t weather, bool night, bool background_ready)
@@ -371,7 +386,14 @@ void lw_v52_effects_update(lw_env_art_t weather, bool night, bool background_rea
                     configure_loop(&view.loop[2], "puddle", 368, 406, weather, night);
             } else {
                 configure_loop(&view.loop[0], "curtain", 0, 0, weather, night);
-                if (env->quality == LW_ENV_QUALITY_FULL) configure_loop(&view.loop[1], "vine", 793, 0, weather, night);
+                if (env->quality == LW_ENV_QUALITY_FULL) {
+                    configure_loop(&view.loop[1], "vine", 793, 0, weather, night);
+                    if (weather >= LW_ENV_ART_RAIN) {
+                        loop_t *glass = &view.loop[2];
+                        snprintf(glass->file, sizeof(glass->file), "weather/room-glass-rain.lwfa");
+                        glass->glass = true; glass->x = 68; glass->y = 20;
+                    }
+                }
             }
         }
     }
@@ -379,7 +401,10 @@ void lw_v52_effects_update(lw_env_art_t weather, bool night, bool background_rea
      * from the current backdrop instead; only independent wind/water layers
      * remain, using the art that's actually visible, not what is loading. */
     if (active && (!view.courtyard || view.tint_opa == LV_OPA_TRANSP)) {
-        for (unsigned i = 0; i < LOOP_COUNT; ++i) update_loop(&view.loop[i], i, elapsed, env);
+        for (unsigned i = 0; i < LOOP_COUNT; ++i) {
+            if (view.loop[i].glass && !view.wet_room_plate) continue;
+            update_loop(&view.loop[i], i, elapsed, env);
+        }
     }
     update_plants(env, environmental, now);
     if (now - view.particle_updated >= 80) {

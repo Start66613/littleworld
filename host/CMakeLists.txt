@@ -55,6 +55,7 @@ add_executable(LittleWorldAnniversary
     ${LW_COMPONENTS}/lw_ui/src/lw_v52_lighting.c
     ${LW_COMPONENTS}/lw_ui/src/lw_v51_room.c
     ${LW_COMPONENTS}/lw_ui/src/lw_v52_effects.c
+    ${LW_COMPONENTS}/lw_ui/src/lw_v52_scene_audio.c
     ${LW_COMPONENTS}/lw_backend/src/lw_sfx.c
     ${LW_COMPONENTS}/lw_ui/src/lw_v52_weather_art.c
     ${LW_COMPONENTS}/lw_ui/src/lw_v51_courtyard.c
@@ -210,6 +211,11 @@ if(BUILD_TESTING)
         ${LW_COMPONENTS}/lw_ui/src/lw_v52_lighting.c)
     target_include_directories(V52LightingTests PRIVATE ${LW_COMPONENTS}/lw_ui/src)
     add_test(NAME sprite-lighting-model COMMAND V52LightingTests)
+    add_executable(V52SceneAudioTests "../tests/host/test_lw_v52_scene_audio.c"
+        ${LW_COMPONENTS}/lw_ui/src/lw_v52_scene_audio.c)
+    target_include_directories(V52SceneAudioTests PRIVATE ${LW_COMPONENTS}/lw_ui/src
+        ${LW_COMPONENTS}/lw_backend/include ${LW_COMPONENTS}/lw_environment/include)
+    add_test(NAME weather-scene-audio COMMAND V52SceneAudioTests)
     add_test(NAME anniversary-reminders COMMAND AnniversaryReminderTests)
     add_test(NAME storage COMMAND StorageTests "${CMAKE_CURRENT_BINARY_DIR}/storage-fixtures")
     add_test(NAME rpg COMMAND RPGModelTests)
