@@ -9,7 +9,9 @@
 enum { WIDTH = 1024, HEIGHT = 600, HEADER = 16, FILE_BYTES = HEADER + WIDTH * HEIGHT * 2 };
 typedef struct { const uint8_t *pin; lv_image_dsc_t image; char name[80]; } slot_t;
 static struct {
-    lw_file_cache_t *cache;
+    lw_file_cache_t *cache, *rain_cache;
+    char root[512];
+    bool attached;
     slot_t slots[2];
     char pending[80];
     uint32_t requested;
@@ -18,13 +20,25 @@ static struct {
 
 void lw_v52_weather_art_start(const char *root)
 {
-    if (art.cache != NULL || root == NULL || root[0] == '\0') return;
+    if (art.attached || root == NULL || root[0] == '\0' || strlen(root) >= sizeof(art.root)) return;
+    /* Within a V5 session the room and courtyard share one immutable root.
+     * A new session calls shutdown before binding a different card root. */
+    if (art.root[0] != '\0' && strcmp(art.root, root) != 0) return;
+    if (art.root[0] == '\0') strcpy(art.root, root);
+    art.attached = true;
     /* One displayed file plus at most one replacement. This budget does not
      * allocate pixels up front. All reads and allocations occur in the worker. */
-    art.cache = lw_file_cache_open(root, 2u * FILE_BYTES + 1536u * 1024u);
+    if (art.cache == NULL) art.cache = lw_file_cache_open(root, 2u * FILE_BYTES + 1536u * 1024u);
 }
 
-lw_file_cache_t *lw_v52_weather_art_cache(void) { return art.cache; }
+lw_file_cache_t *lw_v52_weather_art_cache(void) { return art.attached ? art.cache : NULL; }
+
+lw_file_cache_t *lw_v52_weather_art_rain_cache(size_t bytes)
+{
+    if (!art.attached) return NULL;
+    if (!art.rain_cache) art.rain_cache = lw_file_cache_open(art.root, bytes);
+    return art.rain_cache;
+}
 lw_file_cache_stats_t lw_v52_weather_art_stats(void) { return lw_file_cache_stats(art.cache); }
 
 void lw_v52_weather_art_release(const lv_image_dsc_t *image)
@@ -50,8 +64,19 @@ void lw_v52_weather_art_clear(void)
 
 void lw_v52_weather_art_stop(void)
 {
+    if (!art.attached) return;
     lw_v52_weather_art_clear();
-    if (art.cache != NULL) lw_file_cache_close(art.cache);
+    if (art.rain_cache != NULL) lw_file_cache_invalidate(art.rain_cache);
+    art.attached = false;
+}
+
+void lw_v52_weather_art_shutdown(void)
+{
+    lw_v52_weather_art_stop();
+    /* Only stop the workers when destroying the entire app, before storage
+     * is unmounted. Scene changes only invalidate their generation. */
+    lw_file_cache_close(art.cache);
+    lw_file_cache_close(art.rain_cache);
     memset(&art, 0, sizeof(art));
 }
 
@@ -65,7 +90,7 @@ bool lw_v52_weather_art_is_loaded(const lv_image_dsc_t *image)
 const lv_image_dsc_t *lw_v52_weather_art_get(bool courtyard, lw_env_art_t weather, bool night)
 {
     static const char *const names[] = {"clear", "cloudy", "overcast", "rain", "storm"};
-    if (!art.cache || weather <= LW_ENV_ART_CLEAR || weather > LW_ENV_ART_STORM) return NULL;
+    if (!art.attached || !art.cache || weather <= LW_ENV_ART_CLEAR || weather > LW_ENV_ART_STORM) return NULL;
     char name[80];
     snprintf(name, sizeof(name), "weather/%s-%s-%s.lwr", courtyard ? "courtyard" : "room",
              names[weather], night ? "night" : "day");

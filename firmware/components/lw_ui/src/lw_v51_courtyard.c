@@ -823,7 +823,7 @@ static void poll_rain_assets(void)
     static const char file[] = "weather/rain.lwfa";
     if (court.wet_assets || court.wet != WET_LIVE_ALIGNED) return;
     if (!court.rain_cache) {
-        court.rain_cache = lw_file_cache_open(court.root, RAIN_PACK_BYTES);
+        court.rain_cache = lw_v52_weather_art_rain_cache(RAIN_PACK_BYTES);
         if (!court.rain_cache) { court.wet_assets = true; return; }
     }
     court.rain_pin = lw_file_cache_borrow_ready(court.rain_cache, file, 0, RAIN_PACK_BYTES);
@@ -1511,7 +1511,6 @@ static void detach(lv_event_t *event)
     }
     request_release(court.request);
     if (court.rain_pin != NULL) lw_file_cache_unborrow(court.rain_cache, court.rain_pin);
-    if (court.rain_cache != NULL) lw_file_cache_close(court.rain_cache);
     for (unsigned id = 0; id < PETS; ++id) {
         if (court.walk_normals[id].pin)
             lw_file_cache_unborrow(lw_v52_weather_art_cache(), court.walk_normals[id].pin);

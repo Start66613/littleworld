@@ -1296,6 +1296,7 @@ void lw_v51_room_unmount(void)
 void lw_v51_room_shutdown(void)
 {
     lw_v51_room_unmount();
+    lw_v52_weather_art_shutdown();
     if (!assets.configured) return;
     if (assets.pack_ready) (void)lw_pack_registry_reset();
     for (unsigned i = 0; i < ROOM_VARIANTS; ++i) {
