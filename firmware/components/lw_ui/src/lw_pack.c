@@ -18,6 +18,7 @@
  * is plain stdio and is what the Windows host already uses.
  */
 #include "lw_pack.h"
+#include "lw_lwfa.h"
 #include "lw_path.h"
 
 #include <stdio.h>
@@ -592,20 +593,19 @@ lw_pack_status_t lw_pack_registry_add(const char *root, const char *file, const 
  * from LWPX and is parsed here rather than in a second loader, because the two
  * must land in the SAME spec table: lw_assets_register() replaces the whole
  * registry, so one table per registration is the only way to publish both. */
-#define LW_FA_HEADER_BYTES 16u
-#define LW_FA_RECORD_BYTES 32u
-
 lw_pack_status_t lw_pack_registry_add_embedded(const uint8_t *data, size_t size,
                                                const char *actor_name, const char *clip_name,
                                                lw_pack_t *out)
 {
-    if (!data || !actor_name || !clip_name || size < LW_FA_HEADER_BYTES) return LW_PACK_ERR_ARGUMENT;
-    if (memcmp(data, "LWFA0001", 8) != 0) return LW_PACK_ERR_MAGIC;
-    if (u16(data + 8) != 1u) return LW_PACK_ERR_MAGIC;
-    unsigned clips = u16(data + 10);
-    if (u32(data + 12) != size) return LW_PACK_ERR_TRUNCATED;
-    if (clips == 0 || clips > LW_PACK_MAX_CLIPS) return LW_PACK_ERR_CLIP_COUNT;
-    if (size < LW_FA_HEADER_BYTES + (size_t)LW_FA_RECORD_BYTES * clips) return LW_PACK_ERR_TRUNCATED;
+    if (!data || !actor_name || !clip_name || size < LWFA_HEADER_BYTES) return LW_PACK_ERR_ARGUMENT;
+    if (strlen(clip_name) >= sizeof(s_clip_names[0][0])) return LW_PACK_ERR_CLIP_NAME;
+    lwfa_header_t header;
+    switch (lwfa_header(data, size, size, LW_PACK_MAX_CLIPS, &header)) {
+    case LWFA_OK: break;
+    case LWFA_MAGIC: return LW_PACK_ERR_MAGIC;
+    case LWFA_RECORD_COUNT: return LW_PACK_ERR_CLIP_COUNT;
+    default: return LW_PACK_ERR_TRUNCATED;
+    }
     if (s_spec_count + 1u > LW_PACK_MAX_SPECS) return LW_PACK_ERR_CLIP_COUNT;
 
     /* One slot per actor, exactly like the file loader: an actor may receive an
@@ -628,33 +628,25 @@ lw_pack_status_t lw_pack_registry_add_embedded(const uint8_t *data, size_t size,
      * the character ("male", "qianqian"), while the UI looks clips up as
      * "idle". The caller passes the name to publish, so the container's own
      * spelling never leaks into the UI contract. */
-    const uint8_t *record = NULL;
-    for (unsigned i = 0; i < clips; i++) {
-        const uint8_t *candidate = data + LW_FA_HEADER_BYTES + (size_t)i * LW_FA_RECORD_BYTES;
-        char name[13];
-        memcpy(name, candidate, 12);
-        name[12] = '\0';
-        if (!strcmp(name, actor_name)) { record = candidate; break; }
-    }
+    const uint8_t *record = lwfa_record_find(data + LWFA_HEADER_BYTES,
+                                            size - LWFA_HEADER_BYTES, header.records, actor_name);
     if (!record) return LW_PACK_ERR_CLIP_NAME;
 
-    unsigned frames = u16(record + 12);
-    unsigned width = u16(record + 14);
-    unsigned height = u16(record + 16);
-    int anchor_x = i16(record + 18);
-    int anchor_y = i16(record + 20);
-    unsigned loop = record[22];
-    unsigned duration = u16(record + 24);
-    uint32_t offset = u32(record + 28);
+    const lwfa_record_t clip = lwfa_record_read(record);
+    const unsigned frames = clip.frames, width = clip.width, height = clip.height;
+    const int anchor_x = clip.anchor_x, anchor_y = clip.anchor_y;
+    const unsigned loop = clip.loop, duration = clip.duration;
+    const uint32_t offset = clip.offset;
     if (frames == 0 || frames > LW_PACK_MAX_FRAMES) return LW_PACK_ERR_FRAMES;
-    if (width == 0 || height == 0 || width > 1024 || height > 600) return LW_PACK_ERR_GEOMETRY;
+    if (width == 0 || height == 0 || width > 1024 || height > 600 ||
+        (uint64_t)width * height * 3u > LW_PACK_MAX_FRAME_BYTES) return LW_PACK_ERR_GEOMETRY;
     if (anchor_x < 0 || anchor_y < 0 || anchor_x > (int)width || anchor_y > (int)height) return LW_PACK_ERR_ANCHOR;
     if (loop > 1u) return LW_PACK_ERR_LOOP;
     if (duration < 20 || duration > 2000) return LW_PACK_ERR_DURATION;
-    uint64_t frame_bytes = (uint64_t)width * height * 3u;
-    if (frame_bytes == 0 || frame_bytes > LW_PACK_MAX_FRAME_BYTES) return LW_PACK_ERR_GEOMETRY;
-    if (offset < LW_FA_HEADER_BYTES + (uint64_t)LW_FA_RECORD_BYTES * clips) return LW_PACK_ERR_OFFSET;
-    if ((uint64_t)offset + frame_bytes * frames > size) return LW_PACK_ERR_TRUNCATED;
+    uint32_t frame_bytes;
+    const lwfa_status_t span = lwfa_frame_span(header, clip, &frame_bytes);
+    if (span == LWFA_OFFSET) return LW_PACK_ERR_OFFSET;
+    if (span != LWFA_OK) return LW_PACK_ERR_TRUNCATED;
 
     memcpy(s_actor_names[slot], actor_name, strlen(actor_name) + 1);
     s_caches[slot] = NULL;

@@ -1,5 +1,6 @@
 /* Little World 5.1 living-room desktop. SPDX-License-Identifier: MIT */
 #include "lw_v51_room.h"
+#include "lw_lwfa.h"
 #include "lw_pixel_utils.h"
 
 #include <stdio.h>
@@ -48,7 +49,7 @@ enum {
     ROOM_MOTES = 3, ROOM_IDLE_TICK_MS = 25, ROOM_REACTION_TICK_MS = 16,
     MOTE_TICK_MS = 25, PAIR_CACHE_FRAMES = 8,
     REACTION_START_LIMIT_MS = 700, SCENE_POLL_MS = 100, SCENE_RETRY_MS = 3000,
-    ROOM_PET_HEADER = 16, ROOM_PET_RECORD = 32, ROOM_PET_CAP = 96 * 1024,
+    ROOM_PET_CAP = 96 * 1024,
     ROOM_PET_POLL_MS = 85, ROOM_PET_TICK_MS = 48, ROOM_PET_DELAY_MS = 650
 };
 
@@ -769,16 +770,6 @@ static void breathe_pair(void)
     lv_obj_set_style_translate_y(drawable, offset, 0);
 }
 
-static unsigned room_pet_u16(const uint8_t *p)
-{
-    return (unsigned)p[0] | (unsigned)p[1] << 8;
-}
-
-static uint32_t room_pet_u32(const uint8_t *p)
-{
-    return (uint32_t)room_pet_u16(p) | (uint32_t)room_pet_u16(p + 2) << 16;
-}
-
 static const uint8_t *room_pet_read(lw_file_cache_t *cache, const char *name, uint32_t offset,
                                    size_t bytes, unsigned *attempts, uint32_t *asked)
 {
@@ -796,9 +787,9 @@ static void room_pet_load(room_pet_t *pet, lw_file_cache_t *cache)
     static const char filename[] = "courtyard.lwfa";
     if (pet->unavailable || pet->clip) return;
     if (!cache) { pet->unavailable = true; return; }
-    const uint32_t offset = pet->clip_bytes ? pet->offset : pet->records ? ROOM_PET_HEADER : 0;
+    const uint32_t offset = pet->clip_bytes ? pet->offset : pet->records ? LWFA_HEADER_BYTES : 0;
     const size_t bytes = pet->clip_bytes ? pet->clip_bytes : pet->records ?
-                         ROOM_PET_RECORD * pet->records : ROOM_PET_HEADER;
+                         LWFA_RECORD_BYTES * pet->records : LWFA_HEADER_BYTES;
     const uint8_t *pin = room_pet_read(cache, filename, offset, bytes, &pet->attempts, &pet->asked);
     if (!pin) {
         if (pet->attempts >= 2 && lv_tick_elaps(pet->asked) >= 1200u) pet->unavailable = true;
@@ -815,39 +806,37 @@ static void room_pet_load(room_pet_t *pet, lw_file_cache_t *cache)
         }
         pet->unavailable = true;
     } else if (pet->records) {
-        for (unsigned i = 0; i < pet->records; ++i) {
-            const uint8_t *record = pin + i * ROOM_PET_RECORD;
-            if (memcmp(record, "cat.walk\0\0\0", 12) != 0) continue;
-            const unsigned n = room_pet_u16(record + 12);
-            const unsigned w = room_pet_u16(record + 14), h = room_pet_u16(record + 16);
-            const unsigned ax = room_pet_u16(record + 18), ay = room_pet_u16(record + 20);
-            const unsigned ms = room_pet_u16(record + 24);
-            const uint32_t start = room_pet_u32(record + 28);
-            if (n < 2 || n > 8 || w == 0 || w > 120 || h == 0 || h > 100 || ax >= w || ay >= h ||
-                ms < 40 || ms > 450 || (w * h & 1u) || (start & 1u) ||
-                start < ROOM_PET_HEADER + ROOM_PET_RECORD * pet->records ||
-                start > pet->file_length || (size_t)n * w * h * 3u > pet->file_length - start ||
-                (size_t)n * w * h * 3u > ROOM_PET_CAP) break;
-            pet->frames = n;
-            pet->width = w;
-            pet->height = h;
-            pet->anchor_x = ax;
-            pet->anchor_y = ay;
-            pet->frame_ms = ms;
-            pet->offset = start;
-            pet->frame_bytes = (size_t)w * h * 3u;
-            pet->clip_bytes = pet->frame_bytes * n;
-            break;
+        const uint8_t *record = lwfa_record_find(pin, bytes, pet->records, "cat.walk");
+        if (record) {
+            const lwfa_record_t clip = lwfa_record_read(record);
+            const lwfa_header_t header = {pet->records, pet->file_length,
+                                          LWFA_HEADER_BYTES + LWFA_RECORD_BYTES * pet->records};
+            uint32_t frame_bytes;
+            if (clip.frames >= 2 && clip.frames <= 8 &&
+                clip.width > 0 && clip.width <= 120 && clip.height > 0 && clip.height <= 100 &&
+                clip.anchor_x >= 0 && clip.anchor_x < (int)clip.width &&
+                clip.anchor_y >= 0 && clip.anchor_y < (int)clip.height &&
+                clip.duration >= 40 && clip.duration <= 450 &&
+                (clip.width * clip.height & 1u) == 0 && (clip.offset & 1u) == 0 &&
+                lwfa_frame_span(header, clip, &frame_bytes) == LWFA_OK &&
+                frame_bytes * clip.frames <= ROOM_PET_CAP) {
+                pet->frames = clip.frames;
+                pet->width = clip.width;
+                pet->height = clip.height;
+                pet->anchor_x = (unsigned)clip.anchor_x;
+                pet->anchor_y = (unsigned)clip.anchor_y;
+                pet->frame_ms = clip.duration;
+                pet->offset = clip.offset;
+                pet->frame_bytes = frame_bytes;
+                pet->clip_bytes = frame_bytes * clip.frames;
+            }
         }
         if (!pet->clip_bytes) pet->unavailable = true;
     } else {
-        const unsigned records = room_pet_u16(pin + 10);
-        const uint32_t length = room_pet_u32(pin + 12);
-        if (memcmp(pin, "LWFA0001", 8) == 0 && room_pet_u16(pin + 8) == 1 &&
-            records > 0 && records <= 48 && length >= ROOM_PET_HEADER + ROOM_PET_RECORD * records &&
-            length <= 8u * 1024u * 1024u) {
-            pet->records = records;
-            pet->file_length = length;
+        lwfa_header_t header;
+        if (lwfa_header(pin, bytes, 0, 48, &header) == LWFA_OK && header.length <= 8u * 1024u * 1024u) {
+            pet->records = header.records;
+            pet->file_length = header.length;
         } else pet->unavailable = true;
     }
     lw_file_cache_unborrow(cache, pin);
