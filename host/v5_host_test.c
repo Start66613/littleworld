@@ -717,9 +717,11 @@ static void check_room_window(const char *out)
 {
     const lv_area_t sash = {139, 10, 192, 206};
     const lv_area_t protected = {875, 100, 932, 198};
+    const lv_area_t old_curtain_shadow = {215, 35, 250, 45};
     lv_refr_now(NULL);
     const uint32_t closed = courtyard_pixel_hash(sash);
     const uint32_t untouched = courtyard_pixel_hash(protected);
+    const uint32_t shadow_before = courtyard_pixel_hash(old_curtain_shadow);
     expect(lw_v51_room_window_fraction() == 0, "room begins with the sash closed");
     screenshot(out, "window-closed");
     tap(165, 106);
@@ -730,6 +732,9 @@ static void check_room_window(const char *out)
     v5_host_test_advance(330);
     expect(lw_v51_room_window_fraction() == 1024 && courtyard_pixel_hash(sash) != closed &&
            courtyard_pixel_hash(protected) == untouched, "open window only changes its local viewport");
+    lv_refr_now(NULL);
+    expect(courtyard_pixel_hash(old_curtain_shadow) != shadow_before,
+           "opening clears the old baked horizontal rail from the translucent curtain");
     screenshot(out, "window-open");
     tap(164, 106);
     const unsigned closing = lw_v51_room_window_fraction();
@@ -741,8 +746,9 @@ static void check_room_window(const char *out)
     v5_host_test_advance(450);
     lv_refr_now(NULL);
     screenshot(out, "window-closed-again");
-    expect(lw_v51_room_window_fraction() == 0 && courtyard_pixel_hash(sash) == closed,
-           "closing restores the exact painted closed sash");
+    expect(lw_v51_room_window_fraction() == 0 && courtyard_pixel_hash(sash) == closed &&
+           courtyard_pixel_hash(old_curtain_shadow) == shadow_before,
+           "closing restores the exact painted closed sash and curtain shadow");
     record_window(out);
 }
 

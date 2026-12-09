@@ -4,7 +4,7 @@
 #include "lw_pixel_utils.h"
 #include "src/misc/cache/instance/lv_image_cache.h"
 
-enum { LW_WIN_X = 135, LW_WIN_Y = 0, LW_WIN_W = 94, LW_WIN_H = 245, LW_WIN_MAX = 1024 };
+enum { LW_WIN_X = 135, LW_WIN_Y = 0, LW_WIN_W = 134, LW_WIN_H = 245, LW_WIN_MAX = 1024 };
 typedef struct {
     lv_obj_t *object, *rain[5];
     lv_image_dsc_t image;
@@ -89,6 +89,24 @@ static uint16_t lw_win_outdoor(const uint16_t *source, unsigned stride, int x, i
     return source[(unsigned)y * stride + x];
 }
 
+static unsigned lw_win_curtain_matte(int x, int y)
+{
+    /* The translucent right curtain has the old closed rails painted into
+     * it. Remove those narrow shadows too; keep the original vertical
+     * folds and do not touch the curtain tie or the stationary left pane. */
+    for (int rail = 0; rail < 2; ++rail) {
+        const int last_x = rail == 0 ? 261 : 266;
+        const int distance = last_x - x;
+        const int from_rail = y - lw_win_bar(rail, x);
+        const int edge = from_rail < 0 ? -from_rail : from_rail;
+        if (distance <= 0 || edge >= 8) continue;
+        const unsigned xfade = lw_win_min((unsigned)distance * 48u, 255u);
+        const unsigned yfade = edge <= 5 ? 255u : (unsigned)(8 - edge) * 96u;
+        return lw_win_min(xfade, yfade);
+    }
+    return 0;
+}
+
 static void lw_win_render(lw_v51_window_t *w)
 {
     if (!w->object || !w->background || (!w->dirty && w->painted == w->amount)) return;
@@ -130,7 +148,13 @@ static void lw_win_render(lw_v51_window_t *w)
         const uint16_t wood = source[(unsigned)y * stride + 129u];
         for (int x = LW_WIN_X; x < LW_WIN_X + LW_WIN_W; ++x) {
             const unsigned n = (unsigned)(y * LW_WIN_W + x - LW_WIN_X);
-            if (x >= right) { alpha[n] = 0; continue; }
+            if (x >= right) {
+                const unsigned fabric = lw_win_curtain_matte(x, y);
+                const unsigned strength = lw_win_min((unsigned)amount * 255u / 140u, 255u);
+                if (fabric) pixels[n] = lw_win_outdoor(source, stride, x, y);
+                alpha[n] = (uint8_t)(fabric * strength / 255u);
+                continue;
+            }
             const int edge = x - leading;
             uint16_t color = lw_win_outdoor(source, stride, x, y);
             if (edge >= 0 && x <= hinge) {
