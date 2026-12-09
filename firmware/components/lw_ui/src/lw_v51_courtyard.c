@@ -12,6 +12,8 @@
 #include "lw_v52_scene_nav.h"
 #include "lw_v52_yard_breath.h"
 #include "lw_v52_yard_idle.h"
+#include "lw_v52_wardrobe.h"
+#include "lw_weather.h"
 #include "lw_pixel_utils.h"
 
 #include <stdio.h>
@@ -204,6 +206,13 @@ static struct {
     clip_t breathing[2];
     yard_breath_t winter_breath;
     yard_idle_t winter_idle;
+    struct {
+        const uint8_t *pin;
+        lv_image_dsc_t image;
+        uint32_t asked[2];
+        unsigned attempts[2];
+        bool invalid[2], night;
+    } lounge;
     clip_t faces[2][2], rain_faces[2][2], rain_breathing[2];
     unsigned rain_head_mask;
     const lv_image_dsc_t *waiting_wet;
@@ -850,7 +859,7 @@ static void breathe(void)
                      court.shown_night, full && !authored,
                      lv_tick_elaps(court.breath_started));
     if (couple->object == NULL) return;
-    if (snow) {
+    if (snow || plate == &court.lounge.image) {
         lv_obj_add_flag(couple->object, LV_OBJ_FLAG_HIDDEN);
         return;
     }
@@ -897,6 +906,74 @@ static void animate_faces(void)
     }
 }
 
+/* The authored courtyard always arrives as a complete matched portrait on
+ * an empty-bench base. Never alpha-overlay it over the baked default couple. */
+static void release_lounge(void)
+{
+    if (!court.lounge.pin) return;
+    lv_image_cache_drop(&court.lounge.image);
+    lw_file_cache_unborrow(lw_v52_weather_art_cache(), court.lounge.pin);
+    court.lounge.pin = NULL;
+    court.lounge.image = (lv_image_dsc_t){0};
+}
+
+static const lv_image_dsc_t *cool_dry_lounge(const lw_env_state_t *env, bool night)
+{
+    static const char *const files[] = {
+        "weather/courtyard-lounge-day.lwr", "weather/courtyard-lounge-night.lwr",
+    };
+    /* CRC validates the exact published, real empty-bench composite. It is
+     * calculated by the SD worker, not in the UI loop. */
+    static const uint32_t expected[] = {UINT32_C(0xe3347ecb), UINT32_C(0x66e98337)};
+    const unsigned choices = LW_OUTFIT_BIT(LW_OUTFIT_BASE) | LW_OUTFIT_BIT(LW_OUTFIT_LOUNGE);
+    if (!court.ready || !env || env->art != LW_ENV_ART_CLEAR || env->rain ||
+        env->sky == LW_ENV_SKY_SNOW || court.lounge.invalid[night]) return NULL;
+    lw_weather_snapshot_t weather = {0};
+    if (lw_weather_is_enabled()) lw_weather_get(&weather);
+    const lw_wardrobe_context_t context = lw_wardrobe_context(env, true,
+        weather.valid && !weather.stale, weather.temperature_c);
+    if (lw_wardrobe_local(context, choices) != LW_OUTFIT_LOUNGE) return NULL;
+    lw_file_cache_t *cache = lw_v52_weather_art_cache();
+    if (!cache) return NULL;
+
+    /* If the lighting phase changed, let the caller switch the backdrop and
+     * release the old pin before borrowing the new phase. Keep the old art's
+     * memory valid until it is no longer referenced by the visible image. */
+    if (court.lounge.pin && court.lounge.night != night) return NULL;
+    const uint32_t now = lv_tick_get();
+    if (!court.lounge.pin) {
+        uint32_t crc = 0;
+        const uint8_t *pin = lw_file_cache_borrow_ready_crc(cache, files[night], 0, ROOM_SIZE, &crc);
+        if (!pin) {
+            const unsigned attempts = court.lounge.attempts[night];
+            const uint32_t elapsed = now - court.lounge.asked[night];
+            if (attempts >= 2 && elapsed >= 2000u) court.lounge.invalid[night] = true;
+            else if ((attempts == 0 || (attempts < 2 && elapsed >= 2000u)) &&
+                     lw_file_cache_prefetch_crc(cache, files[night], 0, ROOM_SIZE)) {
+                ++court.lounge.attempts[night];
+                court.lounge.asked[night] = now;
+            }
+            return NULL;
+        }
+        if (crc != expected[night] || !valid_backdrop(pin)) {
+            lw_file_cache_unborrow(cache, pin);
+            court.lounge.invalid[night] = true;
+            return NULL;
+        }
+        court.lounge.pin = pin;
+        court.lounge.night = night;
+        court.lounge.attempts[night] = 0;
+        court.lounge.image = lw_pixel_rgb565_image(pin + ROOM_HEADER, WIDTH, HEIGHT, false);
+    }
+
+    /* Expose the candidate only after validation. A split result cannot
+     * select half of a jointly composed pose; use the locally suitable pair. */
+    const lw_outfit_t a = lw_v52_wardrobe_pick(0, true, choices, now);
+    const lw_outfit_t b = lw_v52_wardrobe_pick(1, true, choices, now);
+    return (a == b ? a : lw_wardrobe_local(context, choices)) == LW_OUTFIT_LOUNGE ?
+            &court.lounge.image : NULL;
+}
+
 static void refresh_backdrop(bool night)
 {
     const lw_env_state_t *env = lw_v52_environment();
@@ -926,7 +1003,8 @@ static void refresh_backdrop(bool night)
             weather = NULL;
         }
     }
-    const lv_image_dsc_t *backdrop = weather;
+    const lv_image_dsc_t *lounge = cool_dry_lounge(env, night);
+    const lv_image_dsc_t *backdrop = lounge ? lounge : weather;
     lw_env_art_t shown_art = art;
     bool shown_night = night;
     if (court.nap_legacy_plate) {
@@ -956,7 +1034,8 @@ static void refresh_backdrop(bool night)
             court.waiting_art = art;
             court.waiting_night = night;
             backdrop = NULL;
-            if (previous != &court.backgrounds[0] && previous != &court.backgrounds[1]) {
+            if (previous != &court.backgrounds[0] && previous != &court.backgrounds[1] &&
+                previous != &court.lounge.image) {
                 backdrop = previous;
                 shown_art = court.shown_art;
                 shown_night = court.shown_night;
@@ -1018,6 +1097,11 @@ static void refresh_backdrop(bool night)
         lv_obj_set_style_image_recolor_opa(court.backdrop, opacity, 0);
     }
     lw_v52_effects_courtyard_plate(backdrop, shown_art, tint, opacity);
+    /* A validated but rejected wardrobe can stay cached while this same
+     * context is active. On a scene/phase transition, unpin retired pixels. */
+    if (court.lounge.pin && backdrop != &court.lounge.image &&
+        (!lounge && (previous == &court.lounge.image || court.lounge.night != night ||
+         art != LW_ENV_ART_CLEAR || snow))) release_lounge();
 }
 
 static void set_light(bool night)
@@ -1954,6 +2038,7 @@ static void detach(lv_event_t *event)
         if (face->object != NULL) lv_image_set_src(face->object, NULL);
         if (face->picture.data != NULL) lv_image_cache_drop(&face->picture);
     }
+    release_lounge();
     request_release(court.request);
     if (court.rain_pin != NULL) lw_file_cache_unborrow(court.rain_cache, court.rain_pin);
     for (unsigned id = 0; id < PETS; ++id) {
