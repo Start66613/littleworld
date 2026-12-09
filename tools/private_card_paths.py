@@ -48,9 +48,14 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("source", type=Path)
     parser.add_argument("destination", type=Path)
+    parser.add_argument("--into-empty", action="store_true",
+                        help="allow an existing, empty destination directory")
     args = parser.parse_args()
     _require_public_root(args.source)
-    shutil.copytree(args.source, args.destination, **public_card_copy_args())
+    if args.into_empty and args.destination.exists():
+        if not args.destination.is_dir() or _private(args.destination) or any(args.destination.iterdir()):
+            parser.error("--into-empty requires a real, empty destination")
+    shutil.copytree(args.source, args.destination, dirs_exist_ok=args.into_empty, **public_card_copy_args())
 
 
 if __name__ == "__main__":

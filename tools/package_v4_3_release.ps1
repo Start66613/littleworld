@@ -153,10 +153,8 @@ if ($RepackSd -or -not (Test-Path -LiteralPath (Join-Path $sdSource 'littleworld
     }
 } else {
     Write-Host 'copying the verified SD package from dist/littleworld-v4-sd ...'
-    $publicCopy = & $python (Join-Path $PSScriptRoot 'private_card_paths.py') $sdSource (Join-Path $sdOut '.public-copy') 2>&1
+    $publicCopy = & $python (Join-Path $PSScriptRoot 'private_card_paths.py') --into-empty $sdSource $sdOut 2>&1
     if ($LASTEXITCODE -eq 0) {
-        Move-Item -LiteralPath (Join-Path $sdOut '.public-copy/littleworld') -Destination $sdOut
-        Remove-Item -LiteralPath (Join-Path $sdOut '.public-copy') -Recurse -Force
         $haveSd = $true
     } else {
         $gaps.Add('the public SD resource copy failed; the sdcard section is incomplete')
