@@ -46,8 +46,11 @@ static lw_persist_status_t mock_persist_status(void)
     return (lw_persist_status_t){.wifi_backup_enabled = s_wifi_backup,
         .wifi_nvs = LW_PERSIST_OK, .wifi_tf = s_wifi_backup ? LW_PERSIST_OK : LW_PERSIST_OFF};
 }
-static lw_persist_result_t s_mock_backup_override;
+static lw_persist_result_t s_mock_backup_override, s_mock_backup_next;
+static unsigned s_mock_backup_requests;
+unsigned v5_host_test_backup_requests(void) { return s_mock_backup_requests; }
 void v5_host_test_backup_result(lw_persist_result_t result) { s_mock_backup_override = result; }
+void v5_host_test_backup_next(lw_persist_result_t result) { s_mock_backup_next = result; }
 static lw_persist_status_t mock_persist_status_with_failure(void)
 {
     lw_persist_status_t status = mock_persist_status();
@@ -59,7 +62,10 @@ static lw_persist_status_t mock_persist_status_with_failure(void)
 
 static bool mock_wifi_backup_set(bool value)
 {
-    s_wifi_backup = value;
+    ++s_mock_backup_requests;
+    s_mock_backup_override = s_mock_backup_next;
+    s_mock_backup_next = LW_PERSIST_EMPTY;
+    if (s_mock_backup_override == LW_PERSIST_EMPTY) s_wifi_backup = value;
     return true;
 }
 

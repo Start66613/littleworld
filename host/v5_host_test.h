@@ -4,6 +4,8 @@
 #include "lw_device_persist.h"
 
 void v5_host_test_backup_result(lw_persist_result_t result);
+void v5_host_test_backup_next(lw_persist_result_t result);
+unsigned v5_host_test_backup_requests(void);
 void v5_host_test_weather(lw_weather_snapshot_t value);
 
 #include "lw/lw_time.h"

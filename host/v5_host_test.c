@@ -1573,6 +1573,7 @@ int v52_host_weather_test(const char *root, const char *out)
 {
     check_weather_effect_clock();
     expect(glyphs_available(&lw_font_device_22, "天气设置：晴天多云阴天雨天雷雨，TF 卡 Wi-Fi 备份") &&
+           glyphs_available(&lw_font_device_18, "已开启 · 已保存 · 无记录 · 保存失败 · 无 TF 卡") &&
            glyphs_available(&lw_font_device_18, "自动模式会使用公网 IP 确定大致位置，获取 Open-Meteo 天气。"),
            "device fonts cover CJK labels and ASCII via base font fallback");
     if (lw_v51_gift_active()) {
@@ -1702,25 +1703,72 @@ int v52_host_weather_test(const char *root, const char *out)
     check_live_courtyard_weather(root, out);
 
     lw_v5_show(LW_V5_SETTINGS);
+    lv_obj_t *backup_switch = lw_v5_control(LW_V5_WIFI_BACKUP_SWITCH);
+    const unsigned requests = v5_host_test_backup_requests();
+    expect(backup_switch && !lv_obj_has_state(backup_switch, LV_STATE_CHECKED) &&
+           has_label(lw_v5_root(), "未开启"), "TF switch defaults to off on the settings page");
+    screenshot(out, "wifi-backup-settings-off");
+
     control(LW_V5_WIFI_BACKUP);
-    expect(has_label(lw_v5_root(), "密码以明文储存，拿到卡的人可以查看。"), "TF backup explains plaintext before opt-in");
-    v5_host_test_backup_result(LW_PERSIST_PENDING);
-    v5_host_test_advance(1000);
+    expect(has_label(lw_v5_root(), "密码以明文储存，拿到卡的人可以查看。") &&
+           lw_v5_control(LW_V5_WIFI_BACKUP_TOGGLE) == NULL,
+           "the separate details entry explains plaintext without initiating consent");
+    control(LW_V5_CANCEL);
+
+    control(LW_V5_WIFI_BACKUP_SWITCH);
+    expect(has_label(lw_v5_root(), "密码以明文储存，拿到卡的人可以查看。") &&
+           !lv_obj_has_state(backup_switch, LV_STATE_CHECKED) &&
+           requests == v5_host_test_backup_requests(), "opening the consent sheet does not opt in");
+    control(LW_V5_CANCEL);
+    expect(requests == v5_host_test_backup_requests(), "cancel does not queue a password write");
+
+    control(LW_V5_WIFI_BACKUP_SWITCH);
+    v5_host_test_backup_next(LW_PERSIST_PENDING);
+    control(LW_V5_WIFI_BACKUP_TOGGLE);
     expect(has_label(lw_v5_root(), "机身：已保存    TF 卡：保存中") &&
-           lv_obj_has_state(lw_v5_control(LW_V5_WIFI_BACKUP_TOGGLE), LV_STATE_DISABLED),
-           "TF pending status neither claims durability nor permits a duplicate toggle");
+           lv_obj_has_state(backup_switch, LV_STATE_DISABLED) &&
+           !lv_obj_has_state(backup_switch, LV_STATE_CHECKED) &&
+           lv_obj_has_state(lw_v5_control(LW_V5_WIFI_BACKUP_TOGGLE), LV_STATE_DISABLED) &&
+           requests + 1 == v5_host_test_backup_requests(),
+           "queued card write locks both controls without claiming success");
+    control(LW_V5_CANCEL);
+    control(LW_V5_WIFI_BACKUP_SWITCH);
+    expect(requests + 1 == v5_host_test_backup_requests() &&
+           has_label(lw_v5_root(), "保存中"), "pending row ignores a second tap after the sheet closes");
+
+    v5_host_test_backup_result(LW_PERSIST_NO_CARD);
+    v5_host_test_advance(1100);
+    expect(has_label(lw_v5_root(), "无 TF 卡") &&
+           !lv_obj_has_state(backup_switch, LV_STATE_CHECKED), "missing card is visible directly on the row");
     v5_host_test_backup_result(LW_PERSIST_FAILED);
-    v5_host_test_advance(1000);
+    v5_host_test_advance(1100);
+    expect(has_label(lw_v5_root(), "保存失败") &&
+           !lv_obj_has_state(backup_switch, LV_STATE_CHECKED), "failed opt-in does not move the switch");
+    control(LW_V5_WIFI_BACKUP);
     expect(has_label(lw_v5_root(), "机身：已保存    TF 卡：保存失败"),
            "card failure does not masquerade as a successful backup or an NVS failure");
-    v5_host_test_backup_result(LW_PERSIST_EMPTY);
-    v5_host_test_advance(1000);
-    control(LW_V5_WIFI_BACKUP_TOGGLE);
-    expect(has_label(lw_v5_root(), "备份已开启") && has_label(lw_v5_root(), "机身：已保存    TF 卡：已保存"),
-           "TF backup distinguishes its policy from durable NVS and card results");
-    control(LW_V5_WIFI_BACKUP_TOGGLE);
-    expect(has_label(lw_v5_root(), "备份未开启"), "TF backup can be disabled again");
     control(LW_V5_CANCEL);
+
+    v5_host_test_backup_result(LW_PERSIST_EMPTY);
+    v5_host_test_advance(1100);
+    control(LW_V5_WIFI_BACKUP_SWITCH);
+    control(LW_V5_WIFI_BACKUP_TOGGLE);
+    expect(lv_obj_has_state(backup_switch, LV_STATE_CHECKED) &&
+           has_label(lw_v5_root(), "备份已开启") &&
+           has_label(lw_v5_root(), "机身：已保存    TF 卡：已保存"),
+           "confirmed option displays the active switch and a successful card write separately");
+    control(LW_V5_CANCEL);
+    v5_host_test_advance(250);
+    screenshot(out, "wifi-backup-settings-on");
+    v5_host_test_backup_next(LW_PERSIST_FAILED);
+    control(LW_V5_WIFI_BACKUP_SWITCH);
+    expect(lv_obj_has_state(backup_switch, LV_STATE_CHECKED) &&
+           has_label(lw_v5_root(), "保存失败"), "failed disable retains the active switch and surfaces the error");
+    v5_host_test_backup_result(LW_PERSIST_EMPTY);
+    control(LW_V5_WIFI_BACKUP_SWITCH);
+    expect(!lv_obj_has_state(backup_switch, LV_STATE_CHECKED) &&
+           has_label(lw_v5_root(), "未开启") &&
+           lw_v5_control(LW_V5_CANCEL) == NULL, "settings switch disables backup directly");
     check_moving_lamps(root, out);
     printf("V5.2 native weather: %u checks, %u failures\n", s_checks, s_failures);
     return s_failures ? 1 : 0;
