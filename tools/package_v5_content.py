@@ -19,7 +19,7 @@ import zipfile
 
 from studio_to_device import (
     ConversionError, FIXED_JSON, Report, STUDIO_COMPAT, STUDIO_SCHEMA, check_date,
-    open_archive, photo_path, read_json, require_list, require_object,
+    open_archive, photo_path, read_json, read_media, require_list, require_object,
     require_text, validate_resources,
 )
 
@@ -286,7 +286,7 @@ def convert(pack: Path, out: Path, font: Path) -> dict:
             used_media.update((original, preview))
             title = text(require_text(item, "title", "photo") or f"{index:02}", TITLE_BYTES,
                          "photo title", single_line=True)
-            encoded, size = encode_photo(archive.read(original))
+            encoded, size = encode_photo(read_media(archive, original))
             relative = f"photos/{path}"
             (out / relative).write_bytes(encoded)
             dimensions.append(list(size))
