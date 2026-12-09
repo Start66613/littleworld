@@ -7,14 +7,20 @@ import argparse
 import os
 from pathlib import Path
 import shutil
+import stat
 from typing import Iterator
 
 
 def _private(entry: Path) -> bool:
     # FAT and default Windows file systems are case insensitive. Reserve the
     # name at every depth and don't follow links into private card contents.
-    return (entry.name.casefold() == "device" or entry.is_symlink() or
-            bool(getattr(entry, "is_junction", lambda: False)()))
+    if entry.name.casefold() == "device" or entry.is_symlink():
+        return True
+    if os.name == "nt":
+        # is_junction() was added in Python 3.12. Reading the stat flag also
+        # avoids following other Windows reparse points on older runtimes.
+        return bool(entry.lstat().st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT)
+    return False
 
 
 def _require_public_root(root: Path) -> None:

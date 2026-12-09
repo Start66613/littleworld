@@ -30,14 +30,13 @@ static void nap(void)
     nanosleep(&wait, NULL);
 }
 
-int __real_fsync(int fd);
-int __wrap_fsync(int fd)
+int lw_test_fsync(int fd)
 {
     if (atomic_load(&slow_fsync)) {
         atomic_store(&at_fsync, true);
         while (!atomic_load(&release_fsync)) nap();
     }
-    return __real_fsync(fd);
+    return fsync(fd);
 }
 
 static void erase_nvs(void)
