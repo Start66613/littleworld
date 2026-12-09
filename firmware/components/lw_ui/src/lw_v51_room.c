@@ -1049,7 +1049,7 @@ static void motion_tick(lv_timer_t *timer)
     lw_v52_effects_room_window(room.window.amount > LW_WIN_MAX * 3 / 4);
     const lw_env_state_t presented = lw_v52_effects_present_weather(lw_v52_environment(), room.visible_weather,
                                                                     room.variant == ROOM_DARK);
-    lw_v52_effects_room_wet_plate(room.visible_weather >= LW_ENV_ART_RAIN);
+    lw_v52_effects_room_wet_plate(room.scene_image, room.visible_weather >= LW_ENV_ART_RAIN);
     lw_win_outside_rain(&room.window, presented.rain >= 100u &&
                         presented.quality != LW_ENV_QUALITY_OFF, lv_tick_get());
     lw_v52_effects_update(&presented, room.scene_image != NULL, !room.weather_pending);

@@ -3,6 +3,7 @@
 #include "lw_lwfa.h"
 #include "lw_v52_loop_clock.h"
 #include "lw_v52_gust_clock.h"
+#include "lw_v52_glass_water.h"
 #include "lw_v52_rain_motion.h"
 #include "lw_pixel_utils.h"
 #include "lw_v52_weather_art.h"
@@ -23,7 +24,7 @@ typedef struct {
     uint32_t requested, motion, waiting_since, frame_requested;
     unsigned w, h, frames, frame_ms, shown, requests, queued_frame;
     int x, y;
-    bool header_ready, waiting, glass;
+    bool header_ready, waiting;
     unsigned steps;
     uint8_t visibility;
 } loop_t;
@@ -35,7 +36,9 @@ typedef struct {
 } plant_t;
 static struct {
     bool courtyard, active, mounted, night, wet_room_plate, loops_enabled;
-    bool room_window, streamed_room_window;
+    bool room_window, streamed_room_window, room_glass_active;
+    const lv_image_dsc_t *room_plate;
+    glass_water_t glass;
     lw_env_art_t weather;
     lw_env_quality_t quality;
     uint32_t updated, particle_updated, random;
@@ -143,6 +146,7 @@ void lw_v52_effects_mount(lv_obj_t *parent, bool courtyard)
         reset_particle(i);
     }
     if (courtyard) lw_v52_rain_motion_mount(&view.rain, parent);
+    else gw_mount(&view.glass, parent);
     view.flash = lv_obj_create(parent);
     lv_obj_remove_style_all(view.flash);
     lv_obj_remove_flag(view.flash, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
@@ -190,8 +194,7 @@ static void update_loop(loop_t *loop, unsigned index, uint32_t elapsed, const lw
 {
     lw_file_cache_t *cache = lw_v52_weather_art_cache();
     if (!cache || !loop->file[0] || (!loop->header_ready && !load_header(loop, cache))) return;
-    /* 1.0× for authored glass; wind loops use 0.65 + wind * .00075.
-     * Keep sub-ms fractions instead of rounding down at every UI tick. */
+    /* Keep sub-ms fractions instead of rounding wind motion down at each UI tick. */
     const bool wind = (view.courtyard || view.room_window) && index < PLANTS;
     const uint32_t speed = wind ? 7500u + 34u * view.gust_strength + 5u * env->wind_speed : LW_V52_LOOP_ONE;
     const bool reverse = wind && env->wind_dir_deg != LW_ENV_DIR_UNKNOWN && env->wind_dir_deg > 180u;
@@ -354,9 +357,8 @@ static void update_plants(const lw_env_state_t *env, bool environmental, uint32_
 
 static void update_particles(const lw_env_state_t *env, unsigned ms)
 {
-    const bool authored_glass = !view.courtyard && view.wet_room_plate &&
-                                view.loop[2].glass && view.loop[2].pin != NULL;
-    const unsigned limit = authored_glass ? 0 : !view.courtyard ?
+    const bool glass_occupies_window = !view.courtyard && (view.room_glass_active || view.room_window);
+    const unsigned limit = glass_occupies_window ? 0 : !view.courtyard ?
         (env->quality == LW_ENV_QUALITY_REDUCED ? 5u : 9u) :
         env->quality == LW_ENV_QUALITY_REDUCED ? 9u : env->rain > 700u ? DROPS : 17u;
     if (limit) ++view.rain_ticks;
@@ -400,17 +402,24 @@ void lw_v52_effects_room_window(bool open)
     }
 }
 
-void lw_v52_effects_room_wet_plate(bool ready)
+void lw_v52_effects_room_wet_plate(const lv_image_dsc_t *plate, bool ready)
 {
     if (view.mounted && !view.courtyard) {
         view.wet_room_plate = ready;
-        if (!ready && view.loop[2].object) lv_obj_add_flag(view.loop[2].object, LV_OBJ_FLAG_HIDDEN);
+        view.room_plate = plate;
     }
 }
 
 unsigned lw_v52_effects_glass_steps(void)
 {
-    return !view.courtyard && view.wet_room_plate && view.loop[2].glass ? view.loop[2].steps : 0;
+    return !view.courtyard && view.room_glass_active ? view.glass.steps : 0;
+}
+
+lw_v52_glass_sample_t lw_v52_effects_glass_sample(void)
+{
+    return (lw_v52_glass_sample_t){
+        .beads = view.glass.bead_count, .right = view.glass.right_count,
+        .trails = view.glass.streak_count, .merges = view.glass.merges, .glides = view.glass.glides};
 }
 
 lw_env_state_t lw_v52_effects_present_weather(const lw_env_state_t *intent, lw_env_art_t art, bool night)
@@ -446,6 +455,7 @@ void lw_v52_effects_rebase(uint32_t suspended_ms)
     view.updated = view.particle_updated = view.plant_updated = lv_tick_get();
     if (view.gust.armed) view.gust.started += suspended_ms;
     if (view.courtyard) lw_v52_rain_motion_rebase(&view.rain, view.updated);
+    else view.glass.clock = view.updated - GLASS_DELAY;
     for (unsigned i = 0; i < LOOP_COUNT; ++i) {
         loop_t *loop = &view.loop[i];
         loop->requested += suspended_ms;
@@ -489,14 +499,14 @@ void lw_v52_effects_update(const lw_env_state_t *env, bool background_ready, boo
                  * Room plants and furniture are never animated by this switch. */
                 if (view.room_window && weather < LW_ENV_ART_RAIN)
                     configure_loop(&view.loop[0], "curtain", 0, 0, weather, night);
-                if (env->quality == LW_ENV_QUALITY_FULL && weather >= LW_ENV_ART_RAIN) {
-                    loop_t *glass = &view.loop[2];
-                    snprintf(glass->file, sizeof(glass->file), "weather/room-glass-rain.lwfa");
-                    glass->glass = true; glass->x = 68; glass->y = 20;
-                }
+
             }
         }
     }
+    if (!view.courtyard)
+        view.room_glass_active = gw_update(&view.glass, view.room_plate,
+            environmental && view.wet_room_plate && env->rain >= 100u,
+            view.room_window, night, env->quality == LW_ENV_QUALITY_FULL, env->rain, now);
     /* Old whole-couple weather patches painted over both heads. Faces come
      * from the current backdrop instead; only independent wind/water layers
      * remain, using the art that's actually visible, not what is loading. */
@@ -511,7 +521,6 @@ void lw_v52_effects_update(const lw_env_state_t *env, bool background_ready, boo
     if (loops_enabled) {
         for (unsigned i = 0; i < LOOP_COUNT; ++i) {
             loop_t *loop = &view.loop[i];
-            if (loop->glass && !view.wet_room_plate) continue;
             if ((view.courtyard || view.room_window) && i < PLANTS) {
                 const uint8_t opacity = view.gust_strength > 235u ? LV_OPA_COVER :
                     (uint8_t)(view.gust_strength & ~31u);
@@ -566,6 +575,7 @@ void lw_v52_effects_unmount(void)
 {
     if (!view.parent) return;
     if (view.courtyard) lw_v52_rain_motion_unmount(&view.rain);
+    else gw_release(&view.glass);
     for (unsigned i = 0; i < LOOP_COUNT; ++i) reset_loop(&view.loop[i]);
     for (unsigned i = 0; i < PLANTS; ++i) {
         plant_t *plant = &view.plant[i];

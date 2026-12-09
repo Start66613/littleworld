@@ -14,8 +14,10 @@ void lw_v52_effects_courtyard_wet_layout(bool umbrella, bool water_aligned);
 unsigned lw_v52_effects_plant_steps(void);
 unsigned lw_v52_effects_plant_fallbacks(void);
 void lw_v52_effects_room_window(bool open);
-void lw_v52_effects_room_wet_plate(bool ready);
+void lw_v52_effects_room_wet_plate(const lv_image_dsc_t *plate, bool ready);
 unsigned lw_v52_effects_glass_steps(void);
+typedef struct { unsigned beads, right, trails, merges, glides; } lw_v52_glass_sample_t;
+lw_v52_glass_sample_t lw_v52_effects_glass_sample(void);
 /* Build an effect/audio snapshot from the published plate. While art loads
  * (or is absent), keep ambient wind but never announce an unpainted storm.
  * Shelter approach is deliberately separate from this visible state. */

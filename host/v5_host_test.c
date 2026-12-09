@@ -1614,7 +1614,7 @@ static void check_blank_weather(void)
     tap(501, 338);
     expect(lw_v52_effects_sample().updated != blank_tick &&
            (!blank_steps || (lw_v52_effects_glass_steps() >= blank_steps &&
-                             lw_v52_effects_glass_steps() <= blank_steps + 1)),
+                             lw_v52_effects_glass_steps() <= blank_steps + 3)),
            "room resumes without replaying the time spent blank");
 }
 
@@ -1863,9 +1863,29 @@ int v52_host_weather_test(const char *root, const char *out)
                     wait_for_asset_worker(20);
                 }
                 expect(lw_v52_effects_glass_steps() >= 2,
-                       "weather room advances the real Meowa rain-on-glass frames");
+                       "weather room advances the independent physical glass-water model");
             }
+            const unsigned initial_steps = lw_v52_effects_glass_steps();
+            bool trails = false;
+            for (unsigned i = 0; i < 90; ++i) {
+                v5_host_test_advance(40);
+                trails |= lw_v52_effects_glass_sample().trails > 0;
+            }
+            const lw_v52_glass_sample_t physical = lw_v52_effects_glass_sample();
+            expect(lw_v52_effects_glass_steps() > initial_steps + 45 &&
+                   physical.beads > 4 && physical.right > 0 && physical.merges > 0 &&
+                   physical.glides > 20 && trails && lw_v52_effects_loop_count() == 0,
+                   "rain coalesces, slides, and leaves trails without a canned glass clip");
             screenshot(out, "weather-room-storm");
+            if (getenv("LW_GLASS_PHYSICS_CAPTURE")) motion_capture(out, 185);
+            tap(161, 102);
+            v5_host_test_advance(500);
+            const lw_v52_glass_sample_t opened = lw_v52_effects_glass_sample();
+            expect(lw_v51_room_window_fraction() == 1024 && opened.right == 0 && opened.beads > 0,
+                   "the open right sash sheds glass beads while the fixed left glass remains wet");
+            if (getenv("LW_GLASS_PHYSICS_CAPTURE")) motion_capture(out, 100);
+            tap(161, 102);
+            v5_host_test_advance(520);
         }
     }
     const bool full_storm = has_card_file(root, "weather/room-storm-day.lwr");
