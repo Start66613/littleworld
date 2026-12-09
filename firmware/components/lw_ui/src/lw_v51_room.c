@@ -16,6 +16,7 @@
 #include "lw_v51_glass.h"
 #include "lw_v51_motion.h"
 #include "lw_v52_weather_art.h"
+#include "lw_v52_scene_nav.h"
 #include "lw_v52_effects.h"
 
 #include "lw_path.h"
@@ -43,7 +44,6 @@ enum {
     FRAME_X = 423, FRAME_Y = 63, FRAME_W = 87, FRAME_H = 75,
     TODO_X = 749, TODO_Y = 442, TODO_W = 257, TODO_ROW_H = 31, TODO_LIMIT = 3,
     DOCK_X = 268, DOCK_Y = 506, DOCK_W = 474, DOCK_H = 57, DOCK_ITEM_W = 92,
-    WINDOW_X = 34, WINDOW_Y = 12, WINDOW_W = 196, WINDOW_H = 175,
     ROOM_MOTES = 3, ROOM_IDLE_TICK_MS = 25, ROOM_REACTION_TICK_MS = 16,
     MOTE_TICK_MS = 25, PAIR_CACHE_FRAMES = 8,
     REACTION_START_LIMIT_MS = 700, SCENE_POLL_MS = 100, SCENE_RETRY_MS = 3000
@@ -101,6 +101,7 @@ static struct {
     lv_timer_t *motion;
     lw_sprite_t *pair;
     lv_obj_t *proxy[LW_V51_ROOM_COURTYARD + 1];
+    lv_obj_t *courtyard_entry;
     /* A few motes drifting through the window light. Three 3 px dots cost a
      * handful of dirty pixels per tick, but they are what tells the eye the
      * room is alive even when the two of them are sitting still. */
@@ -123,7 +124,7 @@ static struct {
     const lw_clip_t *active_clip, *target_clip;
     unsigned next_reaction;
     bool phase_set, tracking, glass, dock_open, using_full_scene, motion_suspended, pause;
-    bool scene_pending, courtyard_available;
+    bool scene_pending;
 } room;
 
 static bool valid_room(const uint8_t header[16])
@@ -482,6 +483,13 @@ static void dispatch(lw_v51_room_action_t action)
     if (room.action != NULL) room.action(action);
 }
 
+static void open_courtyard(lv_event_t *event)
+{
+    (void)event;
+    if (room.dock_open) lw_v51_room_set_dock(false);
+    dispatch(LW_V51_ROOM_COURTYARD);
+}
+
 static bool inside(lv_point_t point, int x, int y, int w, int h)
 {
     return point.x >= x && point.x < x + w && point.y >= y && point.y < y + h;
@@ -532,9 +540,7 @@ static void tap_at(lv_point_t at)
             return;
         }
     }
-    if (room.courtyard_available && inside(at, WINDOW_X, WINDOW_Y, WINDOW_W, WINDOW_H)) {
-        dispatch(LW_V51_ROOM_COURTYARD);
-    } else if (inside(at, 401, 126, 130, 30) || inside(at, 969, 61, 51, 78)) {
+    if (inside(at, 401, 126, 130, 30) || inside(at, 969, 61, 51, 78)) {
         dispatch(LW_V51_ROOM_ALBUM);
     } else if (inside(at, 745, 108, 94, 254)) {
         dispatch(LW_V51_ROOM_NIGHT);
@@ -838,7 +844,6 @@ bool lw_v51_room_mount(lv_obj_t *parent, const char *root, bool courtyard_availa
     if (parent == NULL || room.container != NULL) return false;
     configure_assets(root);
     room.action = action;
-    room.courtyard_available = courtyard_available;
     room.glass_style = LW_V51_GLASS_REFRACTED;
     room.container = panel(parent, 0, 0, ROOM_W, ROOM_H, 0x805742, LV_OPA_COVER, 0);
     lv_obj_add_flag(room.container, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_PRESS_LOCK);
@@ -883,11 +888,8 @@ bool lw_v51_room_mount(lv_obj_t *parent, const char *root, bool courtyard_availa
             lw_sprite_set_read_ahead(room.pair, 3);
         }
     }
-    if (courtyard_available) {
-        lv_obj_t *entry = panel(room.container, 93, 154, 77, 28, 0x392b2a, LV_OPA_70, 10);
-        lv_obj_t *label = text(entry, "去外面", &lw_font_18, 4, 3, 69, 0xfff0da);
-        lv_obj_set_style_text_align(label, LV_TEXT_ALIGN_CENTER, 0);
-    }
+    if (courtyard_available)
+        room.courtyard_entry = lw_scene_nav_create(room.container, false, open_courtyard);
     build_todo();
     build_dock();
     room.todo_count = TODO_LIMIT + 1; /* Force the first update for the empty state too. */
@@ -1010,6 +1012,7 @@ lv_obj_t *lw_v51_room_control(lw_v51_room_action_t action)
 {
     if (action < LW_V51_ROOM_ALBUM || action > LW_V51_ROOM_COURTYARD) return NULL;
     if (room.container == NULL) return NULL;
+    if (action == LW_V51_ROOM_COURTYARD) return room.courtyard_entry;
     if (room.proxy[action] == NULL) {
         int x = 0, y = 0, w = 0, h = 0;
         switch (action) {
@@ -1029,10 +1032,6 @@ lv_obj_t *lw_v51_room_control(lw_v51_room_action_t action)
             x = DOCK_X + 7 + 4 * DOCK_ITEM_W; y = DOCK_Y; w = DOCK_ITEM_W; h = DOCK_H;
             break;
         case LW_V51_ROOM_TOUCH: x = 462; y = 565; w = 100; h = 35; break;
-        case LW_V51_ROOM_COURTYARD:
-            if (!room.courtyard_available) return NULL;
-            x = WINDOW_X; y = WINDOW_Y; w = WINDOW_W; h = WINDOW_H;
-            break;
         default: return NULL;
         }
         lv_obj_t *proxy = lv_obj_create(room.container);

@@ -16,3 +16,4 @@ void v5_host_test_clock(lw_date_t date, unsigned hour, unsigned minute, bool tru
 void v5_host_test_advance(unsigned elapsed);
 unsigned v5_host_test_chimes(void);
 bool v5_host_restart(const char *root);
+bool v5_host_wait_for_courtyard(void);

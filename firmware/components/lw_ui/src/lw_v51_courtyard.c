@@ -3,6 +3,7 @@
 #include "lw_sfx.h"
 #include "lw_v52_effects.h"
 #include "lw_v52_weather_art.h"
+#include "lw_v52_scene_nav.h"
 #include "lw_pixel_utils.h"
 
 #include <stdio.h>
@@ -13,10 +14,17 @@
 #include "lw_path.h"
 #include "src/misc/cache/instance/lv_image_cache.h"
 
-#ifdef ESP_PLATFORM
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#else
 #include <stdatomic.h>
+#endif
+#ifdef ESP_PLATFORM
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#elif !defined(_WIN32)
+#include <pthread.h>
 #endif
 
 LV_FONT_DECLARE(lw_font_18);
@@ -26,6 +34,7 @@ enum {
     WIDTH = 1024, HEIGHT = 600, ROOM_HEADER = 16,
     ROOM_SIZE = ROOM_HEADER + WIDTH * HEIGHT * 2,
     PACK_HEADER = 16, PACK_RECORD = 32, PACK_LIMIT = 8 * 1024 * 1024,
+    READ_CHUNK = 16 * 1024,
     PATH_LIMIT = 512, AMBIENT_TICK_MS = 32, MOTION_TICK_MS = 16
 };
 
@@ -77,15 +86,33 @@ typedef struct {
     unsigned x, y, width, height;
 } frame_bounds_t;
 
+/* The Windows simulator uses the same asynchronous pipeline without needing
+ * MSVC's experimental C11 atomics support. */
+#ifdef _WIN32
+typedef volatile LONG loader_atomic_t;
+static void loader_init(loader_atomic_t *value, unsigned n) { *value = (LONG)n; }
+static unsigned loader_get(loader_atomic_t *value) { return (unsigned)InterlockedCompareExchange(value, 0, 0); }
+static unsigned loader_set(loader_atomic_t *value, unsigned n) { return (unsigned)InterlockedExchange(value, (LONG)n); }
+static unsigned loader_drop_ref(loader_atomic_t *value) { return (unsigned)InterlockedDecrement(value); }
+#else
+typedef atomic_uint loader_atomic_t;
+static void loader_init(loader_atomic_t *value, unsigned n) { atomic_init(value, n); }
+static unsigned loader_get(loader_atomic_t *value) { return atomic_load_explicit(value, memory_order_acquire); }
+static unsigned loader_set(loader_atomic_t *value, unsigned n) { return atomic_exchange_explicit(value, n, memory_order_acq_rel); }
+static unsigned loader_drop_ref(loader_atomic_t *value) { return atomic_fetch_sub_explicit(value, 1, memory_order_acq_rel) - 1u; }
+#endif
+
+typedef enum {
+    LOAD_PENDING, LOAD_FIRST_BACKDROP, LOAD_BACKDROPS, LOAD_COMPLETE, LOAD_FAILED
+} load_stage_t;
+
 typedef struct {
     char root[PATH_LIMIT];
     uint8_t *backdrop[2];
     uint8_t *pack;
     size_t pack_bytes;
-#ifdef ESP_PLATFORM
-    atomic_uint refs;
-    atomic_bool ready, canceled;
-#endif
+    bool requested_night, first_night;
+    loader_atomic_t refs, stage, canceled;
 } request_t;
 
 typedef enum {
@@ -100,15 +127,14 @@ typedef struct {
     const clip_t *shown;
     uint8_t *frame_pixels;
     unsigned frame, perch, travel_ms;
-    int x, y;
+    int x, y, contact_x, contact_y;
+    unsigned light_step;
     uint32_t last_motion;
     pet_phase_t phase;
     bool left, shown_mirrored, reacting, settle, ready_to_move, react_after_rise;
 } actor_t;
 
-#ifdef ESP_PLATFORM
-static atomic_bool loader_busy;
-#endif
+static loader_atomic_t loader_busy;
 
 static struct {
     char root[PATH_LIMIT];
@@ -125,7 +151,8 @@ static struct {
     lv_point_t pressed;
     uint32_t dragon_started, dragon_wait, heart_started, breath_started;
     int heart_y;
-    bool night, ready, failed, tracking, flying, heart_visible, fast_timer;
+    bool night, backdrop_ready, ready, failed, tracking, flying, heart_visible, fast_timer;
+    bool weather_started;
 } court;
 
 static unsigned u16(const uint8_t *p)
@@ -138,34 +165,39 @@ static uint32_t u32(const uint8_t *p)
     return (uint32_t)u16(p) | (uint32_t)u16(p + 2) << 16;
 }
 
-static bool request_canceled(const request_t *request)
+static bool request_canceled(request_t *request)
 {
-#ifdef ESP_PLATFORM
-    return atomic_load_explicit(&request->canceled, memory_order_relaxed);
-#else
-    (void)request;
-    return false;
-#endif
+    return loader_get(&request->canceled) != 0;
 }
 
-static uint8_t *read_asset(const request_t *request, const char *name, size_t limit, size_t *bytes)
+static uint8_t *read_asset(request_t *request, const char *name, bool backdrop, size_t *bytes)
 {
     char path[PATH_LIMIT + 32];
     if (request_canceled(request) || !lw_path_join(path, sizeof(path), request->root, name)) return NULL;
     FILE *file = fopen(path, "rb");
     if (file == NULL) return NULL;
     const long size = fseek(file, 0, SEEK_END) == 0 ? ftell(file) : -1;
-    uint8_t *data = size > 0 && (size_t)size <= limit && fseek(file, 0, SEEK_SET) == 0 ?
-                    lw_pixel_alloc((size_t)size) : NULL;
-    size_t done = 0;
+    uint8_t header[ROOM_HEADER];
+    const bool size_ok = backdrop ? size == ROOM_SIZE : size >= PACK_HEADER && size <= PACK_LIMIT;
+    const bool read_header = size_ok && fseek(file, 0, SEEK_SET) == 0 &&
+                             fread(header, 1, sizeof(header), file) == sizeof(header);
+    const bool valid = read_header && (backdrop ?
+        memcmp(header, "LWSR0001", 8) == 0 && u16(header + 8) == WIDTH && u16(header + 10) == HEIGHT :
+        memcmp(header, "LWFA0001", 8) == 0 && u16(header + 8) == 1 && u32(header + 12) == (uint32_t)size &&
+        u16(header + 10) > 0 && u16(header + 10) <= 48 &&
+        PACK_HEADER + PACK_RECORD * u16(header + 10) <= (size_t)size);
+    uint8_t *data = valid && !request_canceled(request) ? lw_pixel_alloc((size_t)size) : NULL;
+    size_t done = sizeof(header);
+    if (data != NULL) memcpy(data, header, done);
     while (data != NULL && done < (size_t)size && !request_canceled(request)) {
         size_t chunk = (size_t)size - done;
-        if (chunk > 16384u) chunk = 16384u;
+        const size_t boundary = READ_CHUNK - done % READ_CHUNK;
+        if (chunk > boundary) chunk = boundary;
         if (fread(data + done, 1, chunk, file) != chunk) break;
         done += chunk;
     }
     fclose(file);
-    if (data == NULL || done != (size_t)size) {
+    if (data == NULL || done != (size_t)size || request_canceled(request)) {
         free(data);
         return NULL;
     }
@@ -176,9 +208,7 @@ static uint8_t *read_asset(const request_t *request, const char *name, size_t li
 static void request_release(request_t *request)
 {
     if (request == NULL) return;
-#ifdef ESP_PLATFORM
-    if (atomic_fetch_sub_explicit(&request->refs, 1, memory_order_acq_rel) != 1) return;
-#endif
+    if (loader_drop_ref(&request->refs) != 0) return;
     for (unsigned i = 0; i < 2; ++i) free(request->backdrop[i]);
     free(request->pack);
     free(request);
@@ -186,70 +216,82 @@ static void request_release(request_t *request)
 
 static void load_assets(request_t *request)
 {
-    for (unsigned i = 0; i < 2; ++i) {
-        size_t size = 0;
-        uint8_t *data = read_asset(request, backgrounds[i], ROOM_SIZE, &size);
-        if (data != NULL && size == ROOM_SIZE && memcmp(data, "LWSR0001", 8) == 0 &&
-            u16(data + 8) == WIDTH && u16(data + 10) == HEIGHT) {
-            request->backdrop[i] = data;
-        } else {
-            free(data);
+    /* Publish a usable image as soon as one is read. The two descriptors
+     * and the much larger motion pack are never prerequisites for entry. */
+    const bool night = request->requested_night;
+    size_t backdrop_bytes = 0;
+    request->first_night = night;
+    request->backdrop[night] = read_asset(request, backgrounds[night], true, &backdrop_bytes);
+    if (request->backdrop[night] == NULL) {
+        request->first_night = !night;
+        request->backdrop[!night] = read_asset(request, backgrounds[!night], true, &backdrop_bytes);
+        if (request->backdrop[!night] == NULL) {
+            loader_set(&request->stage, LOAD_FAILED);
+            return;
         }
     }
-    if (request->backdrop[0] != NULL || request->backdrop[1] != NULL) {
-        request->pack = read_asset(request, "courtyard.lwfa", PACK_LIMIT, &request->pack_bytes);
+    loader_set(&request->stage, LOAD_FIRST_BACKDROP);
+    if (request->first_night == night) {
+        /* Warm the lantern's other view while the current view is on screen. */
+        request->backdrop[!night] = read_asset(request, backgrounds[!night], true, &backdrop_bytes);
     }
+    loader_set(&request->stage, LOAD_BACKDROPS);
+    request->pack = read_asset(request, "courtyard.lwfa", false, &request->pack_bytes);
+    loader_set(&request->stage, LOAD_COMPLETE);
 }
 
 #ifdef ESP_PLATFORM
 static void courtyard_loader(void *context)
+#elif defined(_WIN32)
+static DWORD WINAPI courtyard_loader(void *context)
+#else
+static void *courtyard_loader(void *context)
+#endif
 {
     request_t *request = context;
     load_assets(request);
-    atomic_store_explicit(&request->ready, true, memory_order_release);
     request_release(request);
-    atomic_store_explicit(&loader_busy, false, memory_order_release);
+    loader_set(&loader_busy, 0);
+#ifdef ESP_PLATFORM
     vTaskDelete(NULL);
-}
+#elif defined(_WIN32)
+    return 0;
+#else
+    return NULL;
 #endif
+}
 
 static void start_request(void)
 {
     if (court.request != NULL) return;
-#ifdef ESP_PLATFORM
-    if (atomic_exchange_explicit(&loader_busy, true, memory_order_acq_rel)) return;
-#endif
+    if (loader_set(&loader_busy, 1) != 0) return;
     request_t *request = calloc(1, sizeof(*request));
     if (request == NULL) {
-#ifdef ESP_PLATFORM
-        atomic_store_explicit(&loader_busy, false, memory_order_release);
-#endif
+        loader_set(&loader_busy, 0);
         court.failed = true;
         return;
     }
     memcpy(request->root, court.root, strlen(court.root) + 1);
+    request->requested_night = court.night;
+    loader_init(&request->refs, 2);
+    loader_init(&request->stage, LOAD_PENDING);
+    loader_init(&request->canceled, 0);
     court.request = request;
 #ifdef ESP_PLATFORM
-    atomic_init(&request->refs, 2);
-    atomic_init(&request->ready, false);
-    atomic_init(&request->canceled, false);
-    if (xTaskCreate(courtyard_loader, "lw_courtyard", 4096, request, 3, NULL) != pdPASS) {
-        atomic_store_explicit(&request->ready, true, memory_order_release);
-        request_release(request);
-        atomic_store_explicit(&loader_busy, false, memory_order_release);
+    if (xTaskCreate(courtyard_loader, "lw_courtyard", 4096, request, 3, NULL) == pdPASS) return;
+#elif defined(_WIN32)
+    HANDLE worker = CreateThread(NULL, 0, courtyard_loader, request, 0, NULL);
+    if (worker != NULL) { CloseHandle(worker); return; }
+#else
+    pthread_t worker;
+    if (pthread_create(&worker, NULL, courtyard_loader, request) == 0) {
+        (void)pthread_detach(worker);
+        return;
     }
-#else
-    load_assets(request);
 #endif
-}
-
-static bool request_ready(const request_t *request)
-{
-#ifdef ESP_PLATFORM
-    return atomic_load_explicit(&request->ready, memory_order_acquire);
-#else
-    return request != NULL;
-#endif
+    loader_set(&request->stage, LOAD_FAILED);
+    request_release(request);
+    loader_set(&loader_busy, 0);
 }
 
 static clip_t find_clip(const request_t *request, const char *name)
@@ -279,6 +321,33 @@ static clip_t find_clip(const request_t *request, const char *name)
         return (clip_t){pack + offset, w, h, x, y, frames, frame_ms};
     }
     return (clip_t){0};
+}
+
+/* The lantern lights the right half of the bench and the paving below it.
+ * Shade at the sprite's contact point, not its (frame-dependent) top left.
+ * No extra bloom, flicker, or light source is generated by pet reactions. */
+static void shade_animal(actor_t *actor)
+{
+    if (actor->object == NULL) return;
+    unsigned step = 0;
+    if (court.night) {
+        const int dx = (actor->contact_x - 767) / 2;
+        const int dy = actor->contact_y - 331;
+        const int distance = dx * dx + dy * dy;
+        step = distance < 150 * 150 ? 1u + (unsigned)(150 * 150 - distance) / 1900u : 1u;
+    }
+    if (step == actor->light_step) return;
+    actor->light_step = step;
+    if (step == 0) {
+        lv_obj_set_style_image_recolor_opa(actor->object, LV_OPA_TRANSP, 0);
+    } else {
+        const unsigned lit = step - 1u;
+        const lv_color_t shade = lv_color_make((uint8_t)(16u + 5u * lit),
+                                               (uint8_t)(21u + 3u * lit),
+                                               (uint8_t)(35u + lit));
+        lv_obj_set_style_image_recolor(actor->object, shade, 0);
+        lv_obj_set_style_image_recolor_opa(actor->object, 212u - lit * 5u, 0);
+    }
 }
 
 static void pose(actor_t *actor, const clip_t *clip, unsigned frame, int x, int y)
@@ -328,6 +397,12 @@ static void pose(actor_t *actor, const clip_t *clip, unsigned frame, int x, int 
         actor->frame = frame;
         actor->shown_mirrored = mirror;
     }
+    if (actor == &court.actor[DOG] || actor == &court.actor[CAT] ||
+        actor == &court.actor[SLIME] || actor == &court.actor[DRAGON]) {
+        actor->contact_x = x;
+        actor->contact_y = y;
+        shade_animal(actor);
+    }
     x -= mirror ? (int)clip->width - 1 - (int)clip->anchor_x : (int)clip->anchor_x - (int)bounds.x;
     y -= (int)clip->anchor_y - (int)bounds.y;
     if (x != actor->x || y != actor->y) {
@@ -367,14 +442,6 @@ static void breathe(void)
 
 static void animate_faces(void)
 {
-    if (umbrella_scene()) {
-        /* The umbrella painting already shows both faces; a second pair of
-         * heads on top of them reads as two glowing patches. */
-        for (unsigned i = 0; i < 2; ++i) {
-            if (court.face[i].object != NULL) lv_obj_add_flag(court.face[i].object, LV_OBJ_FLAG_HIDDEN);
-        }
-        return;
-    }
     static const struct {
         int x, y;
         unsigned period, offset;
@@ -382,23 +449,24 @@ static void animate_faces(void)
         {420, 145, 5700, 1000},
         {532, 150, 7300, 3400},
     };
+    const bool base_plate = lv_image_get_src(court.backdrop) == &court.backgrounds[court.night];
     const uint32_t elapsed = lv_tick_elaps(court.breath_started);
     for (unsigned i = 0; i < 2; ++i) {
         actor_t *face = &court.face[i];
         const clip_t *clip = &court.faces[i][court.night];
         if (face->object == NULL) continue;
-        if (clip->pixels == NULL || court.backgrounds[court.night].data == NULL) {
-            if (!lv_obj_has_flag(face->object, LV_OBJ_FLAG_HIDDEN)) {
-                lv_obj_add_flag(face->object, LV_OBJ_FLAG_HIDDEN);
-            }
+        const unsigned time = (elapsed + people[i].offset) % people[i].period;
+        /* Frame zero is a rest pose, not a transparent eye patch. The
+         * daytime girl's whole clip uses a different face; keep the painted
+         * eyes. The other original clips only show during their actual blink
+         * on the matching plate. Weather plates keep their painted faces. */
+        if (!base_plate || (i == 1 && !court.night) || clip->pixels == NULL ||
+            time < clip->frame_ms || time >= clip->frames * clip->frame_ms) {
+            lv_obj_add_flag(face->object, LV_OBJ_FLAG_HIDDEN);
             continue;
         }
-        if (lv_obj_has_flag(face->object, LV_OBJ_FLAG_HIDDEN)) {
-            lv_obj_remove_flag(face->object, LV_OBJ_FLAG_HIDDEN);
-        }
-        const unsigned time = (elapsed + people[i].offset) % people[i].period;
-        const unsigned frame = time < clip->frames * clip->frame_ms ? time / clip->frame_ms : 0;
-        pose(face, clip, frame, people[i].x, people[i].y);
+        pose(face, clip, time / clip->frame_ms, people[i].x, people[i].y);
+        lv_obj_remove_flag(face->object, LV_OBJ_FLAG_HIDDEN);
     }
 }
 
@@ -410,24 +478,27 @@ static void refresh_backdrop(bool night)
     if (backdrop == NULL) backdrop = &court.backgrounds[night];
     if (backdrop->data == NULL) backdrop = &court.backgrounds[!night];
     const void *previous = lv_image_get_src(court.backdrop);
-    if (backdrop->data == NULL || previous == backdrop) return;
-    lv_image_set_src(court.backdrop, backdrop);
-    lw_v52_weather_art_release(previous);
+    if (backdrop->data == NULL) return;
     const bool tint_backdrop = backdrop == &court.backgrounds[!night];
-    lv_obj_set_style_image_recolor(court.backdrop, lv_color_hex(night ? 0x253354 : 0xffca92), 0);
-    lv_obj_set_style_image_recolor_opa(court.backdrop, tint_backdrop ? LV_OPA_40 : LV_OPA_TRANSP, 0);
+    if (previous != backdrop) {
+        lv_image_set_src(court.backdrop, backdrop);
+        lw_v52_weather_art_release(previous);
+    }
+    const lv_opa_t opacity = tint_backdrop ? LV_OPA_40 : LV_OPA_TRANSP;
+    const lv_color_t tint = lv_color_hex(night ? 0x253354 : 0xffca92);
+    if (lv_obj_get_style_image_recolor_opa(court.backdrop, 0) != opacity) {
+        lv_obj_set_style_image_recolor(court.backdrop, tint, 0);
+        lv_obj_set_style_image_recolor_opa(court.backdrop, opacity, 0);
+    }
+    const bool weather_plate = backdrop != &court.backgrounds[0] && backdrop != &court.backgrounds[1];
+    lw_v52_effects_courtyard_plate(backdrop, weather_plate ? art : LW_ENV_ART_CLEAR, tint, opacity);
 }
 
 static void set_light(bool night)
 {
     court.night = night;
     refresh_backdrop(night);
-    for (unsigned i = 0; i < PETS; ++i) {
-        lv_obj_t *object = court.actor[i].object;
-        if (object == NULL) continue;
-        lv_obj_set_style_image_recolor(object, lv_color_hex(0x454561), 0);
-        lv_obj_set_style_image_recolor_opa(object, night ? LV_OPA_30 : LV_OPA_TRANSP, 0);
-    }
+    for (unsigned i = 0; i <= DRAGON; ++i) shade_animal(&court.actor[i]);
     breathe();
     animate_faces();
 }
@@ -472,18 +543,16 @@ static void prepare_slime_frames(actor_t *actor)
     }
 }
 
+static void install_backdrop(const request_t *request, bool night)
+{
+    if (court.backgrounds[night].data == NULL && request->backdrop[night] != NULL) {
+        court.backgrounds[night] =
+            lw_pixel_rgb565_image(request->backdrop[night] + ROOM_HEADER, WIDTH, HEIGHT, false);
+    }
+}
+
 static void install_assets(const request_t *request)
 {
-    for (unsigned i = 0; i < 2; ++i) {
-        if (request->backdrop[i] != NULL) {
-            court.backgrounds[i] = lw_pixel_rgb565_image(request->backdrop[i] + ROOM_HEADER, WIDTH, HEIGHT, false);
-        }
-    }
-    if (court.backgrounds[0].data == NULL && court.backgrounds[1].data == NULL) {
-        lv_label_set_text(court.message, "资源无法读取");
-        court.failed = true;
-        return;
-    }
     lw_v52_effects_mount(court.scene, true);
     court.breathing[0] = find_clip(request, "couple.day");
     court.breathing[1] = find_clip(request, "couple.night");
@@ -547,7 +616,6 @@ static void install_assets(const request_t *request)
             pose(actor, initial, 0, where->x, where->y);
         }
     }
-    lv_obj_add_flag(court.message, LV_OBJ_FLAG_HIDDEN);
     lv_obj_move_to_index(court.heart, -1);
     lv_obj_move_to_index(court.return_label, -1);
     set_light(court.night);
@@ -809,8 +877,6 @@ static void audio_tick(const lw_env_state_t *env)
     last_thunder = thunder;
 }
 
-static bool s_door_sounded;
-
 static void tick(lv_timer_t *timer)
 {
     (void)timer;
@@ -819,14 +885,38 @@ static void tick(lv_timer_t *timer)
         request_t *request = court.request;
         if (request == NULL) {
             if (court.failed) lv_label_set_text(court.message, "资源无法读取");
-        } else if (request_ready(request)) {
-            install_assets(request);
+        } else {
+            const unsigned stage = loader_get(&request->stage);
+            if (stage == LOAD_FAILED) {
+                lv_label_set_text(court.message, "资源无法读取");
+                court.failed = true;
+            } else if (stage >= LOAD_FIRST_BACKDROP) {
+                install_backdrop(request, request->first_night);
+                if (stage >= LOAD_BACKDROPS) install_backdrop(request, !request->first_night);
+                if (!court.backdrop_ready) {
+                    refresh_backdrop(court.night);
+                    lv_obj_add_flag(court.message, LV_OBJ_FLAG_HIDDEN);
+                    court.backdrop_ready = true;
+                    lw_sfx_play("door-open");
+                    /* Get the painting onto the display before creating the
+                     * actors and weather effects, even on a fast disk. */
+                    return;
+                }
+                if (!court.weather_started) {
+                    /* The yard can be opened without the room ever having mounted. */
+                    lw_v52_weather_art_start(court.root);
+                    court.weather_started = true;
+                }
+                refresh_backdrop(court.night);
+                if (stage >= LOAD_COMPLETE) {
+                    install_assets(request);
+                }
+            }
         }
     }
-    if (!court.ready) return;
-    if (!s_door_sounded) {
-        s_door_sounded = true;
-        lw_sfx_play("door-open");
+    if (!court.ready) {
+        if (court.failed) motion_period(false);
+        return;
     }
     {
         const lw_env_state_t *env = lw_v52_environment();
@@ -869,7 +959,8 @@ static bool in_box(lv_point_t at, int x, int y, int w, int h)
 static bool in_actor(lv_point_t at, actor_id_t id)
 {
     const actor_t *actor = &court.actor[id];
-    if (actor->object == NULL || actor->shown == NULL) return false;
+    if (actor->object == NULL || actor->shown == NULL ||
+        lv_obj_has_flag(actor->object, LV_OBJ_FLAG_HIDDEN)) return false;
     return in_box(at, actor->x - 8, actor->y - 8, (int)actor->picture.header.w + 16,
                   (int)actor->picture.header.h + 16);
 }
@@ -891,12 +982,15 @@ static void react(actor_t *actor)
     }
 }
 
+static void back_to_room(lv_event_t *event)
+{
+    (void)event;
+    lw_sfx_play("door-close");
+    if (court.return_room != NULL) court.return_room();
+}
+
 static void tap(lv_point_t at)
 {
-    if (in_box(at, 0, 516, 156, 84)) {
-        if (court.return_room != NULL) court.return_room();
-        return;
-    }
     if (in_box(at, 744, 21, 82, 121)) {
         lw_sfx_play("click");
         set_light(!court.night);
@@ -913,11 +1007,6 @@ static void tap(lv_point_t at)
                 return;
             }
         }
-    }
-    if (in_box(at, 26, 14, 252, 216)) {
-        lw_sfx_play("door-close");
-        if (court.return_room != NULL) court.return_room();
-        return;
     }
     if (!court.ready) return;
     if (in_box(at, 909, 183, 98, 166) || in_box(at, 904, 0, 120, 169)) {
@@ -955,8 +1044,15 @@ static void input(lv_event_t *event)
 static void detach(lv_event_t *event)
 {
     (void)event;
+    if (court.request != NULL) loader_set(&court.request->canceled, 1);
     if (court.timer != NULL) lv_timer_delete(court.timer);
-    if (court.backdrop != NULL) lv_image_set_src(court.backdrop, NULL);
+    lw_sfx_stop_loop();
+    lw_v52_effects_unmount();
+    if (court.backdrop != NULL) {
+        const void *previous = lv_image_get_src(court.backdrop);
+        lv_image_set_src(court.backdrop, NULL);
+        lw_v52_weather_art_release(previous);
+    }
     for (unsigned i = 0; i < 2; ++i) {
         if (court.backgrounds[i].data != NULL) lv_image_cache_drop(&court.backgrounds[i]);
     }
@@ -971,12 +1067,8 @@ static void detach(lv_event_t *event)
         if (face->object != NULL) lv_image_set_src(face->object, NULL);
         if (face->picture.data != NULL) lv_image_cache_drop(&face->picture);
     }
-    if (court.request != NULL) {
-#ifdef ESP_PLATFORM
-        atomic_store_explicit(&court.request->canceled, true, memory_order_relaxed);
-#endif
-        request_release(court.request);
-    }
+    request_release(court.request);
+    lw_v52_weather_art_stop();
     memset(&court, 0, sizeof(court));
 }
 
@@ -1007,9 +1099,6 @@ bool lw_v51_courtyard_open(lv_obj_t *parent, const char *root, bool night, void 
     if (parent == NULL || root == NULL || root[0] == '\0' || strlen(root) >= PATH_LIMIT ||
         court.scene != NULL) return false;
     memcpy(court.root, root, strlen(root) + 1);
-    /* The yard can be opened straight from the desktop, without the room ever
-     * having mounted, and the loops borrow through this worker. */
-    lw_v52_weather_art_start(court.root);
     lw_sfx_init(court.root);
     court.return_room = return_room;
     court.night = night;
@@ -1036,14 +1125,9 @@ bool lw_v51_courtyard_open(lv_obj_t *parent, const char *root, bool night, void 
     lv_obj_set_size(court.heart, 20, 18);
     lv_obj_set_pos(court.heart, 533, 132);
     lv_obj_add_event_cb(court.heart, draw_heart, LV_EVENT_DRAW_MAIN, NULL);
-    court.return_label = label(court.scene, "返回小家", &lw_font_18);
-    lv_obj_set_style_bg_color(court.return_label, lv_color_hex(0x34282b), 0);
-    lv_obj_set_style_bg_opa(court.return_label, LV_OPA_70, 0);
-    lv_obj_set_style_pad_hor(court.return_label, 13, 0);
-    lv_obj_set_style_pad_ver(court.return_label, 6, 0);
-    lv_obj_set_style_radius(court.return_label, 8, 0);
-    lv_obj_set_pos(court.return_label, 27, 548);
-    court.timer = lv_timer_create(tick, AMBIENT_TICK_MS, NULL);
+    court.return_label = lw_scene_nav_create(court.scene, true, back_to_room);
+    court.fast_timer = true;
+    court.timer = lv_timer_create(tick, MOTION_TICK_MS, NULL);
     if (court.timer == NULL) {
         lw_v51_courtyard_close();
         return false;
@@ -1055,13 +1139,10 @@ bool lw_v51_courtyard_open(lv_obj_t *parent, const char *root, bool night, void 
 void lw_v51_courtyard_close(void)
 {
     if (court.scene == NULL) return;
-    s_door_sounded = false;
-    lw_sfx_stop_loop();
-    lw_v52_effects_unmount();
     lv_obj_delete(court.scene);
-    lw_v52_weather_art_stop();
 }
 
+bool lw_v51_courtyard_backdrop_ready(void) { return court.backdrop_ready; }
 bool lw_v51_courtyard_ready(void) { return court.ready; }
 bool lw_v51_courtyard_is_night(void) { return court.night; }
 bool lw_v51_courtyard_sheltered(void)

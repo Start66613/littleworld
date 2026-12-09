@@ -6,17 +6,28 @@
 #include <stdio.h>
 #include <string.h>
 
-enum { LOOP_COUNT = 4, DROPS = 16, HEADER_BYTES = 48, WIDTH = 1024, HEIGHT = 600 };
+enum { LOOP_COUNT = 3, PLANTS = 2, DROPS = 16, HEADER_BYTES = 48, WIDTH = 1024, HEIGHT = 600 };
+static const struct { int x, y, w, h; } plant_rects[PLANTS] = {
+    {298, 24, 90, 74}, /* hanging ivy tips, clear of the window, bench and faces */
+    {766, 229, 86, 44}, /* flowers above the right flowerpot, not the bench */
+};
 typedef struct {
     lv_obj_t *object;
     lv_image_dsc_t image;
     const uint8_t *pin;
     char file[96];
-    uint32_t requested, motion_ms;
-    unsigned w, h, frames, frame_ms, shown, requests;
+    uint32_t requested, motion_ms, waiting_since, frame_requested;
+    unsigned w, h, frames, frame_ms, shown, requests, queued_frame;
     int x, y;
-    bool header_ready;
+    bool header_ready, waiting;
+    unsigned steps;
 } loop_t;
+typedef struct {
+    lv_obj_t *object;
+    lv_image_dsc_t image;
+    uint8_t *pixels;
+    int last_bend;
+} plant_t;
 static struct {
     bool courtyard, active, mounted, night;
     lw_env_art_t weather;
@@ -25,6 +36,11 @@ static struct {
     lv_obj_t *parent, *flash, *drop[DROPS];
     int16_t x[DROPS], y[DROPS];
     loop_t loop[LOOP_COUNT];
+    plant_t plant[PLANTS];
+    const lv_image_dsc_t *plate;
+    lw_env_art_t plate_art;
+    lv_opa_t tint_opa;
+    uint32_t plant_phase, plant_updated;
 } view;
 
 static unsigned u16(const uint8_t *p) { return p[0] | (unsigned)p[1] << 8; }
@@ -51,7 +67,7 @@ static void reset_loop(loop_t *loop)
     lv_obj_t *object = loop->object;
     memset(loop, 0, sizeof(*loop));
     loop->object = object;
-    loop->shown = UINT32_MAX;
+    loop->shown = loop->queued_frame = UINT32_MAX;
 }
 
 static void configure_loop(loop_t *loop, const char *element, int x, int y,
@@ -94,6 +110,14 @@ void lw_v52_effects_mount(lv_obj_t *parent, bool courtyard)
         lv_obj_remove_flag(view.loop[i].object, LV_OBJ_FLAG_CLICKABLE);
         lv_obj_add_flag(view.loop[i].object, LV_OBJ_FLAG_HIDDEN);
         view.loop[i].shown = UINT32_MAX;
+    }
+    if (courtyard) for (unsigned i = 0; i < PLANTS; ++i) {
+        view.plant[i].object = lv_image_create(parent);
+        lv_image_set_antialias(view.plant[i].object, false);
+        lv_obj_remove_flag(view.plant[i].object, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_add_flag(view.plant[i].object, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_set_pos(view.plant[i].object, plant_rects[i].x, plant_rects[i].y);
+        view.plant[i].last_bend = INT32_MIN;
     }
     for (unsigned i = 0; i < DROPS; ++i) {
         view.drop[i] = lv_obj_create(parent);
@@ -152,12 +176,17 @@ static void update_loop(loop_t *loop, unsigned index, uint32_t elapsed, const lw
     if (!cache || !loop->file[0] || (!loop->header_ready && !load_header(loop, cache))) return;
     const float speed = 0.65f + env->wind_speed * 0.00075f;
     const bool reverse = env->wind_dir_deg != LW_ENV_DIR_UNKNOWN && env->wind_dir_deg > 180u;
-    loop->motion_ms += (uint32_t)((float)elapsed * speed);
-    unsigned frame = (loop->motion_ms / loop->frame_ms + index * 3u) % loop->frames;
-    if (reverse) frame = loop->frames - 1u - frame;
+    const uint32_t delta = (uint32_t)((float)elapsed * speed);
+    loop->motion_ms += delta;
+    if (loop->motion_ms > loop->frame_ms) loop->motion_ms = loop->frame_ms;
     const size_t bytes = (size_t)loop->w * loop->h * 3u;
+    unsigned frame = loop->shown == UINT32_MAX ? index % loop->frames : loop->shown;
+    if (loop->shown != UINT32_MAX)
+        frame = (frame + (reverse ? loop->frames - 1u : 1u)) % loop->frames;
     const uint32_t offset = HEADER_BYTES + (uint32_t)(bytes * frame);
-    if (frame != loop->shown) {
+    /* Do not advance a clock-derived frame index past pending reads. The
+     * next request remains the same until it can actually be presented. */
+    if (loop->shown == UINT32_MAX || loop->motion_ms >= loop->frame_ms) {
         const uint8_t *pixels = lw_file_cache_borrow_ready(cache, loop->file, offset, bytes);
         if (pixels != NULL) {
             const uint8_t *previous = loop->pin;
@@ -168,14 +197,136 @@ static void update_loop(loop_t *loop, unsigned index, uint32_t elapsed, const lw
             lv_obj_remove_flag(loop->object, LV_OBJ_FLAG_HIDDEN);
             lv_obj_invalidate(loop->object);
             loop->shown = frame;
-            if (previous != NULL) lw_file_cache_unborrow(cache, previous);
-        } else {
-            (void)lw_file_cache_prefetch(cache, loop->file, offset, bytes);
+            loop->motion_ms = 0;
+            if (previous != NULL) {
+                ++loop->steps;
+                lw_file_cache_unborrow(cache, previous);
+            }
         }
     }
-    const unsigned ahead = reverse ?
-        (frame + loop->frames - 1u) % loop->frames : (frame + 1u) % loop->frames;
-    (void)lw_file_cache_prefetch(cache, loop->file, HEADER_BYTES + bytes * ahead, bytes);
+    if (loop->shown != frame &&
+        (loop->shown == UINT32_MAX || loop->motion_ms >= loop->frame_ms)) {
+        if (!loop->waiting) {
+            loop->waiting_since = lv_tick_get();
+            loop->waiting = true;
+        } else if (lv_tick_elaps(loop->waiting_since) >= 2500u) {
+            /* A valid header can precede a truncated frame payload. Don't
+             * retain a frozen first frame or read the failed offset forever. */
+            reset_loop(loop);
+            return;
+        }
+    } else {
+        loop->waiting = false;
+    }
+    const unsigned ahead = loop->shown == frame ?
+        (frame + (reverse ? loop->frames - 1u : 1u)) % loop->frames : frame;
+    if (loop->queued_frame != ahead || lv_tick_elaps(loop->frame_requested) >= 150u) {
+        if (lw_file_cache_prefetch(cache, loop->file, HEADER_BYTES + bytes * ahead, bytes)) {
+            loop->queued_frame = ahead;
+            loop->frame_requested = lv_tick_get();
+        }
+    }
+}
+
+void lw_v52_effects_courtyard_plate(const lv_image_dsc_t *plate, lw_env_art_t art,
+                                   lv_color_t tint, lv_opa_t opacity)
+{
+    if (!view.mounted || !view.courtyard || !plate) return;
+    if (view.plate == plate && view.plate_art == art && view.tint_opa == opacity) return;
+    view.plate = plate;
+    view.plate_art = art;
+    view.tint_opa = opacity;
+    for (unsigned i = 0; i < PLANTS; ++i) {
+        plant_t *plant = &view.plant[i];
+        plant->last_bend = INT32_MIN;
+        lv_obj_add_flag(plant->object, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_set_style_image_recolor(plant->object, tint, 0);
+        lv_obj_set_style_image_recolor_opa(plant->object, opacity, 0);
+    }
+}
+
+static int plant_edge(int p, int dimension)
+{
+    const int opposite = dimension - 1 - p;
+    const int d = p < opposite ? p : opposite;
+    return d > 16 ? 16 : d;
+}
+
+/* An older SD has only a painted scene. Bend small, feathered rectangles
+ * sampled from that actual plate so weather and lantern colors still match.
+ * The authored wind loop supersedes each corresponding rectangle as soon as
+ * it is ready. A missing optional file can never leave the garden frozen. */
+static void update_plant(unsigned i, bool visible, int bend)
+{
+    plant_t *plant = &view.plant[i];
+    if (!visible || !view.plate || view.plate->header.cf != LV_COLOR_FORMAT_RGB565) {
+        lv_obj_add_flag(plant->object, LV_OBJ_FLAG_HIDDEN);
+        return;
+    }
+    const int x = plant_rects[i].x, y = plant_rects[i].y;
+    const int w = plant_rects[i].w, h = plant_rects[i].h;
+    if (!plant->pixels) {
+        plant->pixels = lw_pixel_alloc((size_t)w * h * 3u);
+        if (!plant->pixels) return;
+        uint8_t *alpha = plant->pixels + (size_t)w * h * 2u;
+        for (int row = 0; row < h; ++row) for (int col = 0; col < w; ++col) {
+            alpha[row * w + col] = (uint8_t)(plant_edge(col, w) * plant_edge(row, h) * 255 / 256);
+        }
+        plant->image = lw_pixel_rgb565_image(plant->pixels, w, h, true);
+        lv_image_set_src(plant->object, &plant->image);
+    }
+    if (plant->last_bend != bend) {
+        uint16_t *dst = (uint16_t *)plant->pixels;
+        const uint16_t *src = (const uint16_t *)view.plate->data;
+        int first = h, last = -1;
+        for (int row = 0; row < h; ++row) {
+            /* Ivy is rooted above; the flower stems are rooted below. */
+            const int reach = i == 0 ? row : h - 1 - row;
+            const int shift = bend * reach / (h - 1);
+            if (plant->last_bend != INT32_MIN && shift == plant->last_bend * reach / (h - 1)) continue;
+            memcpy(dst + row * w, src + (y + row) * WIDTH + x + shift, (size_t)w * 2u);
+            if (row < first) first = row;
+            last = row;
+        }
+        lv_image_cache_drop(&plant->image);
+        plant->last_bend = bend;
+        if (last >= first) {
+            lv_area_t dirty;
+            lv_obj_get_coords(plant->object, &dirty);
+            dirty.y2 = dirty.y1 + last;
+            dirty.y1 += first;
+            lv_obj_invalidate_area(plant->object, &dirty);
+        }
+    }
+    lv_obj_remove_flag(plant->object, LV_OBJ_FLAG_HIDDEN);
+}
+
+static void update_plants(const lw_env_state_t *env, bool environmental, uint32_t now)
+{
+    if (!view.courtyard) return;
+    const unsigned step_ms = env->quality == LW_ENV_QUALITY_REDUCED ? 220u : 170u;
+    const uint32_t elapsed = now - view.plant_updated;
+    for (unsigned i = 0; i < PLANTS; ++i) {
+        if (!environmental || view.loop[i].pin != NULL ||
+            (i > 0 && env->quality != LW_ENV_QUALITY_FULL)) {
+            lv_obj_add_flag(view.plant[i].object, LV_OBJ_FLAG_HIDDEN);
+        }
+    }
+    if (elapsed < step_ms) return;
+    view.plant_updated = now;
+    view.plant_phase += (elapsed > 250u ? 250u : elapsed) * (550u + env->wind_speed);
+    /* Phase offsets avoid making the two plants move in lockstep. The
+     * eased triangular wave avoids a sudden snap at either turnaround. */
+    const unsigned amplitude = (env->quality == LW_ENV_QUALITY_REDUCED ? 3u : 5u) +
+                               (env->wind_speed + env->wind_gust) / 350u;
+    for (unsigned i = 0; i < PLANTS; ++i) {
+        const unsigned phase = ((view.plant_phase >> 15) + i * 22u) & 63u;
+        const int rising = phase < 32u ? (int)phase : 63 - (int)phase;
+        const int wave = (rising * rising * (93 - 2 * rising)) / (31 * 31) - 15;
+        const int direction = env->wind_dir_deg <= 180u || env->wind_dir_deg == LW_ENV_DIR_UNKNOWN ? 1 : -1;
+        update_plant(i, environmental && (i == 0 || env->quality == LW_ENV_QUALITY_FULL) &&
+                        view.loop[i].pin == NULL, (int)amplitude * wave * direction / 15);
+    }
 }
 
 static void update_particles(const lw_env_state_t *env)
@@ -207,6 +358,7 @@ void lw_v52_effects_update(lw_env_art_t weather, bool night, bool background_rea
     if (elapsed > 250) elapsed = 250;
     view.updated = now;
     const bool active = background_ready;
+    if (view.courtyard) weather = view.plate_art;
     const bool environmental = active && env->quality != LW_ENV_QUALITY_OFF;
     if (view.active != active || view.weather != weather || view.night != night || view.quality != env->quality) {
         view.active = active; view.weather = weather; view.night = night; view.quality = env->quality;
@@ -222,12 +374,14 @@ void lw_v52_effects_update(lw_env_art_t weather, bool night, bool background_rea
                 if (env->quality == LW_ENV_QUALITY_FULL) configure_loop(&view.loop[1], "vine", 793, 0, weather, night);
             }
         }
-        /* The newer umbrella plates already contain the seated pair and pets;
-         * the older weather couple clips no longer align with those plates. */
-        if (active && view.courtyard && weather > LW_ENV_ART_CLEAR && weather < LW_ENV_ART_RAIN)
-            configure_loop(&view.loop[3], "couple", 348, 108, weather, night);
     }
-    if (active) for (unsigned i = 0; i < LOOP_COUNT; ++i) update_loop(&view.loop[i], i, elapsed, env);
+    /* Old whole-couple weather patches painted over both heads. Faces come
+     * from the current backdrop instead; only independent wind/water layers
+     * remain, using the art that's actually visible, not what is loading. */
+    if (active && (!view.courtyard || view.tint_opa == LV_OPA_TRANSP)) {
+        for (unsigned i = 0; i < LOOP_COUNT; ++i) update_loop(&view.loop[i], i, elapsed, env);
+    }
+    update_plants(env, environmental, now);
     if (now - view.particle_updated >= 80) {
         view.particle_updated = now;
         if (background_ready) update_particles(env);
@@ -241,7 +395,27 @@ void lw_v52_effects_unmount(void)
 {
     if (!view.parent) return;
     for (unsigned i = 0; i < LOOP_COUNT; ++i) reset_loop(&view.loop[i]);
+    for (unsigned i = 0; i < PLANTS; ++i) {
+        plant_t *plant = &view.plant[i];
+        if (!plant->pixels) continue;
+        lv_image_set_src(plant->object, NULL);
+        lv_image_cache_drop(&plant->image);
+        free(plant->pixels);
+    }
     memset(&view, 0, sizeof(view));
+}
+
+unsigned lw_v52_effects_plant_steps(void)
+{
+    return view.courtyard ? view.loop[0].steps + view.loop[1].steps : 0;
+}
+
+unsigned lw_v52_effects_plant_fallbacks(void)
+{
+    unsigned count = 0;
+    if (view.courtyard) for (unsigned i = 0; i < PLANTS; ++i)
+        if (!lv_obj_has_flag(view.plant[i].object, LV_OBJ_FLAG_HIDDEN)) ++count;
+    return count;
 }
 
 bool lw_v52_effects_mounted(void)

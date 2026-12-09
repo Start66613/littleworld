@@ -225,6 +225,12 @@ if(BUILD_TESTING)
             "${LW_V51_SAMPLE_ROOT}" "${CMAKE_CURRENT_BINARY_DIR}/home-performance")
         add_test(NAME our-little-home-gift COMMAND LittleWorldAnniversary --home-test "${LW_V51_SAMPLE_ROOT}"
             "${CMAKE_CURRENT_BINARY_DIR}/home-gift")
+        find_package(Python3 QUIET COMPONENTS Interpreter)
+        if(Python3_Interpreter_FOUND AND EXISTS "${CMAKE_CURRENT_LIST_DIR}/../dist/littleworld-v52-weather/littleworld/weather/courtyard-clear-day-vine.lwfa")
+            add_test(NAME our-little-home-weather-card COMMAND "${Python3_EXECUTABLE}"
+                "${CMAKE_CURRENT_LIST_DIR}/../tools/run_v52_yard_card_test.py"
+                "$<TARGET_FILE:LittleWorldAnniversary>" "${CMAKE_CURRENT_BINARY_DIR}/weather-card")
+        endif()
     endif()
     if(EXISTS "${LW_V5_SAMPLE_ROOT}/content.lwcx")
         add_test(NAME anniversary-content COMMAND LittleWorldAnniversary --test "${LW_V5_SAMPLE_ROOT}"
