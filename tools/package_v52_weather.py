@@ -2,6 +2,7 @@
 """Compose and verify the public V5.2 weather demo card without touching a real SD card."""
 # SPDX-License-Identifier: MIT
 import argparse
+import base64
 from pathlib import Path
 import hashlib
 import json
@@ -145,6 +146,58 @@ def verify_manifests(card):
     return problems
 
 
+PRECIP_PATCH_DIR = ROOT / "assets-src" / "v52-precip-cleanup"
+PRECIP_PLATES = tuple(f"weather/{scene}-{sky}-{part}.lwr"
+                      for scene in ("room", "courtyard") for sky in ("rain", "storm")
+                      for part in ("day", "night"))
+
+
+def _apply_precip_patch(path, receipt_path):
+    """Patch only an exact public paint; preserve its 16-byte format header."""
+    if not path.is_file() or not receipt_path.is_file():
+        return None
+    original = path.read_bytes()
+    receipt = json.loads(receipt_path.read_text(encoding="ascii"))
+    source_digest = hashlib.sha256(original).hexdigest()
+    if source_digest != receipt["source"]:
+        return None  # Alternate or private plates are never altered.
+    if len(original) != 16 + 1024 * 600 * 2 or not 1 <= receipt["parts"] <= 8:
+        raise ValueError(f"bad precipitation patch receipt: {receipt_path.name}")
+    encoded = "".join(
+        (receipt_path.with_suffix(f".{i}.b85").read_text(encoding="ascii"))
+        for i in range(1, receipt["parts"] + 1)
+    )
+    decoder = zlib.decompressobj()
+    payload = decoder.decompress(base64.b85decode("".join(encoded.split())), 400000)
+    if not decoder.eof or decoder.unused_data:
+        raise ValueError(f"invalid precipitation patch stream: {receipt_path.name}")
+    patched = bytearray(original)
+    index = -1
+    cursor = 0
+    for _ in range(receipt["pixels"]):
+        gap = 0
+        for shift in (0, 7, 14):
+            if cursor >= len(payload):
+                raise ValueError(f"truncated precipitation patch: {receipt_path.name}")
+            octet = payload[cursor]
+            cursor += 1
+            gap |= (octet & 127) << shift
+            if not octet & 128:
+                break
+        else:
+            raise ValueError(f"invalid precipitation pixel index: {receipt_path.name}")
+        index += gap
+        if not gap or not 0 <= index < 1024 * 600 or cursor + 2 > len(payload):
+            raise ValueError(f"invalid precipitation patch span: {receipt_path.name}")
+        offset = 16 + 2 * index
+        patched[offset:offset + 2] = payload[cursor:cursor + 2]
+        cursor += 2
+    if cursor != len(payload) or hashlib.sha256(patched).hexdigest() != receipt["result"]:
+        raise ValueError(f"precipitation patch failed integrity check: {receipt_path.name}")
+    path.write_bytes(patched)
+    return source_digest
+
+
 def compose(target):
     base = ROOT / "dist" / "littleworld-v51-sd" / "littleworld"
     weather = ROOT / "dist" / "littleworld-v52-weather" / "littleworld"
@@ -176,7 +229,15 @@ def compose(target):
     if not (target / "weather" / "rain.lwfa").exists() and rain_clip.is_file():
         shutil.copy2(rain_clip, target / "weather" / "rain.lwfa")
         provenance["weather/rain.lwfa"] = "courtyard-rain-author-motion"
-    write_manifests(target, provenance, None, author_metadata)
+    layouts = {}
+    for name in PRECIP_PLATES:
+        path = target / name
+        source = _apply_precip_patch(path, PRECIP_PATCH_DIR / f"{path.stem}.json")
+        if source:
+            provenance[name] += "+localized-static-rain-cleanup"
+        if name in WET_PLATES and path.is_file():
+            layouts[name] = APPROVED_PUBLIC_LAYOUTS.get(source or _hash_file(path)["sha256"], "unknown")
+    write_manifests(target, provenance, layouts, author_metadata)
 
 
 def main():

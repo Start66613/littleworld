@@ -8,7 +8,8 @@ import unittest
 import zlib
 
 from package_v52_weather import (
-    MANIFEST, WET_INDEX, WET_PLATES, compose, verify_manifests, write_manifests,
+    MANIFEST, PRECIP_PATCH_DIR, PRECIP_PLATES, WET_INDEX, WET_PLATES,
+    _apply_precip_patch, compose, verify_manifests, write_manifests,
 )
 
 
@@ -32,6 +33,12 @@ class ManifestTests(unittest.TestCase):
         self.assertEqual(items[WET_PLATES[0]]["pet_layout"], "baked")
         self.assertEqual(items[WET_PLATES[2]]["pet_layout"], "live-aligned")
         self.assertEqual(items[WET_PLATES[2]]["type"], "scene-plate")
+        for name in PRECIP_PLATES:
+            receipt = json.loads((PRECIP_PATCH_DIR / f"{Path(name).stem}.json").read_text(encoding="ascii"))
+            self.assertEqual(items[name]["sha256"], receipt["result"])
+            self.assertIn("localized-static-rain-cleanup", items[name]["origin"])
+            self.assertGreater(receipt["pixels"], 100)
+            self.assertLess(receipt["pixels"], 1024 * 600 // 12)
         self.assertEqual(items[WET_PLATES[2]]["anchor"], [0, 0])
         self.assertEqual(items["weather/room-glass-rain.lwfa"]["position"], [68, 20])
         self.assertEqual(items["weather/rain.wav"]["sha256"],
@@ -68,3 +75,11 @@ class ManifestTests(unittest.TestCase):
         self.assertEqual(index[:8], b"LWWP0001")
         self.assertEqual(struct.unpack_from("<IB3x", index, 8 + 2 * 8), (zlib.crc32(custom), 2))
         self.assertEqual(verify_manifests(target), [])
+
+
+    def test_custom_wet_plate_is_not_modified_by_public_patch(self):
+        target = self.scratch / Path(WET_PLATES[0]).name
+        other = struct.pack("<8sHHI", b"LWSR0001", 1024, 600, 0) + b"\xc1\xa5" * (1024 * 600)
+        target.write_bytes(other)
+        self.assertIsNone(_apply_precip_patch(target, PRECIP_PATCH_DIR / f"{target.stem}.json"))
+        self.assertEqual(target.read_bytes(), other)

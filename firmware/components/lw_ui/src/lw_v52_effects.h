@@ -13,6 +13,7 @@ void lw_v52_effects_courtyard_plate(const lv_image_dsc_t *plate, lw_env_art_t ar
 void lw_v52_effects_courtyard_wet_layout(bool umbrella, bool water_aligned);
 unsigned lw_v52_effects_plant_steps(void);
 unsigned lw_v52_effects_plant_fallbacks(void);
+void lw_v52_effects_room_window(bool open);
 void lw_v52_effects_room_wet_plate(bool ready);
 unsigned lw_v52_effects_glass_steps(void);
 /* Build an effect/audio snapshot from the published plate. While art loads

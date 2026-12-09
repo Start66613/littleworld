@@ -698,16 +698,69 @@ static void tap_scene_nav(void)
     tap(LW_SCENE_NAV_X + LW_SCENE_NAV_W / 2, LW_SCENE_NAV_Y + LW_SCENE_NAV_H / 2);
 }
 
+static void record_window(const char *out)
+{
+    if (!getenv("LW_WINDOW_FRAMES")) return;
+    lw_host_pointer_t *pointer = lw_host_pointer();
+    pointer->x = 165; pointer->y = 106;
+    for (unsigned i = 0; i < 85; ++i) {
+        pointer->pressed = (i >= 8 && i < 11) || (i >= 45 && i < 48);
+        v5_host_test_advance(25);
+        lv_refr_now(NULL);
+        char name[40];
+        snprintf(name, sizeof(name), "window-motion-%03u", i);
+        screenshot(out, name);
+    }
+}
+
+static void check_room_window(const char *out)
+{
+    const lv_area_t sash = {139, 10, 192, 206};
+    const lv_area_t protected = {875, 100, 932, 198};
+    lv_refr_now(NULL);
+    const uint32_t closed = courtyard_pixel_hash(sash);
+    const uint32_t untouched = courtyard_pixel_hash(protected);
+    expect(lw_v51_room_window_fraction() == 0, "room begins with the sash closed");
+    screenshot(out, "window-closed");
+    tap(165, 106);
+    const unsigned mid = lw_v51_room_window_fraction();
+    expect(lw_v5_page() == LW_V5_HOME && mid > 0 && mid < 1024,
+           "touching the room window animates the sash without entering the yard");
+    screenshot(out, "window-swing");
+    v5_host_test_advance(330);
+    expect(lw_v51_room_window_fraction() == 1024 && courtyard_pixel_hash(sash) != closed &&
+           courtyard_pixel_hash(protected) == untouched, "open window only changes its local viewport");
+    screenshot(out, "window-open");
+    tap(164, 106);
+    const unsigned closing = lw_v51_room_window_fraction();
+    tap(164, 106);
+    v5_host_test_advance(360);
+    expect(closing < 1024 && closing > 0 && lw_v51_room_window_fraction() == 1024,
+           "rapid second tap reverses an in-progress close");
+    tap(166, 107);
+    v5_host_test_advance(450);
+    lv_refr_now(NULL);
+    screenshot(out, "window-closed-again");
+    expect(lw_v51_room_window_fraction() == 0 && courtyard_pixel_hash(sash) == closed,
+           "closing restores the exact painted closed sash");
+    record_window(out);
+}
+
 static void check_courtyard(const char *root, const char *out)
 {
+    check_room_window(out);
     if (lw_v5_control(LW_V5_OPEN_COURTYARD) == NULL) {
         tap(132, 98);
-        expect(lw_v5_page() == LW_V5_HOME, "older cards leave the room open at the window");
+        expect(lw_v5_page() == LW_V5_HOME, "older cards leave the visitor in their room");
+        tap(132, 98);
+        v5_host_test_advance(350);
         return;
     }
 
     tap(132, 98);
     expect(lw_v5_page() == LW_V5_HOME, "the room window is not a second route");
+    tap(132, 98);
+    v5_host_test_advance(350);
     lv_obj_t *route = lw_v5_control(LW_V5_OPEN_COURTYARD);
     expect(route != NULL && lv_obj_get_x(route) == LW_SCENE_NAV_X &&
            lv_obj_get_y(route) == LW_SCENE_NAV_Y && has_label(route, "去庭院"),

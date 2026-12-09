@@ -6,6 +6,7 @@
 #include <stdint.h>
 #include <string.h>
 #include "lvgl.h"
+#include "lw_v52_rain_impact.inc"
 
 enum {
     LW_RAIN_BEADS = 2, LW_RAIN_RIPPLES = 4,
@@ -23,7 +24,7 @@ typedef struct {
     uint32_t start;
     uint16_t x, y, life;
     uint8_t frame, alpha;
-    bool warm, night;
+    bool warm, night, authored;
 } lw_rain_ripple_t;
 
 typedef struct {
@@ -74,14 +75,28 @@ static void lw_rain_draw_ring(lv_event_t *event)
     if (!r || !r->frame || r->alpha < LV_OPA_MIN) return;
     lv_area_t bounds;
     lv_obj_get_coords(lv_event_get_target_obj(event), &bounds);
+    lv_layer_t *layer = lv_event_get_layer(event);
+    const uint32_t color = r->warm && r->night ? 0xffce99 : r->night ? 0xa2c3ec : 0xcfe3ef;
+    if (r->authored) {
+        const unsigned index = r->frame < 17 ? (r->frame - 1u) / 2u : 7u;
+        const lv_image_dsc_t *sprite = &lw_rain_impact_frames[index].img;
+        const int x = bounds.x1 + lw_rain_impact_frames[index].x;
+        const int y = bounds.y1 + lw_rain_impact_frames[index].y;
+        lv_area_t area = {x, y, x + sprite->header.w - 1, y + sprite->header.h - 1};
+        lv_draw_image_dsc_t image;
+        lv_draw_image_dsc_init(&image);
+        image.src = sprite;
+        image.recolor = lv_color_hex(color);
+        lv_draw_image(layer, &image, &area);
+        return;
+    }
     const int cx = bounds.x1 + LW_RAIN_RING_W / 2, cy = bounds.y1 + LW_RAIN_RING_H / 2;
     const int rx = r->frame, ry = 1 + rx / 4;
-    lv_layer_t *layer = lv_event_get_layer(event);
     lv_draw_line_dsc_t line;
     lv_draw_line_dsc_init(&line);
     line.width = 1;
     line.opa = r->alpha;
-    line.color = lv_color_hex(r->warm && r->night ? 0xffce99 : r->night ? 0xa2c3ec : 0xcfe3ef);
+    line.color = lv_color_hex(color);
     /* A tiny glassy crown appears where the droplet hits, then spreads as a
      * perspective-flattened ring. Individual line primitives keep clips local. */
     if (rx < 6) {
@@ -225,6 +240,7 @@ static void lw_rain_spawn_ring(lw_v52_rain_motion_t *rain, uint32_t now, unsigne
         r->frame = 1;
         r->warm = r->x > 650u;
         r->night = rain->night;
+        r->authored = rain->full;
         lv_obj_set_pos(r->obj, r->x - LW_RAIN_RING_W / 2, r->y - LW_RAIN_RING_H / 2);
         break;
     }

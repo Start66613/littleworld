@@ -2,6 +2,8 @@
 #include "lw_v51_room.h"
 #include "lw_lwfa.h"
 #include "lw_pixel_utils.h"
+#include "lw_v51_window.h"
+#include "lw_sfx.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -88,6 +90,7 @@ static const char *const reaction_names[] = {
     "couple.wave", "couple.look", "couple.fistbump", "couple.lean",
 };
 
+static bool session_window_open;
 static const uint8_t *embedded_room;
 static size_t embedded_room_size;
 static const uint8_t *embedded_pair;
@@ -150,6 +153,7 @@ static struct {
     uint32_t dock_sample_at;
     int dock_sample_y, dock_velocity;
     bool scene_pending, weather_pending, lamp_warm;
+    lw_v51_window_t window;
 } room;
 
 static bool valid_room(const uint8_t header[16])
@@ -565,6 +569,12 @@ static void tap_at(lv_point_t at)
             return;
         }
     }
+    if (inside(at, 76, 20, 145, 198)) {
+        lw_win_toggle(&room.window, lv_tick_get());
+        session_window_open = room.window.target;
+        lw_sfx_play("click");
+        return;
+    }
     if (inside(at, 401, 126, 130, 30) || inside(at, 969, 61, 51, 78)) {
         dispatch(LW_V51_ROOM_ALBUM);
     } else if (inside(at, 745, 108, 94, 254)) {
@@ -758,6 +768,8 @@ static void paint_scene(room_variant_t variant)
     if (revised_phase || room.scene_image != scene) room.painted[0] = '\0';
     const lv_image_dsc_t *previous = room.scene_image;
     room.scene_image = scene;
+    room.window.background = scene;
+    room.window.dirty = true;
     room.visible_weather = weather_scene != NULL ? weather : LW_ENV_ART_CLEAR;
     room.using_full_scene = scene != NULL;
     lv_image_set_src(room.background, scene);
@@ -780,6 +792,11 @@ static void paint_scene(room_variant_t variant)
     }
     lv_obj_set_style_image_recolor(room.background, lv_color_hex(tint), 0);
     lv_obj_set_style_image_recolor_opa(room.background, amount, 0);
+    if (room.window.object) {
+        lv_obj_set_style_image_recolor(room.window.object, lv_color_hex(tint), 0);
+        lv_obj_set_style_image_recolor_opa(room.window.object, amount, 0);
+        lw_win_tick(&room.window, lv_tick_get());
+    }
     lv_obj_t *pair_images[] = {lw_sprite_object(room.pair), room.pair_image};
     for (unsigned i = 0; i < sizeof(pair_images) / sizeof(pair_images[0]); ++i) {
         lv_obj_t *pair = pair_images[i];
@@ -1028,9 +1045,13 @@ static void motion_tick(lv_timer_t *timer)
      * of the old weather until the new 1.17 MiB plate can be borrowed. A
      * completed prefetch is otherwise evictable before the next UI tick. */
     if (!lw_v52_effects_mounted()) lw_v52_effects_mount(room.container, false);
+    lw_win_tick(&room.window, lv_tick_get());
+    lw_v52_effects_room_window(room.window.amount > LW_WIN_MAX * 3 / 4);
     const lw_env_state_t presented = lw_v52_effects_present_weather(lw_v52_environment(), room.visible_weather,
                                                                     room.variant == ROOM_DARK);
     lw_v52_effects_room_wet_plate(room.visible_weather >= LW_ENV_ART_RAIN);
+    lw_win_outside_rain(&room.window, presented.rain >= 100u &&
+                        presented.quality != LW_ENV_QUALITY_OFF, lv_tick_get());
     lw_v52_effects_update(&presented, room.scene_image != NULL, !room.weather_pending);
     if (room.motion_suspended) {
         room.motion_suspended = false;
@@ -1109,6 +1130,12 @@ bool lw_v51_room_mount(lv_obj_t *parent, const char *root, bool courtyard_availa
     room.background = image(room.container, 0, 0, NULL);
     lw_v52_weather_art_start(root);
     lw_v52_effects_mount(room.container, false);
+    room.window.object = image(room.container, LW_WIN_X, LW_WIN_Y, NULL);
+    room.window.target = session_window_open;
+    room.window.amount = session_window_open ? LW_WIN_MAX : 0;
+    room.window.painted = -1;
+    visible(room.window.object, false);
+    lw_win_rain_bind(&room.window, room.container);
     for (int i = 0; i < ROOM_MOTES; ++i) {
         room.mote_x[i] = 242 + i * 33;
         room.mote_dx[i] = i % 2 ? -1 : 1;
@@ -1358,6 +1385,7 @@ void lw_v51_room_unmount(void)
         lv_image_cache_drop(&room.thumbnail);
     }
     lw_v51_glass_clear();
+    lw_win_release(&room.window);
     lw_v52_effects_unmount();
     if (room.pet.image.data) {
         lv_image_set_src(room.pet.object, NULL);
@@ -1379,6 +1407,7 @@ void lw_v51_room_unmount(void)
 void lw_v51_room_shutdown(void)
 {
     lw_v51_room_unmount();
+    session_window_open = false;
     lw_v52_weather_art_shutdown();
     if (!assets.configured) return;
     if (assets.pack_ready) (void)lw_pack_registry_reset();
@@ -1397,6 +1426,8 @@ void lw_v51_room_shutdown(void)
     memset(&assets, 0, sizeof(assets));
 }
 
+
+unsigned lw_v51_room_window_fraction(void) { return (unsigned)room.window.amount; }
 
 bool lw_v51_room_has_weather_scene(void)
 {

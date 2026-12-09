@@ -45,6 +45,7 @@ lv_obj_t *lw_v51_room_control(lw_v51_room_action_t action);
 
 /* Native simulator diagnostic: visible backdrop is from the weather pack. */
 bool lw_v51_room_has_weather_scene(void);
+unsigned lw_v51_room_window_fraction(void);
 /* Foot contact of the visible roaming pet; false on cards without its clip. */
 bool lw_v51_room_pet_position(int *x, int *y);
 bool lw_v51_room_pet_has_normal_map(void);
