@@ -1864,6 +1864,14 @@ static void check_snow_and_life(const char *root, const char *out)
     }
     screenshot(out, "snow-room");
     life_preview_frames(out,"snow-room-clip",wardrobe ? 195 : 54);
+    expect(lw_v5_control(LW_V5_LIFE_DIARY) == NULL, "the closed room has no floating diary control");
+    swipe(512, 587, 0, -100);
+    v5_host_test_advance(350);
+    expect(lw_v51_room_dock_visible() && has_label(lw_v5_root(), "日记") &&
+           has_label(lw_v5_root(), "相册") && has_label(lw_v5_root(), "回忆录") &&
+           has_label(lw_v5_root(), "情书") && has_label(lw_v5_root(), "待办") &&
+           has_label(lw_v5_root(), "设置"), "the room dock shows all six destinations");
+    screenshot(out, "room-dock-diary");
     control(LW_V5_LIFE_DIARY);
     expect(has_label(lw_v5_root(), "角色日记") &&
            (has_label(lw_v5_root(), "在窗边看见了雪花。") ||
@@ -1872,8 +1880,13 @@ static void check_snow_and_life(const char *root, const char *out)
     screenshot(out, "character-diary");
     life_preview_frames(out,"duo-diary",66);
     control(LW_V5_CANCEL);
+    v5_host_test_advance(420);
+    expect(lw_v5_page() == LW_V5_HOME && !has_label(lw_v5_root(), "角色日记") &&
+           !lw_v51_room_dock_visible(), "closing the diary returns directly to the room");
     if (has_card_file(root, "courtyard-day.lwr")) {
         lw_v5_show(LW_V5_COURTYARD);
+        expect(lw_v5_control(LW_V5_LIFE_DIARY) == NULL && !has_label(lw_v5_root(), "日记"),
+               "the courtyard has no duplicate diary control");
         const bool art = has_card_file(root, "weather/courtyard-snow-day.lwr");
         bool snowy = false;
         for (unsigned i = 0; i < 120; ++i) {

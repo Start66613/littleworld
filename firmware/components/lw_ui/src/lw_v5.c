@@ -1059,8 +1059,6 @@ static lw_v51_control_hooks_t control_hooks = {
     .action = control_action, .music_available = music_available, .music_playing = music_playing,
 };
 
-static void life_diary_open(lv_event_t *event);
-
 static void life_widgets(void)
 {
     if (ui.current != LW_V5_HOME && ui.current != LW_V5_NIGHT && ui.current != LW_V5_COURTYARD) return;
@@ -1069,10 +1067,6 @@ static void life_widgets(void)
     ui.life_line = center_label(ui.life_bubble, "", &lw_font_device_22, 0, 0, 420, SHEET);
     lv_obj_center(ui.life_line);
     lv_obj_add_flag(ui.life_bubble, LV_OBJ_FLAG_HIDDEN);
-    ui.controls[LW_V5_LIFE_DIARY] = button(ui.page, "日记", 849, 10, 78, 34,
-                                           MAT, INK, life_diary_open, 0);
-    lv_obj_set_style_radius(ui.controls[LW_V5_LIFE_DIARY], 17, 0);
-    lv_obj_set_style_text_font(lv_obj_get_child(ui.controls[LW_V5_LIFE_DIARY], 0), &lw_font_device_18, 0);
 }
 
 static void life_tick(void)
@@ -1143,7 +1137,7 @@ static void life_diary_close(lv_event_t *event)
     dismiss_sheet();
 }
 
-static void life_diary_open(lv_event_t *event)
+static void life_diary_open(void)
 {
     if (ui.overlay || ui.blank || lw_v51_controls_active()) return;
     lw_v52_life_suspend(&ui.life);
@@ -1164,7 +1158,7 @@ static void life_diary_open(lv_event_t *event)
     ui.life_page_number=label(panel,"",&lw_font_device_18,335,425,155,SOFT);
     ui.controls[LW_V5_CANCEL]=button(panel,"返回",580,411,153,45,MAT,INK,life_diary_close,0);
     life_diary_refresh();
-    enter_sheet(panel,event);
+    enter_sheet(panel,NULL);
 }
 
 static void room_action(lw_v51_room_action_t action)
@@ -1173,6 +1167,7 @@ static void room_action(lw_v51_room_action_t action)
         ui.system != NULL && !ui.system->prefs.muted && ui.system->prefs.volume) ui.services.touch();
     switch (action) {
     case LW_V51_ROOM_ALBUM: lw_v5_show(LW_V5_ALBUM); break;
+    case LW_V51_ROOM_DIARY: life_diary_open(); break;
     case LW_V51_ROOM_MEMOIR: lw_v51_memoir_open(); break;
     case LW_V51_ROOM_LETTER: lw_v5_show(LW_V5_LETTER); break;
     case LW_V51_ROOM_REMINDERS: lw_v5_reminders_open(); break;
@@ -2242,6 +2237,7 @@ lv_obj_t *lw_v5_control(lw_v5_control_t control)
     if (!ui.room_mounted) return ui.controls[control];
     switch (control) {
     case LW_V5_OPEN_ALBUM: return lw_v51_room_control(LW_V51_ROOM_ALBUM);
+    case LW_V5_LIFE_DIARY: return lw_v51_room_control(LW_V51_ROOM_DIARY);
     case LW_V5_OPEN_LETTER: return lw_v51_room_control(LW_V51_ROOM_LETTER);
     case LW_V5_OPEN_REMINDERS: return lw_v51_room_control(LW_V51_ROOM_REMINDERS);
     case LW_V5_OPEN_SETTINGS: return lw_v51_room_control(LW_V51_ROOM_SETTINGS);

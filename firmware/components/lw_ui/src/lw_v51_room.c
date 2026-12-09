@@ -34,6 +34,7 @@
 #endif
 
 LV_FONT_DECLARE(lw_font_18);
+LV_FONT_DECLARE(lw_font_device_18);
 LV_FONT_DECLARE(lw_font_22);
 LV_FONT_DECLARE(lw_font_88);
 
@@ -50,7 +51,7 @@ enum {
     PAIR_ANCHOR_X = 516, PAIR_ANCHOR_Y = 368, PAIR_SOURCE_X = 160, PAIR_SOURCE_Y = 274,
     FRAME_X = 423, FRAME_Y = 63, FRAME_W = 87, FRAME_H = 75,
     TODO_X = 749, TODO_Y = 442, TODO_W = 257, TODO_ROW_H = 31, TODO_LIMIT = 3,
-    DOCK_X = 268, DOCK_Y = 506, DOCK_W = 474, DOCK_H = 57, DOCK_ITEM_W = 92,
+    DOCK_X = 268, DOCK_Y = 506, DOCK_W = 474, DOCK_H = 57, DOCK_ITEM_W = 77, DOCK_INSET = 6,
     DOCK_PREVIEW_TRAVEL = 66, DOCK_DRAG_DEADZONE = 8, DOCK_DRAG_COMMIT = 37,
     ROOM_MOTES = 3, ROOM_IDLE_TICK_MS = 25, ROOM_REACTION_TICK_MS = 16,
     MOTE_TICK_MS = 25, PAIR_CACHE_FRAMES = 8,
@@ -143,7 +144,7 @@ static struct {
     uint16_t *thumbnail_pixels;
     lv_timer_t *motion;
     lw_sprite_t *pair;
-    lv_obj_t *proxy[LW_V51_ROOM_COURTYARD + 1];
+    lv_obj_t *proxy[LW_V51_ROOM_DIARY + 1];
     lv_obj_t *courtyard_entry;
     /* A few motes drifting through the window light. Three 3 px dots cost a
      * handful of dirty pixels per tick, but they are what tells the eye the
@@ -507,9 +508,13 @@ static const struct {
     const char *label;
     lw_v51_room_action_t action;
 } dock_items[] = {
-    {"相册", LW_V51_ROOM_ALBUM}, {"回忆录", LW_V51_ROOM_MEMOIR}, {"情书", LW_V51_ROOM_LETTER},
+    {"相册", LW_V51_ROOM_ALBUM}, {"日记", LW_V51_ROOM_DIARY},
+    {"回忆录", LW_V51_ROOM_MEMOIR}, {"情书", LW_V51_ROOM_LETTER},
     {"待办", LW_V51_ROOM_REMINDERS}, {"设置", LW_V51_ROOM_SETTINGS},
 };
+
+#define DOCK_COUNT (sizeof(dock_items) / sizeof(dock_items[0]))
+_Static_assert(DOCK_INSET * 2 + DOCK_COUNT * DOCK_ITEM_W == DOCK_W, "room dock cells must fit");
 
 static void build_dock(void)
 {
@@ -519,11 +524,21 @@ static void build_dock(void)
     lv_obj_set_style_border_width(room.dock, 1, 0);
     lv_obj_set_style_border_color(room.dock, lv_color_hex(0xffe6d9), 0);
     lv_obj_set_style_border_opa(room.dock, LV_OPA_50, 0);
-    for (unsigned i = 0; i < sizeof(dock_items) / sizeof(dock_items[0]); ++i) {
-        const int x = 7 + (int)i * DOCK_ITEM_W;
-        lv_obj_t *entry = text(room.dock, dock_items[i].label, &lw_font_18,
-                               x, 15, DOCK_ITEM_W, 0xfff1de);
+    for (unsigned i = 0; i < DOCK_COUNT; ++i) {
+        const int x = DOCK_INSET + (int)i * DOCK_ITEM_W;
+        const bool diary = dock_items[i].action == LW_V51_ROOM_DIARY;
+        const int icon_space = diary ? 16 : 0;
+        lv_obj_t *entry = text(room.dock, dock_items[i].label,
+                               diary ? &lw_font_device_18 : &lw_font_18,
+                               x + icon_space, 15, DOCK_ITEM_W - icon_space, 0xfff1de);
         lv_obj_set_style_text_align(entry, LV_TEXT_ALIGN_CENTER, 0);
+        if (diary) {
+            lv_obj_t *book = panel(room.dock, x + 9, 18, 13, 16, 0x92707b, LV_OPA_30, 3);
+            lv_obj_set_style_border_width(book, 1, 0);
+            lv_obj_set_style_border_color(book, lv_color_hex(0xffd3b3), 0);
+            panel(book, 3, 4, 6, 1, 0xffd3b3, LV_OPA_80, 0);
+            panel(book, 3, 8, 6, 1, 0xffd3b3, LV_OPA_60, 0);
+        }
         if (i > 0) panel(room.dock, x, 16, 1, 23, 0xffd3b3, LV_OPA_30, 0);
     }
     visible(room.dock, false);
@@ -563,8 +578,8 @@ static void tap_at(lv_point_t at)
 {
     if (room.dock_open) {
         lw_v51_room_set_dock(false);
-        if (inside(at, DOCK_X + 7, DOCK_Y, 5 * DOCK_ITEM_W, DOCK_H)) {
-            dispatch(dock_items[(at.x - DOCK_X - 7) / DOCK_ITEM_W].action);
+        if (inside(at, DOCK_X + DOCK_INSET, DOCK_Y, DOCK_COUNT * DOCK_ITEM_W, DOCK_H)) {
+            dispatch(dock_items[(at.x - DOCK_X - DOCK_INSET) / DOCK_ITEM_W].action);
         }
         return;
     }
@@ -1668,9 +1683,10 @@ uint32_t lw_v51_room_pair_holds(void) { return room.pair_holds; }
  * that matches the hit test in tap_at(). */
 lv_obj_t *lw_v51_room_control(lw_v51_room_action_t action)
 {
-    if (action < LW_V51_ROOM_ALBUM || action > LW_V51_ROOM_COURTYARD) return NULL;
+    if (action < LW_V51_ROOM_ALBUM || action > LW_V51_ROOM_DIARY) return NULL;
     if (room.container == NULL) return NULL;
     if (action == LW_V51_ROOM_COURTYARD) return room.courtyard_entry;
+    if (action == LW_V51_ROOM_DIARY && !room.dock_open) return NULL;
     if (room.proxy[action] == NULL) {
         int x = 0, y = 0, w = 0, h = 0;
         switch (action) {
@@ -1687,7 +1703,13 @@ lv_obj_t *lw_v51_room_control(lw_v51_room_action_t action)
             break;
         case LW_V51_ROOM_CONTROL: x = 932; y = 0; w = 90; h = 44; break;
         case LW_V51_ROOM_SETTINGS:
-            x = DOCK_X + 7 + 4 * DOCK_ITEM_W; y = DOCK_Y; w = DOCK_ITEM_W; h = DOCK_H;
+        case LW_V51_ROOM_DIARY:
+            for (unsigned i = 0; i < DOCK_COUNT; ++i) {
+                if (dock_items[i].action != action) continue;
+                x = DOCK_X + DOCK_INSET + (int)i * DOCK_ITEM_W;
+                y = DOCK_Y; w = DOCK_ITEM_W; h = DOCK_H;
+                break;
+            }
             break;
         case LW_V51_ROOM_TOUCH: x = 462; y = 565; w = 100; h = 35; break;
         default: return NULL;
