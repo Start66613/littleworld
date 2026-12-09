@@ -3,18 +3,28 @@
 #include "lw_v52_effects.h"
 #include "lw_v52_snow_atlas.inc"
 
-enum { LW_SNOW_FLAKES = 26, LW_SNOW_PUFFS = 4, LW_SNOW_Q = 64, LW_SNOW_STEP_MS = 20 };
+enum { LW_SNOW_FLAKES = 26, LW_SNOW_PUFFS = 4, LW_SNOW_PATCHES = 6, LW_SNOW_Q = 64, LW_SNOW_STEP_MS = 20 };
 typedef struct {
     int32_t x, y;          /* fixed-point screen pixels */
     int16_t vx, vy;        /* fixed-point pixels per second */
+    int16_t shown_x, shown_y;
     uint16_t rest_ms, key;
     uint8_t depth, sprite, opacity, tint;
+    bool shown;
 } lw_snow_particle_t;
+typedef struct {
+    lv_obj_t *image;
+    int16_t x, y;
+    uint32_t hit_ms;
+    uint8_t grains, opacity, tint;
+    bool shown;
+} lw_snow_patch_t;
 typedef struct {
     lv_obj_t *flakes[LW_SNOW_FLAKES], *puffs[LW_SNOW_PUFFS];
     lw_snow_particle_t particle[LW_SNOW_FLAKES];
+    lw_snow_patch_t patch[LW_SNOW_PATCHES];
     uint32_t seed, last, phase_ms, pending_ms, breathe, next_breath;
-    bool courtyard, active, exhaling, winter_plate, night;
+    bool courtyard, active, exhaling, winter_plate, night, deposit;
     unsigned breaths, flakes_visible;
 } lw_snow_view_t;
 
@@ -73,6 +83,16 @@ static void snow_spawn(lw_snow_view_t *s, unsigned i, bool initial)
 static void lw_snow_mount(lw_snow_view_t *s, lv_obj_t *parent, bool courtyard)
 {
     s->courtyard = courtyard;
+    if (courtyard) for (unsigned i=0; i<LW_SNOW_PATCHES; ++i) {
+        lw_snow_patch_t *patch = &s->patch[i];
+        if (!(patch->image = lv_image_create(parent))) continue;
+        lv_obj_remove_style_all(patch->image);
+        lv_obj_remove_flag(patch->image, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_add_flag(patch->image, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_set_style_image_recolor_opa(patch->image, LV_OPA_COVER, 0);
+        lv_image_set_src(patch->image, &snow_masks[5u]);
+        patch->tint = UINT8_MAX;
+    }
     const unsigned cap = courtyard ? LW_SNOW_FLAKES : 11u;
     for (unsigned i=0; i<cap; ++i) {
         lv_obj_t *o = lv_image_create(parent);
@@ -91,12 +111,99 @@ static void lw_snow_mount(lw_snow_view_t *s, lv_obj_t *parent, bool courtyard)
 static void lw_snow_hide(lw_snow_view_t *s)
 {
     if (!s->active) return;
-    for (unsigned i=0; i<LW_SNOW_FLAKES; ++i)
-        if (s->flakes[i]) lv_obj_add_flag(s->flakes[i], LV_OBJ_FLAG_HIDDEN);
+    for (unsigned i=0; i<LW_SNOW_FLAKES; ++i) {
+        if (s->particle[i].shown) lv_obj_add_flag(s->flakes[i], LV_OBJ_FLAG_HIDDEN);
+        s->particle[i].shown = false;
+    }
+    for (unsigned i=0; i<LW_SNOW_PATCHES; ++i) {
+        lw_snow_patch_t *patch = &s->patch[i];
+        if (patch->shown) lv_obj_add_flag(patch->image, LV_OBJ_FLAG_HIDDEN);
+        patch->shown = false;
+        patch->grains = 0;
+    }
     for (unsigned i=0; i<LW_SNOW_PUFFS; ++i)
         if (s->puffs[i]) lv_obj_add_flag(s->puffs[i], LV_OBJ_FLAG_HIDDEN);
     s->active = s->exhaling = false;
     s->flakes_visible = 0;
+}
+
+/* Winter plate screen-space proxy: conservative inner silhouettes so we
+ * don't hide flakes in open slat gaps or outside the stone posts. Middle
+ * and near flakes remain in front of the bench; near flakes also stay in
+ * front of the foreground walls. Other backdrops have unknown geometry. */
+static bool snow_behind_prop(unsigned depth, int x, int y, int size)
+{
+    const int right = x+size, bottom = y+size;
+    if (depth < 2u && (
+        (x>=63 && right<=143 && y>424 && bottom<551) ||
+        (x>=877 && right<=957 && y>460 && bottom<591)))
+        return true;
+
+    return depth == 0u && (
+        (((x>=374 && right<=420) || (x>=653 && right<=714)) &&
+            ((y>=231 && bottom<=258) || (y>=267 && bottom<=299))) ||
+        (x>=363 && right<=728 && y>=312 && bottom<=329));
+}
+
+static bool snow_sheltered_stone(int x, int y)
+{
+    return (x>=194 && x<=310 && y>=437 && y<=555) ||
+           (x>=740 && x<=845 && y>=439 && y<=568);
+}
+
+static void snow_mark(lw_snow_view_t *s, int x, int y)
+{
+    lw_snow_patch_t *free_slot = NULL;
+    for (unsigned i=0; i<LW_SNOW_PATCHES; ++i) {
+        lw_snow_patch_t *patch = &s->patch[i];
+        if (!patch->image) continue;
+        if (!patch->grains) {
+            if (!free_slot) free_slot = patch;
+            continue;
+        }
+        if (patch->x-x>=-7 && patch->x-x<=7 && patch->y-y>=-5 && patch->y-y<=5) {
+            if (patch->grains<3u) ++patch->grains;
+            patch->hit_ms=s->phase_ms;
+            return;
+        }
+    }
+    if (!free_slot) return; /* Missed deposits never expand the pool. */
+    free_slot->x=(int16_t)x;
+    free_slot->y=(int16_t)y;
+    free_slot->grains=1;
+    free_slot->hit_ms=s->phase_ms;
+    lv_obj_set_pos(free_slot->image,x-3,y-3);
+}
+
+static void snow_render_patches(lw_snow_view_t *s)
+{
+    if (!s->courtyard) return;
+    for (unsigned i=0; i<LW_SNOW_PATCHES; ++i) {
+        lw_snow_patch_t *patch=&s->patch[i];
+        const uint32_t age=s->phase_ms-patch->hit_ms;
+        if (!s->deposit || !patch->grains || age>=11000u) {
+            if (patch->shown) lv_obj_add_flag(patch->image, LV_OBJ_FLAG_HIDDEN);
+            patch->shown=false;
+            patch->grains=0;
+            continue;
+        }
+        const unsigned peak=47u+18u*patch->grains;
+        unsigned opacity=age<500u ? peak*age/500u :
+                            age<=4600u ? peak : peak*(11000u-age)/6400u;
+        opacity &= ~7u;
+        if (patch->tint!=(unsigned)s->night) {
+            patch->tint=(uint8_t)s->night;
+            lv_obj_set_style_image_recolor(patch->image,lv_color_hex(s->night ? 0xc4d9f4 : 0xf8faff),0);
+        }
+        if (patch->opacity != opacity) {
+            patch->opacity=(uint8_t)opacity;
+            lv_obj_set_style_image_opa(patch->image,(lv_opa_t)opacity,0);
+        }
+        if (!patch->shown && opacity) {
+            lv_obj_remove_flag(patch->image, LV_OBJ_FLAG_HIDDEN);
+            patch->shown=true;
+        }
+    }
 }
 
 static void snow_step(lw_snow_view_t *s, unsigned i, int air)
@@ -124,14 +231,18 @@ static void snow_step(lw_snow_view_t *s, unsigned i, int air)
     p->x += p->vx/(1000/LW_SNOW_STEP_MS);
     p->y += p->vy/(1000/LW_SNOW_STEP_MS);
 
-    /* A few flakes reach the stone in each depth plane. Stop and fade,
-     * rather than drawing suspended flakes through the foreground. This
-     * is contact, not an accumulating ground layer or object collider. */
-    if (s->courtyard && s->winter_plate && p->key%3u == 0 && x>195 && x<835) {
+    /* Stone plane projected per layer. Sheltered corners can retain a
+     * few grains independently; the rest stop and fade at first contact. */
+    if (s->courtyard && s->winter_plate && x>192 && x<846) {
         const int floor_y = 432+depth*49+(int)(p->key%36u);
         if (y <= floor_y && p->y >= floor_y*LW_SNOW_Q) {
-            p->y = floor_y*LW_SNOW_Q;
-            p->rest_ms = 1;
+            const int hit_x=p->x/LW_SNOW_Q;
+            const bool shelter=s->deposit && snow_sheltered_stone(hit_x,floor_y);
+            if (shelter || p->key%3u == 0u) {
+                p->y=floor_y*LW_SNOW_Q;
+                p->rest_ms=1;
+                if (shelter) snow_mark(s,hit_x,floor_y);
+            }
         }
     }
     if (p->y >= (s->courtyard ? 610 : 190)*LW_SNOW_Q) snow_spawn(s,i,false);
@@ -151,7 +262,12 @@ static void snow_render(lw_snow_view_t *s, unsigned i, unsigned cap)
         (y<0 || y+size>187 || x+size>189 || (x+size>119 && x<=136) ||
          (y+size>36 && y<=45) || (y+size>110 && y<=121) ||
          x < (y<92 ? 85-y/12 : 75-(y-92)/4));
-    if (i>=cap || y+size<=0 || masked) { lv_obj_add_flag(o,LV_OBJ_FLAG_HIDDEN); return; }
+    if (i>=cap || y+size<=0 || masked ||
+        (s->courtyard && s->winter_plate && !p->rest_ms && snow_behind_prop(p->depth,x,y,size))) {
+        if (p->shown) lv_obj_add_flag(o,LV_OBJ_FLAG_HIDDEN);
+        p->shown=false;
+        return;
+    }
 
     const unsigned cycle = s->phase_ms/(150u+p->key%110u)+p->key/15u;
     const unsigned sprite = p->depth*4u+(p->rest_ms ? 1u : cycle%4u);
@@ -176,8 +292,13 @@ static void snow_render(lw_snow_view_t *s, unsigned i, unsigned cap)
         p->opacity = (uint8_t)opacity;
         lv_obj_set_style_image_opa(o,(lv_opa_t)opacity,0);
     }
-    lv_obj_set_pos(o,x,y);
-    lv_obj_remove_flag(o,LV_OBJ_FLAG_HIDDEN);
+    if (!p->shown || p->shown_x != x || p->shown_y != y) {
+        lv_obj_set_pos(o,x,y);
+        p->shown_x=(int16_t)x;
+        p->shown_y=(int16_t)y;
+    }
+    if (!p->shown) lv_obj_remove_flag(o,LV_OBJ_FLAG_HIDDEN);
+    p->shown=true;
     ++s->flakes_visible;
 }
 
@@ -196,6 +317,7 @@ static void lw_snow_update(lw_snow_view_t *s, bool enabled, bool full, bool wint
     /* Asset arrival and lighting changes don't restart an ongoing fall. */
     s->winter_plate = winter_plate;
     s->night = night;
+    s->deposit = full && winter_plate && s->courtyard;
     uint32_t elapsed = now-s->last;
     if (elapsed<40u) return;
     if (elapsed>100u) elapsed=100u;
@@ -216,6 +338,7 @@ static void lw_snow_update(lw_snow_view_t *s, bool enabled, bool full, bool wint
         s->pending_ms -= LW_SNOW_STEP_MS;
         for (unsigned i=0; i<cap; ++i) snow_step(s,i,air);
     }
+    snow_render_patches(s);
     s->flakes_visible = 0;
     for (unsigned i=0; i<LW_SNOW_FLAKES; ++i) snow_render(s,i,cap);
     if (!s->courtyard) return;
