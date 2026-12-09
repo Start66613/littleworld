@@ -1,4 +1,4 @@
-name: ESP32-P4 offline firmware
+name: ESP32-P4 firmware
 
 on:
   pull_request:
@@ -6,7 +6,10 @@ on:
       - ".github/workflows/firmware-p4.yml"
       - "firmware/**"
       - "rpg/**"
+      - "assets/visual-v4-2/runtime/daily-room-day.lwr"
       - "tools/build_firmware.sh"
+      - "tools/build_wifi_firmware.*"
+      - "tools/patch_hosted_allocator.py"
   workflow_dispatch:
 
 permissions:
@@ -14,19 +17,47 @@ permissions:
 
 jobs:
   build:
+    name: Build ESP32-P4 (${{ matrix.profile }})
+    strategy:
+      fail-fast: false
+      matrix:
+        profile: [offline, wifi]
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 25
     container:
       image: espressif/idf:v5.5.5@sha256:a9231d0697ab8f7517cc072e93b7c83e04907bfbfba80b6440d7dbbf90665cf2
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
-      - name: Compile ESP32-P4 rev3.x Our Little Home image
+      - name: Compile and record size
         shell: bash
         env:
           IDF_PY_BUILD_JOBS: "2"
+          LW_P4_PROFILE: ${{ matrix.profile }}
         run: |
+          # Do not let a failing compiler get masked by tee.
+          set -e -o pipefail
           source "$IDF_PATH/export.sh"
-          bash tools/build_firmware.sh
-          idf.py -C firmware -B "$GITHUB_WORKSPACE/build/p4-v51-offline" size
+          build="$GITHUB_WORKSPACE/build/p4-v51-$LW_P4_PROFILE"
+          evidence="$GITHUB_WORKSPACE/build/evidence-$LW_P4_PROFILE"
+          mkdir -p "$evidence"
+          {
+            printf 'Commit: %s\nProfile: %s\n' "$GITHUB_SHA" "$LW_P4_PROFILE"
+            idf.py --version
+            if [[ $LW_P4_PROFILE == wifi ]]; then
+              bash tools/build_wifi_firmware.sh "$build"
+              source_tree="$build/source/firmware"
+            else
+              bash tools/build_firmware.sh "$build"
+              source_tree="$GITHUB_WORKSPACE/firmware"
+            fi
+            idf.py -C "$source_tree" -B "$build" size
+          } 2>&1 | tee "$evidence/build-and-size.txt"
+      - name: Save build evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: p4-build-evidence-${{ matrix.profile }}
+          path: build/evidence-${{ matrix.profile }}/build-and-size.txt
+          if-no-files-found: warn
