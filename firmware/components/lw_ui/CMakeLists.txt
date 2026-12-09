@@ -2,7 +2,7 @@
 if(NOT lw_legacy_firmware)
     idf_component_register(
         SRCS "src/lw_assets.c" "src/lw_pack.c" "src/lw_sprite.c"
-             "src/lw_v52_lighting.c" "src/lw_v52_scene_audio.c"
+             "src/lw_v52_lighting.c" "src/lw_v52_scene_audio.c" "src/lw_v52_wardrobe.c"
              "src/lw_v51_room.c" "src/lw_v51_courtyard.c" "src/lw_v52_weather_art.c" "src/lw_v52_effects.c" "src/lw_v51_glass.c" "src/lw_v51_gift.c" "src/lw_v51_controls.c"
              "src/lw_v51_motion.c" "src/lw_v51_perf.c" "src/lw_v51_ime.c" "src/lw_v51_pinyin_dict.c"
              "src/lw_v5.c" "src/lw_v5_photo.c" "src/lw_v5_reminders.c"

@@ -56,6 +56,7 @@ add_executable(LittleWorldAnniversary
     ${LW_COMPONENTS}/lw_ui/src/lw_v51_room.c
     ${LW_COMPONENTS}/lw_ui/src/lw_v52_effects.c
     ${LW_COMPONENTS}/lw_ui/src/lw_v52_scene_audio.c
+    ${LW_COMPONENTS}/lw_ui/src/lw_v52_wardrobe.c
     ${LW_COMPONENTS}/lw_backend/src/lw_sfx.c
     ${LW_COMPONENTS}/lw_ui/src/lw_v52_weather_art.c
     ${LW_COMPONENTS}/lw_ui/src/lw_v51_courtyard.c
@@ -233,6 +234,15 @@ if(BUILD_TESTING)
         target_compile_options(V52DuoAiTests PRIVATE /W4 /utf-8)
     endif()
     add_test(NAME resident-ai-bridge-mock COMMAND V52DuoAiTests)
+    add_executable(V52WardrobeTests ../tests/host/test_lw_v52_wardrobe.c
+        ${LW_COMPONENTS}/lw_ui/src/lw_v52_wardrobe.c
+        ${LW_COMPONENTS}/lw_environment/src/lw_environment.c)
+    target_include_directories(V52WardrobeTests PRIVATE
+        ${LW_COMPONENTS}/lw_ui/include ${LW_COMPONENTS}/lw_environment/include)
+    if(MSVC)
+        target_compile_options(V52WardrobeTests PRIVATE /W4 /utf-8)
+    endif()
+    add_test(NAME weather-wardrobe-chooser COMMAND V52WardrobeTests)
     add_executable(V52ResidentMotionTests ../tests/host/test_lw_v52_resident_motion.c
         ${LW_COMPONENTS}/lw_ui/src/lw_v52_resident_motion.c)
     target_include_directories(V52ResidentMotionTests PRIVATE ${LW_COMPONENTS}/lw_ui/src)

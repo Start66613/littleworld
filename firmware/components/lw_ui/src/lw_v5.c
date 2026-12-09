@@ -22,6 +22,7 @@
 #include "lw_v51_motion.h"
 #include "lw_v51_room.h"
 #include "lw_v52_weather_icons.h"
+#include "lw_v52_wardrobe.h"
 #include "lw_v52_scene_audio.h"
 #include "lw_v52_duo_life.h"
 
@@ -1649,6 +1650,7 @@ static void sync_weather(uint32_t seconds)
         .wind_dir_deg = current.wind_direction_deg
     };
     lw_env_step(lw_environment_shared(), &input, &settings, seconds);
+    lw_v52_wardrobe_observe_temperature(input.valid, input.temperature_c);
     if (ui.weather_summary == NULL && ui.weather_detail == NULL) return;
     char info[150];
     if (!automatic) {
