@@ -53,6 +53,7 @@ void lw_v51_room_life_react(void);
 bool lw_v51_room_pet_position(int *x, int *y);
 bool lw_v51_room_pet_has_normal_map(void);
 bool lw_v51_room_cat_napping(void);
+int lw_v51_room_cat_bed_motion(void);
 
 /* Native diagnostics for the optional seated winter clip. */
 bool lw_v51_room_winter_visible(void);

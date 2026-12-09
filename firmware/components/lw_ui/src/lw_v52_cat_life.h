@@ -22,7 +22,7 @@ typedef struct {
     uint32_t rng, elapsed, duration, excursion_age, excursion_after;
     uint32_t nap_age, nap_after, nap_started;
     int path_from, path_to;
-    bool left;
+    bool left, authored_bed_entry;
 } lw_cat_life_t;
 
 extern lw_cat_life_t lw_v52_cat_life;

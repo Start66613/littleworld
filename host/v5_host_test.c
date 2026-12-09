@@ -28,11 +28,18 @@
 #include "lw_v51_gift.h"
 #include "lw_v51_motion.h"
 #include "lw_v51_room.h"
+#include "lw_v51_perf.h"
 #include "lw_v5_reminders_ui.h"
 #include "lw_v51_ime.h"
 #include "src/misc/lv_text_private.h"
 
 static unsigned s_checks, s_failures;
+static lw_v51_perf_t cat_bed_perf;
+
+static uint64_t cat_bed_clock_us(void)
+{
+    return (uint64_t)(host_wall_ms()*1000.0);
+}
 
 static void wait_for_asset_worker(unsigned ms)
 {
@@ -1591,11 +1598,15 @@ static void check_cat_bed_state(const char *root, const char *out)
     lw_v5_show(LW_V5_NIGHT);
     int x = 0, y = 0;
     bool went_to_bed = false;
+    bool authored_entry=false, authored_idle=false;
+    const bool authored_card=has_card_file(root,"weather/room-cat-bed-entry.lwbm") &&
+                             has_card_file(root,"weather/room-cat-bed-idle.lwbm");
     const bool film = getenv("LW_TEST_CAPTURE_CAT_BED") != NULL;
     unsigned footfall = 0, departure = 0;
     for (unsigned i = 0; i < 5200u && !lw_v51_room_cat_napping(); ++i) {
         v5_host_test_advance(100);
-        if (i < 50u) wait_for_asset_worker(3);
+        if (i < 50u || (authored_card && x > 790)) wait_for_asset_worker(3);
+        authored_entry |= lw_v51_room_cat_bed_motion()==1 && lw_v51_room_pet_has_normal_map();
         if (lw_v51_room_pet_position(&x, &y)) {
             if (x > 854 && x < 915) went_to_bed = true;
             if (film && x > 805) {
@@ -1609,6 +1620,30 @@ static void check_cat_bed_state(const char *root, const char *out)
     expect(went_to_bed && napping && x == 923 && y == 405,
            "cat walks to the bookshelf pet bed and settles into its closed-eye pose");
     if (!napping) return;
+    if (authored_card) {
+        lv_display_t *d=lv_display_get_default();
+        if (d) lw_v51_perf_attach(d,&cat_bed_perf,cat_bed_clock_us);
+        for (unsigned i=0;i<23;++i) {
+            wait_for_asset_worker(3);
+            v5_host_test_advance(100);
+            authored_idle |= lw_v51_room_cat_bed_motion()==2 && lw_v51_room_pet_has_normal_map();
+            if (film) {
+                char name[48];
+                snprintf(name,sizeof(name),"cat-bed-authored-idle-%03u",i);
+                screenshot(out,name);
+            }
+        }
+        expect(authored_entry && authored_idle,
+               "the two reviewed cat-bed clips play with matching normals");
+        if (d) {
+            const lw_v51_perf_result_t perf=lw_v51_perf_take(&cat_bed_perf);
+            expect(perf.frames>0 && perf.full_frames==0,
+                   "cat sleeping uses local redraws without full frames");
+            printf("Cat-bed idle: %u updates, %u full-screen, %llu area pixels\n",
+                   (unsigned)perf.frames,(unsigned)perf.full_frames,
+                   (unsigned long long)perf.pixels);
+        }
+    }
     screenshot(out, "cat-napping-bed");
     for (unsigned repeat = 0; repeat < 2; ++repeat) {
         lw_v5_show(LW_V5_COURTYARD);
@@ -1883,6 +1918,33 @@ static void life_preview_frames(const char *out, const char *prefix, unsigned fr
     }
 }
 
+static lv_obj_t *life_visible_line(lv_obj_t *object, const char *line)
+{
+    if (!object || lv_obj_has_flag(object, LV_OBJ_FLAG_HIDDEN)) return NULL;
+    if (lv_obj_check_type(object, &lv_label_class) && strcmp(lv_label_get_text(object), line) == 0)
+        return object;
+    for (uint32_t i = 0; i < lv_obj_get_child_count(object); ++i) {
+        lv_obj_t *found = life_visible_line(lv_obj_get_child(object, (int32_t)i), line);
+        if (found) return found;
+    }
+    return NULL;
+}
+
+static int life_speaker_side(lv_obj_t *line, bool yard)
+{
+    lv_obj_t *panel = lv_obj_get_parent(line);
+    lv_obj_update_layout(panel);
+    lv_area_t area;
+    lv_obj_get_coords(panel, &area);
+    const bool compact = lv_obj_get_width(panel) <= 266 && lv_obj_get_height(panel) <= 64 &&
+        area.y1 >= 150 && area.y2 <= 244;
+    expect(compact, "visible speech stays compact, beside the head instead of over the scene");
+    if (!compact) return 0;
+    if (area.x2 >= 390 && area.x2 <= (yard ? 428 : 412)) return -1;
+    if (area.x1 >= (yard ? 641 : 618) && area.x1 <= 680) return 1;
+    return 0;
+}
+
 static void check_plain_room_lighting(const char *out)
 {
     lw_v5_show(LW_V5_SETTINGS);
@@ -1925,25 +1987,37 @@ static void check_snow_and_life(const char *root, const char *out)
     expect(!lw_weather_is_enabled() && lw_environment_shared()->sky == LW_ENV_SKY_SNOW,
            "manual snow sets the shared snow mode without a network lookup");
     lw_v5_show(LW_V5_HOME);
-    bool talked = false, filmed = false;
+    bool talked = false, replied = false, filmed = false;
+    int talk_side = 0, reply_side = 0;
     unsigned talked_at = 0;
     const bool room_card = has_card_file(root, "weather/room-snow-day.lwr");
     for (unsigned i = 0; i < 230; ++i) {
         v5_host_test_advance(125);
         if (room_card) wait_for_asset_worker(2);
-        if (!talked && (has_label(lw_v5_root(), "角色 A：窗外有雪花。") ||
-                        has_label(lw_v5_root(), "角色 B：窗外有雪花。"))) {
+        lv_obj_t *line = life_visible_line(lw_v5_root(), "窗外有雪花。");
+        if (!talked && line) {
             talked = true;
             talked_at = i;
+            talk_side = life_speaker_side(line, false);
+            v5_host_test_advance(150);
+            screenshot(out, "resident-speech-room");
         }
-        if (talked && !filmed && getenv("LW_NEW_LIFE_CAPTURE") &&
+        line = life_visible_line(lw_v5_root(), "坐这里也能看见。");
+        if (!replied && line) {
+            replied = true;
+            reply_side = life_speaker_side(line, false);
+            v5_host_test_advance(150);
+            screenshot(out, "resident-speech-room-reply");
+        }
+        if (replied && !filmed && getenv("LW_NEW_LIFE_CAPTURE") &&
             strcmp(getenv("LW_NEW_LIFE_CAPTURE"), "knits") != 0) {
             life_preview_frames(out,"duo-talk",205);
             filmed = true;
         }
         if (talked && i >= talked_at + 80u) break;
     }
-    expect(talked, "the separate local character turns speak about the current snow");
+    expect(talked && replied && talk_side != 0 && talk_side == -reply_side,
+           "unprefixed snow dialogue follows both actual speaker heads");
     const lw_v52_effects_sample_t indoor = lw_v52_effects_sample();
     expect(indoor.snow > 0 && indoor.ripples == 0 && indoor.drops == 0 &&
            (!room_card || lw_v51_room_has_weather_scene()),
@@ -2028,15 +2102,23 @@ static void check_snow_and_life(const char *root, const char *out)
                "the courtyard has no duplicate diary control");
         const bool art = has_card_file(root, "weather/courtyard-snow-day.lwr");
         bool snowy = false;
-        for (unsigned i = 0; i < 120; ++i) {
+        int yard_side = 0;
+        for (unsigned i = 0; i < 260; ++i) {
             v5_host_test_advance(90);
             wait_for_asset_worker(art ? 6 : 3);
+            lv_obj_t *line = life_visible_line(lw_v5_root(), "雪落到石板上了。");
+            if (!yard_side && line) {
+                yard_side = life_speaker_side(line, true);
+                v5_host_test_advance(150);
+                screenshot(out, "resident-speech-courtyard");
+            }
             const lw_v52_effects_sample_t yard = lw_v52_effects_sample();
             if (yard.snow > 0 && yard.breaths > 0 && (!art || yard.art == LW_ENV_ART_OVERCAST)) {
                 snowy = true;
-                if (yard.breaths > 1) break;
+                if (yard.breaths > 1 && yard_side) break;
             }
         }
+        expect(yard_side != 0, "courtyard speech is likewise placed beside the speaker's head");
         expect(snowy && lw_v52_effects_sample().drops == 0,
                "outdoor snow and cold breath run without liquid rain, including winter art when installed");
         int first=lw_v51_courtyard_winter_breath_level(0), second=lw_v51_courtyard_winter_breath_level(1);

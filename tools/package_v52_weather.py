@@ -36,7 +36,7 @@ KINDS = {
     ".lwr": "scene-plate", ".lwfa": "animation", ".lwn": "sprite-normals",
     ".wav": "audio", ".lwcx": "device-content", ".lwph": "photo", ".lwp": "animation",
     ".ttf": "font", ".bin": "binary", ".txt": "text", ".lww": "wardrobe-clip",
-    ".lwb": "wardrobe-eyes", ".lwy": "winter-idle",
+    ".lwb": "wardrobe-eyes", ".lwy": "winter-idle", ".lwbm": "bed-motion-with-normals",
 }
 SCENE = re.compile(r"(?:weather/)?(room|courtyard)-(?:(clear|cloudy|overcast|rain|storm|snow)-)?(day|night)(?:-(.*))?\.(lwr|lwfa)")
 # Geometry for authored assets added after the source-production manifest.
@@ -234,7 +234,7 @@ def wardrobe_blink_geometry(data, dimensions):
     return {"dimensions": [60, 28], "frames": 4}
 
 
-def compose(target, winter=None, wardrobe=None, blink=None):
+def compose(target, winter=None, wardrobe=None, blink=None, cat_bed=None):
     base = ROOT / "dist" / "littleworld-v51-sd" / "littleworld"
     weather = ROOT / "dist" / "littleworld-v52-weather" / "littleworld"
     if not (base / "content.lwcx").is_file() or not (weather / "weather").is_dir():
@@ -320,6 +320,22 @@ def compose(target, winter=None, wardrobe=None, blink=None):
         author_metadata[WINTER_BLINK] = wardrobe_blink_geometry(payload, author_metadata[WINTER_KNITS]["dimensions"])
         (target / WINTER_BLINK).write_bytes(payload)
         provenance[WINTER_BLINK] = "gpt-winter-blink-overlay"
+    if cat_bed is not None:
+        for kind in ("entry","idle"):
+            filename=f"room-cat-bed-{kind}.lwbm"
+            src=cat_bed/filename
+            if not 16 <= src.stat().st_size <= 16+128*104*96:
+                raise ValueError("cat bed clip exceeds the declared size")
+            payload=src.read_bytes()
+            magic,w,h,x,y,count,ms=struct.unpack_from("<4s6H",payload)
+            if (magic!=b"LCB1" or not 0<w<=128 or not 0<h<=104 or
+                    x<805 or y<335 or x+w>1008 or y+h>472 or
+                    (count,ms)!=(16,125) or len(payload)!=16+w*h*6*count):
+                raise ValueError("bad cat bed clip geometry")
+            rel=f"weather/{filename}"
+            (target/rel).write_bytes(payload)
+            author_metadata[rel]={"dimensions":[w,h],"position":[x,y],"frames":count,"frame_interval_ms":ms}
+            provenance[rel]="meowa-bed-animation-and-aligned-normals"
     write_manifests(target, provenance, layouts, author_metadata)
 
 
@@ -331,6 +347,7 @@ def main():
     parser.add_argument("--winter", type=Path, help="add optional winter art from the extracted public TF add-on")
     parser.add_argument("--wardrobe", type=Path, help="add the optional cold-weather wardrobe clip")
     parser.add_argument("--blink", type=Path, help="add the matching optional LWB1 eye-animation frames")
+    parser.add_argument("--cat-bed", type=Path, help="add reviewed cat bedtime entry/idle from one folder")
     args = parser.parse_args()
     try:
         if args.verify is not None:
@@ -347,7 +364,7 @@ def main():
         out.parent.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix=".weather-card-", dir=out.parent) as scratch:
             tmp = Path(scratch) / "card"
-            compose(tmp / "littleworld", args.winter, args.wardrobe, args.blink)
+            compose(tmp / "littleworld", args.winter, args.wardrobe, args.blink,args.cat_bed)
             tmp.rename(out)
         print(out / "littleworld")
         return 0

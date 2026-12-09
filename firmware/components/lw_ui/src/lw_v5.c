@@ -63,7 +63,8 @@ static struct {
     unsigned weather_choice, more_flags;
     lv_obj_t *more_error;
     lw_v52_life_t life;
-    lv_obj_t *life_bubble, *life_line, *life_rows[4], *life_dates[4], *life_page_number;
+    lv_obj_t *life_bubble, *life_line, *life_speech_panel, *life_speech_dot[2];
+    lv_obj_t *life_rows[4], *life_dates[4], *life_page_number;
     unsigned life_page;
     const char *life_last_line;
     lv_obj_t *photo, *caption, *photo_detail, *album_list, *letter_scroll, *viewer_bar;
@@ -1062,11 +1063,46 @@ static lw_v51_control_hooks_t control_hooks = {
 static void life_widgets(void)
 {
     if (ui.current != LW_V5_HOME && ui.current != LW_V5_NIGHT && ui.current != LW_V5_COURTYARD) return;
-    ui.life_bubble = box(ui.page, 302, 392, 420, 50, DARK_PANEL, 18);
-    lv_obj_set_style_bg_opa(ui.life_bubble, LV_OPA_80, 0);
-    ui.life_line = center_label(ui.life_bubble, "", &lw_font_device_22, 0, 0, 420, SHEET);
-    lv_obj_center(ui.life_line);
+    ui.life_bubble = box(ui.page, 0, 0, 1, 1, SHEET, 0);
+    lv_obj_set_style_bg_opa(ui.life_bubble, LV_OPA_TRANSP, 0);
+    ui.life_speech_panel = box(ui.life_bubble, 0, 0, 1, 1, SHEET, 11);
+    lv_obj_set_style_bg_opa(ui.life_speech_panel, LV_OPA_90, 0);
+    ui.life_line = center_label(ui.life_speech_panel, "", &lw_font_device_18, 0, 0, 0, INK);
+    ui.life_speech_dot[0] = box(ui.life_bubble, 0, 0, 6, 6, SHEET, 3);
+    ui.life_speech_dot[1] = box(ui.life_bubble, 0, 0, 3, 3, SHEET, 2);
     lv_obj_add_flag(ui.life_bubble, LV_OBJ_FLAG_HIDDEN);
+}
+
+static void life_speech_place(const char *line, unsigned speaker, bool night)
+{
+    enum { PAD_X = 11, PAD_Y = 7, MIN_WIDTH = 84, MAX_TEXT_WIDTH = 244, MARK_SPACE = 13 };
+    lv_point_t text_size;
+    lv_text_get_size(&text_size, line, &lw_font_device_18, 0, 0, MAX_TEXT_WIDTH, LV_TEXT_FLAG_NONE);
+    const int text_width = text_size.x > MIN_WIDTH - 2 * PAD_X ? text_size.x : MIN_WIDTH - 2 * PAD_X;
+    const int width = text_width + 2 * PAD_X;
+    const int height = text_size.y + 2 * PAD_Y;
+    /* The bench and sofa use painted seated positions. Place the label on the
+     * outside of the speaker's head: the room clock is above the hair, and the
+     * rainy courtyard has an umbrella in the same overhead space. */
+    const bool yard = ui.current == LW_V5_COURTYARD;
+    const int head_edge = yard ? (speaker ? 640 : 429) : (speaker ? 617 : 414);
+    const int y = yard ? (speaker ? 163 : 157) : (speaker ? 181 : 158);
+    const int x = speaker ? head_edge : head_edge - width - MARK_SPACE;
+    const int panel_x = speaker ? MARK_SPACE : 0;
+    lv_obj_set_pos(ui.life_bubble, x, y);
+    lv_obj_set_size(ui.life_bubble, width + MARK_SPACE, height + 6);
+    lv_obj_set_pos(ui.life_speech_panel, panel_x, 0);
+    lv_obj_set_size(ui.life_speech_panel, width, height);
+    lv_obj_set_pos(ui.life_line, PAD_X, PAD_Y);
+    lv_obj_set_width(ui.life_line, text_width);
+    lv_obj_set_pos(ui.life_speech_dot[0], speaker ? 5 : width + 2, height / 2 + 2);
+    lv_obj_set_pos(ui.life_speech_dot[1], speaker ? 0 : width + 10, height / 2 + 9);
+    const lv_color_t fill = lv_color_hex(night ? 0x392c38 : 0xfff3e3);
+    lv_obj_set_style_bg_color(ui.life_speech_panel, fill, 0);
+    lv_obj_set_style_bg_color(ui.life_speech_dot[0], fill, 0);
+    lv_obj_set_style_bg_color(ui.life_speech_dot[1], fill, 0);
+    lv_obj_set_style_text_color(ui.life_line, lv_color_hex(night ? 0xffe8cf : 0x432e2b), 0);
+    update_label(ui.life_line, line);
 }
 
 static void life_tick(void)
@@ -1094,12 +1130,12 @@ static void life_tick(void)
     unsigned speaker = 0;
     const char *line = lw_v52_life_dialogue(&ui.life, &speaker);
     if (!line) { ui.life_last_line = NULL; lv_obj_add_flag(ui.life_bubble, LV_OBJ_FLAG_HIDDEN); return; }
-    if (line != ui.life_last_line && ui.room_mounted) lw_v51_room_life_react();
+    if (line == ui.life_last_line && !lv_obj_has_flag(ui.life_bubble, LV_OBJ_FLAG_HIDDEN)) return;
+    if (ui.room_mounted) lw_v51_room_life_react();
     ui.life_last_line = line;
-    char text[100];
-    snprintf(text, sizeof(text), "%s：%s", speaker ? "角色 B" : "角色 A", line);
-    update_label(ui.life_line, text);
+    life_speech_place(line, speaker, env->night);
     lv_obj_remove_flag(ui.life_bubble, LV_OBJ_FLAG_HIDDEN);
+    if (env->quality == LW_ENV_QUALITY_FULL) lv_obj_fade_in(ui.life_bubble, 130, 0);
 }
 
 static void life_diary_refresh(void)

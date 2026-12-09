@@ -32,6 +32,7 @@
 #include "lw_path.h"
 #include "src/misc/cache/instance/lv_image_cache.h"
 #include "lw_v52_room_actor_light.h"
+#include "lw_v52_room_bed.h"
 
 #ifdef ESP_PLATFORM
 #include <sys/stat.h>
@@ -166,6 +167,7 @@ static struct {
     int8_t breathing_offset;
     uint32_t pair_holds;
     room_pet_t pet;
+    room_bed_t bed;
     room_winter_t winter;
     room_actor_light_t pair_light, eye_light[2];
     room_actor_contact_t seat_contact;
@@ -1335,6 +1337,7 @@ static bool room_pet_route(lw_cat_life_t *cat, uint32_t now, uint32_t step)
         cat->duration = lw_pet_range(&cat->rng, 28000u, 52000u);
     } else if (cat->phase == CAT_FROM_BED) {
         cat->path_from = ROOM_CAT_LAMP;
+        cat->authored_bed_entry = false;
         cat->nap_age = 0;
         cat->nap_after = lw_pet_range(&cat->rng, 105000u, 175000u);
         room_cat_stride(cat, ROOM_CAT_RUG, CAT_WALK);
@@ -1354,6 +1357,9 @@ static bool room_pet_route(lw_cat_life_t *cat, uint32_t now, uint32_t step)
         room_cat_stride(cat, ROOM_CAT_RUG, CAT_WALK);
     } else if (cat->path_from == ROOM_CAT_LAMP && cat->nap_age >= cat->nap_after) {
         room_cat_stride(cat, ROOM_CAT_BED_X, CAT_TO_BED);
+        cat->authored_bed_entry = room.bed.clips[0].ready && room.bed.clips[1].ready;
+        if (cat->authored_bed_entry)
+            cat->duration = ROOM_BED_START_MS + ROOM_BED_FRAMES * ROOM_BED_MS;
     } else {
         room_cat_stride(cat, cat->path_from == ROOM_CAT_LAMP ? ROOM_CAT_RUG :
                         cat->excursion_age >= cat->excursion_after ? ROOM_CAT_EDGE : ROOM_CAT_LAMP, CAT_WALK);
@@ -1367,6 +1373,7 @@ static void room_pet_tick(void)
     const uint32_t now = lv_tick_get();
     if (!pet->object || pet->unavailable || now - pet->created < ROOM_PET_DELAY_MS) return;
     if (!room.scene_image) {
+        if (room.bed.shown) room_bed_hide(&room.bed,lw_v52_weather_art_cache());
         if (pet->present) {
             visible(pet->object, false);
             lw_pet_shadow_hide(&pet->shadow);
@@ -1380,12 +1387,14 @@ static void room_pet_tick(void)
         lw_file_cache_t *cache = lw_v52_weather_art_cache();
         room_pet_load(pet, cache);
         if (pet->clip) room_pet_load_normals(pet, cache);
+        if (pet->clip) room_bed_warm_headers(&room.bed,cache,now);
     }
     const uint32_t delta = now - pet->updated;
     if (!pet->clip || delta < ROOM_PET_TICK_MS) return;
     pet->updated = now;
     lw_cat_life_t *cat = &lw_v52_cat_life;
     if (!room_pet_route(cat, now, delta < 100u ? delta : ROOM_PET_TICK_MS)) {
+        if (room.bed.shown) room_bed_hide(&room.bed,lw_v52_weather_art_cache());
         if (pet->present) visible(pet->object, false);
         lw_pet_shadow_hide(&pet->shadow);
         pet->present = false;
@@ -1396,8 +1405,13 @@ static void room_pet_tick(void)
     const bool left = cat->left;
     const unsigned frame = sleeping ? ((now - cat->nap_started) / 1500u) % LW_CAT_NAP_FRAMES :
                            walking ? (cat->elapsed / pet->frame_ms) % pet->frames : 0;
-    const int foot_x = walking ? cat->path_from + (cat->path_to - cat->path_from) *
-                        (int)cat->elapsed / (int)cat->duration : cat->path_from;
+    int foot_x = walking ? cat->path_from + (cat->path_to - cat->path_from) *
+                 (int)cat->elapsed / (int)cat->duration : cat->path_from;
+    if (cat->phase==CAT_TO_BED && cat->authored_bed_entry) {
+        foot_x=cat->elapsed<ROOM_BED_START_MS ? ROOM_CAT_LAMP+(int)cat->elapsed/18 :
+            ROOM_BED_ENTRY_X+(ROOM_CAT_BED_X-ROOM_BED_ENTRY_X)*
+            (int)(cat->elapsed-ROOM_BED_START_MS)/(ROOM_BED_FRAMES*ROOM_BED_MS);
+    }
     /* The bed is on the right beside the bookshelf. Stay on the walking
      * line to the near edge, then step over the front-left lip. */
     int foot_y = foot_x < ROOM_CAT_RUG ? 497 + (ROOM_CAT_RUG - foot_x) * 37 /
@@ -1425,6 +1439,30 @@ static void room_pet_tick(void)
     const unsigned key = 1u + (unsigned)room.variant + (room.lamp_warm ? 4u : 0u) +
         (left ? 8u : 0u) + (snow ? 16u : 0u) + ((unsigned)room.visible_weather << 5) +
         (sleeping ? 256u : 0u);
+    lw_file_cache_t *bed_cache=lw_v52_weather_art_cache();
+    if (cat->phase==CAT_TO_BED && cat->authored_bed_entry && cat->elapsed<ROOM_BED_START_MS &&
+        room.bed.clips[0].ready) {
+        const size_t first=6u*room.bed.clips[0].w*room.bed.clips[0].h;
+        (void)lw_file_cache_prefetch(bed_cache,room_bed_names[0],ROOM_BED_HEADER,first);
+    }
+    const bool entry=cat->phase==CAT_TO_BED && cat->authored_bed_entry && cat->elapsed>=ROOM_BED_START_MS;
+    const unsigned bed_frame=sleeping ? (now-cat->nap_started)/ROOM_BED_MS%ROOM_BED_FRAMES :
+                            entry ? (cat->elapsed-ROOM_BED_START_MS)/ROOM_BED_MS : 0u;
+    lw_light_scene_t bed_light=scene;
+    /* The basket is beside the bulb, but the cat sits inside its padded
+     * rim. Preserve bounce and form normals without a direct-hot forehead. */
+    bed_light.lamp[0].intensity=(uint16_t)(bed_light.lamp[0].intensity*3u/4u);
+    if ((entry || sleeping) && room_bed_draw(&room.bed,bed_cache,sleeping,bed_frame,&bed_light,key)) {
+        visible(pet->object,false);
+        lw_pet_shadow_hide(&pet->shadow);
+        pet->present=true;
+        pet->x=foot_x; pet->y=sleeping ? ROOM_CAT_BED_Y : foot_y;
+        return;
+    }
+    if (room.bed.shown) {
+        room_bed_hide(&room.bed,bed_cache);
+        pet->present=false;
+    }
     if (!pet->present || pet->light_key != key || pet->lit_frame != frame ||
         pet->light_x != light_x || pet->light_y != light_y) {
         const size_t span = (size_t)w * h * 3u;
@@ -1651,6 +1689,8 @@ bool lw_v51_room_mount(lv_obj_t *parent, const char *root, bool courtyard_availa
     }
     lw_pet_shadow_mount(&room.pet.shadow, room.container);
     room.pet.object = image(room.container, 0, 0, NULL);
+    room.bed.object = image(room.container,0,0,NULL);
+    visible(room.bed.object,false);
     if (room.pet.object != NULL) {
         visible(room.pet.object, false);
         room.pet.created = lv_tick_get();
@@ -1747,7 +1787,13 @@ bool lw_v51_room_cat_napping(void)
 
 bool lw_v51_room_pet_has_normal_map(void)
 {
-    return room.pet.present && lw_v52_cat_life.phase != CAT_NAPPING && room.pet.normals != NULL;
+    return room.bed.shown ||
+        (room.pet.present && lw_v52_cat_life.phase != CAT_NAPPING && room.pet.normals != NULL);
+}
+
+int lw_v51_room_cat_bed_motion(void)
+{
+    return room.bed.shown ? room.bed.which+1 : 0;
 }
 
 
@@ -1907,6 +1953,7 @@ void lw_v51_room_unmount(void)
     }
     room_winter_release(&room.winter);
     lw_file_cache_t *pet_cache = lw_v52_weather_art_cache();
+    room_bed_release(&room.bed,pet_cache);
     lw_file_cache_unborrow(pet_cache, room.pet.normal_pin);
     lw_file_cache_unborrow(pet_cache, room.pet.clip);
     lw_pet_shadow_release(&room.pet.shadow);

@@ -27,3 +27,9 @@ python3 tools/build_v52_pet_normals.py \
 ## 验证
 
 `sprite-lighting-model` 验证近远衰减、从两侧照射时高光交换、颜色、镜像、灯灭与透明度。现有 `live-weather-courtyard` 原生回归也会读取真实法线，并确认两处宠物都在移动、切页后返回正确。硬件帧率及长时内存仍须上板测量。
+
+## 客厅猫窝：进窝与睡眠
+
+Meowa 的两段原始动作分别做成 16 帧，每帧 125 ms。进窝只播一次；结束后从相同睡姿切到呼吸循环。两段分别裁到局部活动区域，逐帧保存 RGB565、透明遮罩与对齐的法线。房间使用同一套灯光重新打亮这些像素，而不是在画面上叠加预烘焙亮斑。离开客厅时停止绘制，猫的睡眠、位置与计时仍继续，不会在庭院额外生成一只。
+
+新资源包是可选的：`littleworld/weather/room-cat-bed-entry.lwbm` 和 `littleworld/weather/room-cat-bed-idle.lwbm`。运行时只异步读取当前/下一帧，用专用小块缓冲重打光，不解码整段或刷新整张背景；无新资源时保留原行为。通过 `tools/build_v52_room_cat_bed.py --help` 可查看从原始动画生成补丁的参数，不需要额外生成法线的积分。
