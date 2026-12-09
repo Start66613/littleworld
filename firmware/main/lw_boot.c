@@ -54,6 +54,8 @@
 #include "lw_v5_reminders_ui.h"
 #include "lw_v51_controls.h"
 #include "lw_weather.h"
+#include "lw_device_tf.h"
+#include "lw_wifi_store.h"
 #endif
 
 static const char *TAG = "littleworld";
@@ -477,18 +479,24 @@ static void start_desktop(void)
     ESP_LOGI(TAG, "network: %s", lw_hw_wifi_reason());
     ESP_LOGI(TAG, "time: %s", lw_hw_time_reason());
 
-    /* The effective clock starts on the labelled demo time and is upgraded only
-     * when the service reports a real sync. */
+#if CONFIG_LW_BOOT_MODE_V5
+    lw_resource_force_no_medium(s_recovery.safe_mode);
+    (void)lw_resource_mount_content();
+    const char *root = lw_resource_root();
+    lw_device_tf_mount(lw_resource_medium_mounted() ? root : NULL);
+    lw_wifi_store_tf_init();
+#endif
     lw_time_boot_init();
+#if CONFIG_LW_BOOT_MODE_V5
+    /* Restore the configured offset used by both manual and synced time. */
+    lw_services_set_zone(&s_services, lw_time_boot_day()->tz_offset_min);
+#endif
     /* Hand the one clock to the UI before the first frame: pages read it, they
      * never decide the time themselves. */
     lw_ui_clock_attach(lw_time_boot_day());
     lw_ui_clock_attach_editor(lw_time_boot_set_manual, lw_time_boot_now_ms);
 
 #if CONFIG_LW_BOOT_MODE_V5
-    lw_resource_force_no_medium(s_recovery.safe_mode);
-    (void)lw_resource_mount_content();
-    const char *root = lw_resource_root();
     (void)lw_content_load_root(root);
     ESP_LOGI(TAG, "content: %s", lw_content_status_text(lw_content_report()->status));
 
@@ -503,6 +511,8 @@ static void start_desktop(void)
         .touch = caps.audio ? lw_hw_touch_feedback : NULL,
         .screen = caps.brightness ? lw_hw_screen_blank : NULL,
         .sync_time = lw_net_esp_wifi_built() ? sync_network_time : NULL,
+        .wifi_backup_get = lw_net_esp_wifi_built() ? lw_wifi_store_tf_enabled : NULL,
+        .wifi_backup_set = lw_net_esp_wifi_built() ? lw_wifi_store_tf_set_enabled : NULL,
     };
     lw_v51_room_set_embedded(room_day_start, (size_t)(room_day_end - room_day_start),
                              pair_start, (size_t)(pair_end - pair_start));

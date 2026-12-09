@@ -6,8 +6,8 @@
 #include <stddef.h>
 
 /* Saves the network the device just joined. The password is the only secret
- * this project writes to flash, it never reaches the log or the SD card, and
- * lw_wifi_store_erase() is the single way to get rid of it. */
+ * that is never logged. The optional TF backup only runs after the owner
+ * enables it from Settings with the card mounted. */
 bool lw_wifi_store_save(const char *ssid, const char *password);
 
 /* Loads the remembered network. Returns false when nothing is stored or the
@@ -16,3 +16,9 @@ bool lw_wifi_store_load(char *ssid, size_t ssid_size, char *password, size_t pas
 
 /* Forgets the remembered network. Returns false on a storage failure. */
 bool lw_wifi_store_erase(void);
+
+/* Call init after TF mount; these are boot/UI-thread calls. The TF backup is
+ * plaintext to support recovery even after a full flash erase. Default off. */
+void lw_wifi_store_tf_init(void);
+bool lw_wifi_store_tf_enabled(void);
+bool lw_wifi_store_tf_set_enabled(bool enabled);

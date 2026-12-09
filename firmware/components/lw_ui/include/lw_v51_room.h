@@ -39,3 +39,6 @@ uint32_t lw_v51_room_pair_holds(void);
  * (the native test taps a control's centre). The returned object is invisible
  * and not clickable: touches still land on the room itself. */
 lv_obj_t *lw_v51_room_control(lw_v51_room_action_t action);
+
+/* Native simulator diagnostic: visible backdrop is from the weather pack. */
+bool lw_v51_room_has_weather_scene(void);

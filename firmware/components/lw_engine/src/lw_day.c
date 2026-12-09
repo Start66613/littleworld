@@ -133,6 +133,7 @@ void lw_day_clear(lw_day_t *day)
     day->manual = false;
     day->trusted = false;
     day->stale = false;
+    day->snapshot = false;
     day->has_time = false;
     day->utc_seconds = 0;
 }
@@ -150,6 +151,7 @@ void lw_day_use_demo(lw_day_t *day)
     day->manual = false;
     day->trusted = false;
     day->stale = false;
+    day->snapshot = false;
     day->has_time = true;
     /* The demo clock is a local time-of-day, expressed as a UTC base with the
      * local offset removed, so the read path stays single. */
@@ -181,6 +183,7 @@ bool lw_day_set_manual(lw_day_t *day, int year, int month, int day_of_month, int
      * the current time, with the "manual" qualifier. */
     day->trusted = true;
     day->stale = false;
+    day->snapshot = false;
     day->has_time = true;
     commit_now(day, now_ms);
     return true;
@@ -198,8 +201,18 @@ bool lw_day_set_real(lw_day_t *day, int64_t utc_seconds, int32_t tz_offset_min, 
     day->manual = false;
     day->trusted = true;
     day->stale = false;
+    day->snapshot = false;
     day->has_time = true;
     commit_now(day, now_ms);
+    return true;
+}
+
+bool lw_day_restore_snapshot(lw_day_t *day, int64_t utc_seconds, int32_t tz_offset_min, uint32_t now_ms)
+{
+    if (!lw_day_set_real(day, utc_seconds, tz_offset_min, now_ms)) return false;
+    day->trusted = false;
+    day->stale = true;
+    day->snapshot = true;
     return true;
 }
 
@@ -241,7 +254,7 @@ static bool local_seconds(const lw_day_t *day, uint32_t now_ms, int64_t *local)
         return false;
     }
     int64_t utc = day->utc_seconds;
-    if (running_clock(day->source)) {
+    if (!day->snapshot && running_clock(day->source)) {
         utc += (int64_t)((now_ms - day->base_ms) / 1000u);
     }
     *local = utc + (int64_t)day->tz_offset_min * 60;
@@ -320,7 +333,7 @@ void lw_day_tick(lw_day_t *day, uint32_t now_ms)
      * elapsed time after the 32-bit millisecond counter wraps. Carry any
      * fractional second forward by moving the anchor by whole seconds. */
     uint32_t elapsed_seconds = (now_ms - day->base_ms) / 1000u;
-    if (running_clock(day->source) && elapsed_seconds >= SECONDS_PER_DAY) {
+    if (!day->snapshot && running_clock(day->source) && elapsed_seconds >= SECONDS_PER_DAY) {
         day->utc_seconds += elapsed_seconds;
         day->base_ms += elapsed_seconds * 1000u;
     }

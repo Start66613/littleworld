@@ -9,6 +9,8 @@
 #include "lw/lw_state.h"
 #include "lw_content.h"
 #include "lw_path.h"
+#include "lw_environment.h"
+#include "lw_weather.h"
 #include "lw_ui_clock.h"
 #include "lw_v5_photo.h"
 #include "lw_v5_reminders_ui.h"
@@ -24,6 +26,8 @@ LV_FONT_DECLARE(lw_font_22);
 LV_FONT_DECLARE(lw_font_28);
 LV_FONT_DECLARE(lw_font_44);
 LV_FONT_DECLARE(lw_font_88);
+LV_FONT_DECLARE(lw_font_device_18);
+LV_FONT_DECLARE(lw_font_device_22);
 
 #define ARRAY_COUNT(array) (sizeof(array) / sizeof((array)[0]))
 
@@ -44,6 +48,8 @@ typedef enum { EDIT_TIME, EDIT_ANNIVERSARY, EDIT_INTERVAL, EDIT_NIGHT } edit_kin
 
 static struct {
     lv_obj_t *root, *page, *overlay, *blank, *letter_music, *controls[LW_V5_CONTROL_COUNT];
+    lv_obj_t *weather_summary, *weather_detail;
+    unsigned weather_choice;
     lv_obj_t *photo, *caption, *photo_detail, *album_list, *letter_scroll, *viewer_bar;
     lv_obj_t *time, *date, *status, *anniversary, *next, *slider_values[2];
     lv_timer_t *timer;
@@ -67,6 +73,9 @@ static void paint_page(lw_v5_page_t page);
 static void refresh_data(void);
 static void paint_settings(void);
 static void open_editor(lv_event_t *event);
+static void open_weather(lv_event_t *event);
+static void open_wifi_backup(lv_event_t *event);
+static void sync_weather(uint32_t seconds);
 static void change_backlight(bool night);
 static void update_room_music(void);
 static void toggle_room_music(void);
@@ -96,6 +105,25 @@ static bool read_blob(const char *key, void *bytes, size_t length)
     size_t actual = length;
     return platform != NULL && platform->storage_read != NULL &&
            platform->storage_read(key, bytes, &actual) && actual == length;
+}
+
+/* Independent, versioned preferences: 0 = automatic; 1..5 = fixed art.
+ * No city, network identifier, or credentials are stored here. */
+static bool store_weather(unsigned choice)
+{
+    unsigned char data[8] = {'L', 'W', 1, (unsigned char)choice};
+    const uint32_t crc = lw_crc32(data, 4);
+    for (unsigned i = 0; i < 4; ++i) data[4 + i] = (unsigned char)(crc >> (i * 8));
+    return store_blob("lwweather", data, sizeof(data));
+}
+
+static unsigned load_weather(void)
+{
+    unsigned char data[8];
+    if (read_blob("lwweather", data, sizeof(data)) && data[0] == 'L' && data[1] == 'W' &&
+        data[2] == 1 && data[3] <= LW_ENV_ART_COUNT && lw_crc32(data, 4) == le32(data + 4))
+        return data[3];
+    return 1; /* clear; IP lookup is opt-in */
 }
 
 static bool save_preferences(preferences_t prefs)
@@ -991,6 +1019,7 @@ static void tick(lv_timer_t *timer)
     refresh_data();
     if (ui.system != NULL) lw_system_tick(ui.system, 1000);
     if (ui.home_mode) {
+        sync_weather(1);
         update_room_music();
         lw_v51_controls_refresh();
         if (!ui.room_mounted) (void)lw_v5_photos_wall_take();
@@ -1046,7 +1075,9 @@ static void paint_page(lw_v5_page_t page)
     ui.photo = ui.caption = ui.photo_detail = ui.album_list = ui.letter_scroll = ui.viewer_bar = NULL;
     ui.time = ui.date = ui.status = ui.anniversary = ui.next = ui.overlay = ui.letter_music = NULL;
     memset(ui.controls, 0, sizeof(ui.controls));
+    ui.weather_summary = ui.weather_detail = NULL;
     ui.current = page;
+    if (ui.home_mode) sync_weather(0);
     ui.page = box(ui.root, 0, 0, WIDTH, HEIGHT,
                   page == LW_V5_NIGHT || page == LW_V5_FULLSCREEN || page == LW_V5_COURTYARD ? DARK : PAPER, 0);
     lv_obj_move_to_index(ui.page, 0);
@@ -1207,8 +1238,155 @@ static void paint_settings(void)
         strcpy(content, "暂无可用内容");
     }
     setting_row("内容状态", content, 548, 296, LW_V5_CONTROL_COUNT, NULL, 0);
-    setting_row("关于设备", "Little World 5.0 · Anniversary Edition", 548, 391, LW_V5_CONTROL_COUNT, NULL, 0);
-    ui.status = label(ui.page, "", &lw_font_18, 46, 518, 540, ROSE);
+    if (ui.home_mode) {
+        setting_row("天气", "", 548, 391, LW_V5_SET_WEATHER, open_weather, 0);
+        ui.weather_summary = lv_obj_get_child(ui.controls[LW_V5_SET_WEATHER], 1);
+        lv_obj_set_style_text_font(ui.weather_summary, &lw_font_device_18, 0);
+        sync_weather(0);
+        if (ui.services.wifi_backup_set != NULL && ui.services.wifi_backup_get != NULL) {
+            ui.controls[LW_V5_WIFI_BACKUP] = button(ui.page, "TF 卡 Wi-Fi 备份",
+                548, 495, 436, 52, MAT, INK, open_wifi_backup, 0);
+            lv_obj_set_style_text_font(lv_obj_get_child(ui.controls[LW_V5_WIFI_BACKUP], 0),
+                                       &lw_font_device_22, 0);
+        }
+    } else {
+        setting_row("关于设备", "Little World 5.0 · Anniversary Edition", 548, 391, LW_V5_CONTROL_COUNT, NULL, 0);
+    }
+    ui.status = label(ui.page, "", &lw_font_device_18, 46, 518, 487, ROSE);
+}
+
+static const char *const weather_choices[] = {"自动天气", "晴天", "多云", "阴天", "雨天", "雷雨"};
+static const char *const weather_conditions[] = {
+    "晴天", "少云", "多云", "阴天", "大雾", "小雨", "雨天", "大雨", "冻雨", "下雪", "雷雨", "未知"
+};
+
+static void sync_weather(uint32_t seconds)
+{
+    lw_ui_clock_t clock;
+    const bool night = dim_backlight(ui.current) ||
+        (lw_ui_clock_read(&clock) && clock.trusted && clock.phase >= LW_DAY_PHASE_NIGHT);
+    const bool automatic = ui.weather_choice == 0;
+    const lw_env_settings_t settings = {
+        .mode = automatic ? LW_ENV_MODE_AUTO : LW_ENV_MODE_MANUAL,
+        .manual_art = automatic ? LW_ENV_ART_CLEAR : (lw_env_art_t)(ui.weather_choice - 1),
+        .quality = LW_ENV_QUALITY_FULL, .night = night
+    };
+    lw_weather_snapshot_t current = {0};
+    if (automatic) lw_weather_get(&current);
+    const lw_env_weather_input_t input = {
+        .valid = automatic && current.valid && !current.stale,
+        .wmo = current.weather_code, .is_day = current.is_day,
+        .temperature_c = current.temperature_c, .wind_kmh = current.wind_kmh,
+        .wind_gust_kmh = current.wind_gust_kmh, .precipitation_mm = current.precipitation_mm,
+        .wind_dir_deg = current.wind_direction_deg
+    };
+    lw_env_step(lw_environment_shared(), &input, &settings, seconds);
+    if (ui.weather_summary == NULL && ui.weather_detail == NULL) return;
+    char info[150];
+    if (!automatic) {
+        snprintf(info, sizeof(info), "手动：%s", weather_choices[ui.weather_choice]);
+    } else if (input.valid) {
+        const char *condition = weather_conditions[lw_env_sky_from_wmo(current.weather_code)];
+        snprintf(info, sizeof(info), "%s · %s  %.0f C%s",
+                 current.city[0] ? current.city : "本地", condition, (double)current.temperature_c,
+                 current.online && current.status == LW_WEATHER_READY ? "" : " · 上次数据");
+    } else {
+        const char *reason;
+        switch (current.status) {
+        case LW_WEATHER_DISABLED: case LW_WEATHER_ERROR_MEMORY: reason = "当前不可用"; break;
+        case LW_WEATHER_WAIT_NETWORK: reason = "请连接 Wi-Fi"; break;
+        case LW_WEATHER_WAIT_CLOCK: reason = "等待时间同步"; break;
+        case LW_WEATHER_ERROR_LOCATION: reason = "无法获取位置"; break;
+        case LW_WEATHER_ERROR_FORECAST: reason = "无法获取天气"; break;
+        default: reason = "正在获取天气"; break;
+        }
+        snprintf(info, sizeof(info), "自动：%s", reason);
+    }
+    update_label(ui.weather_summary, info);
+    update_label(ui.weather_detail, info);
+}
+
+static void close_device_panel(lv_event_t *event)
+{
+    (void)event;
+    ui.weather_detail = NULL;
+    for (unsigned i = LW_V5_WEATHER_AUTO; i <= LW_V5_WEATHER_STORM; ++i) ui.controls[i] = NULL;
+    ui.controls[LW_V5_CANCEL] = NULL;
+    ui.controls[LW_V5_WIFI_BACKUP_TOGGLE] = NULL;
+    lv_obj_delete(ui.overlay);
+    ui.overlay = NULL;
+}
+
+static void select_weather(lv_event_t *event)
+{
+    const unsigned choice = (unsigned)(intptr_t)lv_event_get_user_data(event);
+    if (choice > LW_ENV_ART_COUNT) return;
+    if (choice != ui.weather_choice && !store_weather(choice)) {
+        close_device_panel(event);
+        update_label(ui.status, "设置未能保存");
+        return;
+    }
+    ui.weather_choice = choice;
+    lw_weather_set_enabled(choice == 0);
+    sync_weather(1);
+    close_device_panel(event);
+    update_label(ui.status, "");
+}
+
+static void open_weather(lv_event_t *event)
+{
+    (void)event;
+    if (ui.overlay != NULL) return;
+    ui.overlay = box(ui.page, 0, 0, WIDTH, HEIGHT, INK, 0);
+    lv_obj_set_style_bg_opa(ui.overlay, LV_OPA_40, 0);
+    lv_obj_add_flag(ui.overlay, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_t *panel = box(ui.overlay, 105, 58, 814, 484, SHEET, 8);
+    label(panel, "天气设置", &lw_font_device_22, 35, 25, 660, INK);
+    ui.weather_detail = label(panel, "", &lw_font_device_18, 35, 72, 740, ROSE);
+    label(panel, "自动模式会使用公网 IP 确定大致位置，获取 Open-Meteo 天气。",
+          &lw_font_device_18, 35, 322, 745, SOFT);
+    label(panel, "手动天气不联网，客厅和庭院一起切换。", &lw_font_device_18, 35, 357, 745, SOFT);
+    for (unsigned i = 0; i < ARRAY_COUNT(weather_choices); ++i) {
+        const bool selected = i == ui.weather_choice;
+        ui.controls[LW_V5_WEATHER_AUTO + i] = button(
+            panel, weather_choices[i], 35 + (int)(i % 3) * 250, 118 + (int)(i / 3) * 91, 232, 69,
+            selected ? ROSE : MAT, selected ? SHEET : INK, select_weather, i);
+        lv_obj_set_style_text_font(lv_obj_get_child(ui.controls[LW_V5_WEATHER_AUTO + i], 0),
+                                   &lw_font_device_22, 0);
+    }
+    ui.controls[LW_V5_CANCEL] = button(panel, "返回", 623, 405, 156, 50, MAT, INK, close_device_panel, 0);
+    sync_weather(0);
+}
+
+static void toggle_wifi_backup(lv_event_t *event)
+{
+    const bool next = !ui.services.wifi_backup_get();
+    const bool saved = ui.services.wifi_backup_set(next);
+    close_device_panel(event);
+    update_label(ui.status, saved ? (next ? "TF 卡 Wi-Fi 备份已开启" : "TF 卡 Wi-Fi 备份已关闭") :
+                                    "备份设置未保存，请检查 TF 卡");
+}
+
+static void open_wifi_backup(lv_event_t *event)
+{
+    (void)event;
+    if (ui.overlay != NULL || ui.services.wifi_backup_set == NULL || ui.services.wifi_backup_get == NULL) return;
+    ui.overlay = box(ui.page, 0, 0, WIDTH, HEIGHT, INK, 0);
+    lv_obj_set_style_bg_opa(ui.overlay, LV_OPA_40, 0);
+    lv_obj_add_flag(ui.overlay, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_t *panel = box(ui.overlay, 105, 92, 814, 416, SHEET, 8);
+    const bool enabled = ui.services.wifi_backup_get();
+    label(panel, "TF 卡 Wi-Fi 备份", &lw_font_device_22, 35, 25, 710, INK);
+    label(panel, enabled ? "当前已开启" : "当前未开启", &lw_font_device_22, 35, 83, 710, ROSE);
+    label(panel, "启用后，TF 卡保存最近一次成功连接的 Wi-Fi。", &lw_font_device_22, 35, 139, 740, INK);
+    label(panel, "密码以明文储存，拿到卡的人可以查看。", &lw_font_device_22, 35, 183, 740, ROSE);
+    label(panel, "仅在你专用的 TF 卡上开启，不要分享备份文件。", &lw_font_device_18, 35, 228, 740, SOFT);
+    ui.controls[LW_V5_CANCEL] = button(panel, "返回", 441, 322, 134, 55, MAT, INK,
+                                       close_device_panel, 0);
+    ui.controls[LW_V5_WIFI_BACKUP_TOGGLE] = button(panel, enabled ? "关闭备份" : "开启备份",
+        592, 322, 187, 55, ROSE, SHEET, toggle_wifi_backup, 0);
+    lv_obj_set_style_text_font(lv_obj_get_child(ui.controls[LW_V5_WIFI_BACKUP_TOGGLE], 0),
+                               &lw_font_device_22, 0);
 }
 
 static struct {
@@ -1389,6 +1567,12 @@ static bool start(lw_system_t *system, const char *resource_root, bool home_mode
     ui.viewer_return = LW_V5_HOME;
     ui.root = box(lv_screen_active(), 0, 0, WIDTH, HEIGHT, PAPER, 0);
     load_preferences();
+    if (home_mode) {
+        ui.weather_choice = load_weather();
+        lw_env_neutral(lw_environment_shared());
+        lw_weather_set_enabled(ui.weather_choice == 0);
+        sync_weather(1);
+    }
     lw_v5_photos_reset(resource_root);
     load_content_font(resource_root);
     lw_v5_reminders_start(ui.root);
@@ -1420,6 +1604,7 @@ void lw_v5_stop(void)
 {
     if (ui.root == NULL) return;
     if (ui.home_mode) {
+        lw_weather_set_enabled(false);
         lw_v51_controls_close();
         lw_v51_courtyard_close();
         lw_v51_gift_stop();

@@ -216,7 +216,11 @@ if(BUILD_TESTING)
         "${CMAKE_CURRENT_BINARY_DIR}/anniversary-empty")
     add_test(NAME our-little-home-empty COMMAND LittleWorldAnniversary --home-test -
         "${CMAKE_CURRENT_BINARY_DIR}/home-empty")
+    add_test(NAME live-weather-empty COMMAND LittleWorldAnniversary --weather-test -
+        "${CMAKE_CURRENT_BINARY_DIR}/weather-empty")
     if(EXISTS "${LW_V51_SAMPLE_ROOT}/content.lwcx")
+        add_test(NAME live-weather-courtyard COMMAND LittleWorldAnniversary --weather-test
+            "${LW_V51_SAMPLE_ROOT}" "${CMAKE_CURRENT_BINARY_DIR}/weather-courtyard")
         add_test(NAME our-little-home-performance COMMAND LittleWorldAnniversary --home-perf
             "${LW_V51_SAMPLE_ROOT}" "${CMAKE_CURRENT_BINARY_DIR}/home-performance")
         add_test(NAME our-little-home-gift COMMAND LittleWorldAnniversary --home-test "${LW_V51_SAMPLE_ROOT}"

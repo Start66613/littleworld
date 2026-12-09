@@ -1,10 +1,14 @@
 /* Native LVGL pointer and screenshot acceptance. SPDX-License-Identifier: MIT */
 #pragma once
+#include "lw_weather.h"
+
+void v5_host_test_weather(lw_weather_snapshot_t value);
 
 #include "lw/lw_time.h"
 #include "lw_system.h"
 #include <stdbool.h>
 
+int v52_host_weather_test(const char *root, const char *out);
 int v51_host_perf(const char *out, const lw_system_t *system);
 int v51_host_test(const char *root, const char *out, lw_system_t *system);
 int v5_host_test(const char *root, const char *out, bool render_only);

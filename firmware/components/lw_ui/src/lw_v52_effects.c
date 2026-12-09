@@ -150,10 +150,11 @@ static void update_loop(loop_t *loop, unsigned index, uint32_t elapsed, const lw
 {
     lw_file_cache_t *cache = lw_v52_weather_art_cache();
     if (!cache || !loop->file[0] || (!loop->header_ready && !load_header(loop, cache))) return;
-    const float speed = 0.65f + env->wind_speed * 0.75f;
+    const float speed = 0.65f + env->wind_speed * 0.00075f;
+    const bool reverse = env->wind_dir_deg != LW_ENV_DIR_UNKNOWN && env->wind_dir_deg > 180u;
     loop->motion_ms += (uint32_t)((float)elapsed * speed);
     unsigned frame = (loop->motion_ms / loop->frame_ms + index * 3u) % loop->frames;
-    if (env->wind_dir_deg > 180.0f) frame = loop->frames - 1u - frame;
+    if (reverse) frame = loop->frames - 1u - frame;
     const size_t bytes = (size_t)loop->w * loop->h * 3u;
     const uint32_t offset = HEADER_BYTES + (uint32_t)(bytes * frame);
     if (frame != loop->shown) {
@@ -172,19 +173,19 @@ static void update_loop(loop_t *loop, unsigned index, uint32_t elapsed, const lw
             (void)lw_file_cache_prefetch(cache, loop->file, offset, bytes);
         }
     }
-    const unsigned ahead = env->wind_dir_deg > 180.0f ?
+    const unsigned ahead = reverse ?
         (frame + loop->frames - 1u) % loop->frames : (frame + 1u) % loop->frames;
     (void)lw_file_cache_prefetch(cache, loop->file, HEADER_BYTES + bytes * ahead, bytes);
 }
 
 static void update_particles(const lw_env_state_t *env)
 {
-    const unsigned limit = env->quality == LW_ENV_QUALITY_OFF || env->rain < 0.10f ? 0 :
-        env->quality == LW_ENV_QUALITY_REDUCED ? 6u : env->rain > 0.7f ? DROPS : 10u;
+    const unsigned limit = env->quality == LW_ENV_QUALITY_OFF || env->rain < 100u ? 0 :
+        env->quality == LW_ENV_QUALITY_REDUCED ? 6u : env->rain > 700u ? DROPS : 10u;
     for (unsigned i = 0; i < DROPS; ++i) {
         if (i >= limit) { lv_obj_add_flag(view.drop[i], LV_OBJ_FLAG_HIDDEN); continue; }
         view.y[i] += (int16_t)(view.courtyard ? 8 + i % 3 : 3 + i % 2);
-        view.x[i] += env->wind_dir_deg > 180.0f ? -1 : 1;
+        view.x[i] += env->wind_dir_deg != LW_ENV_DIR_UNKNOWN && env->wind_dir_deg > 180u ? -1 : 1;
         const bool under_umbrella = view.courtyard && view.x[i] >= 375 && view.x[i] <= 710 &&
                                     view.y[i] >= 125 && view.y[i] <= 430;
         if (under_umbrella || view.y[i] > (view.courtyard ? 535 : 185) ||
@@ -221,9 +222,9 @@ void lw_v52_effects_update(lw_env_art_t weather, bool night, bool background_rea
                 if (env->quality == LW_ENV_QUALITY_FULL) configure_loop(&view.loop[1], "vine", 793, 0, weather, night);
             }
         }
-        /* A weather-specific couple loop replaces the incompatible V5.1
-         * baked portrait overlays, even when environmental effects are off. */
-        if (active && view.courtyard && weather != LW_ENV_ART_CLEAR)
+        /* The newer umbrella plates already contain the seated pair and pets;
+         * the older weather couple clips no longer align with those plates. */
+        if (active && view.courtyard && weather > LW_ENV_ART_CLEAR && weather < LW_ENV_ART_RAIN)
             configure_loop(&view.loop[3], "couple", 348, 108, weather, night);
     }
     if (active) for (unsigned i = 0; i < LOOP_COUNT; ++i) update_loop(&view.loop[i], i, elapsed, env);

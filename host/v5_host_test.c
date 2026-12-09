@@ -4,6 +4,11 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef _WIN32
+#include <windows.h>
+#else
+#include <time.h>
+#endif
 
 #include "host_display.h"
 #include "host_runtime.h"
@@ -21,8 +26,19 @@
 #include "lw_v51_room.h"
 #include "lw_v5_reminders_ui.h"
 #include "lw_v51_ime.h"
+#include "src/misc/lv_text_private.h"
 
 static unsigned s_checks, s_failures;
+
+static void wait_for_asset_worker(unsigned ms)
+{
+#ifdef _WIN32
+    Sleep(ms);
+#else
+    (void)nanosleep(&(struct timespec){.tv_sec = (time_t)(ms / 1000),
+                                     .tv_nsec = (long)(ms % 1000) * 1000000L}, NULL);
+#endif
+}
 
 static void expect(bool value, const char *description)
 {
@@ -529,7 +545,19 @@ static unsigned courtyard_pixel_count(lv_area_t area)
     return (unsigned)(area.x2 - area.x1 + 1) * (unsigned)(area.y2 - area.y1 + 1);
 }
 
-static void check_courtyard_actions(const char *out)
+static bool has_card_file(const char *root, const char *name)
+{
+    if (root == NULL) return false;
+    char path[768];
+    const int n = snprintf(path, sizeof(path), "%s/%s", root, name);
+    if (n < 0 || (size_t)n >= sizeof(path)) return false;
+    FILE *file = fopen(path, "rb");
+    if (file == NULL) return false;
+    fclose(file);
+    return true;
+}
+
+static void check_courtyard_actions(const char *out, bool has_weather_assets)
 {
     const lv_area_t dog = {215, 360, 360, 465};
     const lv_area_t cat = {730, 365, 820, 455};
@@ -570,26 +598,26 @@ static void check_courtyard_actions(const char *out)
            "the boy can blink independently");
     screenshot(out, "18f-courtyard-puppy-standing");
 
-    /* The yard paid for ivy that sways. The loop packs are borrowed from the
-     * card by a worker thread, so wait for the first one before judging. */
-    for (unsigned i = 0; i < 20 && lw_v52_effects_loop_count() == 0; ++i) {
-        v5_host_test_advance(100);
-        Sleep(15);
+    if (has_weather_assets) {
+        /* The yard paid for ivy that sways. The loop packs are borrowed from the
+         * card by a worker thread, so wait for the first one before judging. */
+        for (unsigned i = 0; i < 20 && lw_v52_effects_loop_count() == 0; ++i) {
+            v5_host_test_advance(100);
+            wait_for_asset_worker(15);
+        }
+        expect(lw_v52_effects_loop_count() > 0, "the yard mounts the weather loops it ships");
+        const lv_area_t vine = {300, 40, 360, 120};
+        const uint32_t vine_before = courtyard_pixel_hash(vine);
+        for (unsigned i = 0; i < 6; ++i) {
+            v5_host_test_advance(220);
+            wait_for_asset_worker(10);
+        }
+        expect(courtyard_pixel_hash(vine) != vine_before, "the ivy in the yard moves");
     }
-    expect(lw_v52_effects_loop_count() > 0, "the yard mounts the weather loops it ships");
-    /* No speaker on the host: this only proves the queue accepts a clip, which
-     * is the half of the audio path the yard can get wrong. */
     expect(lw_sfx_play("click"), "a one shot clip can be queued");
-    const lv_area_t vine = {300, 40, 360, 120};
-    const uint32_t vine_before = courtyard_pixel_hash(vine);
-    for (unsigned i = 0; i < 6; ++i) {
-        v5_host_test_advance(220);
-        Sleep(10);
-    }
-    expect(courtyard_pixel_hash(vine) != vine_before, "the ivy in the yard moves");
 }
 
-static void check_courtyard_perches(const char *out, bool action_fixture)
+static void check_courtyard_perches(const char *out, bool action_fixture, bool has_weather_assets)
 {
     static const struct {
         unsigned time_ms;
@@ -649,7 +677,7 @@ static void check_courtyard(const char *root, const char *out)
     const bool motion_fixture = has_courtyard_motion_fixture(root);
     const bool action_fixture = has_courtyard_action_fixture(root);
     if (action_fixture) {
-        check_courtyard_actions(out);
+        check_courtyard_actions(out, has_card_file(root, "weather/courtyard-clear-day-vine.lwfa"));
         tap(150, 100);
         control(LW_V5_OPEN_COURTYARD);
         expect(lw_v5_page() == LW_V5_COURTYARD && lw_v51_courtyard_ready(),
@@ -677,7 +705,8 @@ static void check_courtyard(const char *root, const char *out)
         }
     }
     if (motion_fixture) {
-        check_courtyard_perches(out, action_fixture);
+        check_courtyard_perches(out, action_fixture,
+                             has_card_file(root, "weather/courtyard-clear-day-vine.lwfa"));
         tap(150, 100);
         control(LW_V5_OPEN_COURTYARD);
         expect(lw_v5_page() == LW_V5_COURTYARD && lw_v51_courtyard_ready() &&
@@ -731,27 +760,7 @@ static void check_courtyard(const char *root, const char *out)
     tap(788, 242);
     expect(lw_v5_page() == LW_V5_HOME, "night lamp remains usable after returning indoors");
 
-    /* The umbrella paintings already contain the couple and the three pets
-     * sheltering under the bench, so the runtime actors must stand down.
-     * Forced at the end so the timing-sensitive blink checks above keep
-     * their schedule. */
-    {
-        lw_env_state_t *shared = lw_environment_shared();
-        if (shared != NULL) {
-            const lw_env_art_t saved = shared->art;
-            shared->art = LW_ENV_ART_RAIN;
-            /* Enter with the rain already set: the painting is chosen on mount.
-             * The host's cache worker never finishes the card read, so this
-             * asserts the actors stand down rather than the painting itself -
-             * the painted rain frame is a board check. */
-            control(LW_V5_OPEN_COURTYARD);
-            v5_host_test_advance(700);
-            expect(lw_v51_courtyard_sheltered(),
-                   "the umbrella painting carries the pets, so the sprites stand down");
-            tap(82, 567);
-            shared->art = saved;
-        }
-    }
+
 }
 
 static bool room_reaction_is(const char *asset)
@@ -1062,7 +1071,13 @@ int v51_host_test(const char *root, const char *out, lw_system_t *system)
 
     /* The weather pack is only worth its megabytes if the room mounts the
      * loops it ships; a still room means the effects layer is not wired. */
-    expect(lw_v52_effects_loop_count() > 0, "the room mounts the weather loops it ships");
+    if (has_card_file(root, "weather/room-clear-day-curtain.lwfa")) {
+        for (unsigned i = 0; i < 20 && lw_v52_effects_loop_count() == 0; ++i) {
+            v5_host_test_advance(100);
+            wait_for_asset_worker(15);
+        }
+        expect(lw_v52_effects_loop_count() > 0, "the room mounts the weather loops it ships");
+    }
     chinese_input(root, out);
     lw_v5_reminders_open();
     screenshot(out, "14-todo-list");
@@ -1099,5 +1114,111 @@ int v51_host_test(const char *root, const char *out, lw_system_t *system)
         expect(v5_host_restart(root) && lw_v51_ime_uses_card_font(), "loading the card again restores its typing font");
     }
     printf("Our Little Home native LVGL: %u checks, %u failures\n", s_checks, s_failures);
+    return s_failures ? 1 : 0;
+}
+
+
+LV_FONT_DECLARE(lw_font_device_18);
+LV_FONT_DECLARE(lw_font_device_22);
+
+static bool glyphs_available(const lv_font_t *font, const char *text)
+{
+    uint32_t offset = 0;
+    while (text[offset] != '\0') {
+        const uint32_t codepoint = lv_text_encoded_next(text, &offset);
+        lv_font_glyph_dsc_t glyph;
+        if (!lv_font_get_glyph_dsc(font, &glyph, codepoint, 0) || glyph.is_placeholder) return false;
+    }
+    return true;
+}
+
+int v52_host_weather_test(const char *root, const char *out)
+{
+    expect(glyphs_available(&lw_font_device_22, "天气设置：晴天多云阴天雨天雷雨，TF 卡 Wi-Fi 备份") &&
+           glyphs_available(&lw_font_device_18, "自动模式会使用公网 IP 确定大致位置，获取 Open-Meteo 天气。"),
+           "device fonts cover CJK labels and ASCII via base font fallback");
+    if (lw_v51_gift_active()) {
+        tap(935, 51);
+        v5_host_test_advance(500);
+    }
+    set_home_time(10, 30);
+    lw_env_state_t *world = lw_environment_shared();
+    lw_v5_show(LW_V5_SETTINGS);
+    expect(lw_v5_control(LW_V5_SET_WEATHER) != NULL, "settings exposes weather");
+    expect(!lw_weather_is_enabled(), "no IP lookup before opting in");
+    control(LW_V5_SET_WEATHER);
+    expect(has_label(lw_v5_root(), "自动天气") && has_label(lw_v5_root(), "雷雨"),
+           "weather dialog renders automatic and fixed choices");
+    screenshot(out, "weather-settings");
+    control(LW_V5_WEATHER_AUTO);
+    v5_host_test_weather((lw_weather_snapshot_t){.status = LW_WEATHER_WAIT_NETWORK});
+    v5_host_test_advance(1100);
+    expect(lw_weather_is_enabled() && world->sky == LW_ENV_SKY_UNKNOWN &&
+           world->art == LW_ENV_ART_OVERCAST && has_label(lw_v5_root(), "自动：请连接 Wi-Fi"),
+           "opted-in automatic weather waits for Wi-Fi without inventing real data");
+
+    lw_weather_snapshot_t observation = {.valid=true, .online=true, .status=LW_WEATHER_READY,
+        .weather_code=63, .temperature_c=12, .wind_direction_deg=190, .wind_gust_kmh=-1,
+        .precipitation_mm=2, .city="Xiangtan"};
+    v5_host_test_weather(observation);
+    v5_host_test_advance(1100);
+    expect(world->art == LW_ENV_ART_RAIN && world->wind_dir_deg == 190 &&
+           has_label(lw_v5_root(), "Xiangtan · 雨天  12 C"), "fresh observation becomes shared weather");
+
+    control(LW_V5_SET_WEATHER);
+    control(LW_V5_WEATHER_STORM);
+    observation.weather_code = 0;
+    v5_host_test_weather(observation);
+    v5_host_test_advance(1200);
+    expect(!lw_weather_is_enabled() && world->art == LW_ENV_ART_STORM &&
+           world->wind_dir_deg == LW_ENV_DIR_UNKNOWN, "fixed weather ignores a later observation");
+    expect(v5_host_restart(root) && !lw_weather_is_enabled() && world->art == LW_ENV_ART_STORM,
+           "fixed weather survives a restart");
+
+    if (root != NULL) {
+        set_home_time(10, 30);
+        if (has_card_file(root, "weather/room-storm-day.lwr")) {
+            for (unsigned i = 0; i < 20 && !lw_v51_room_has_weather_scene(); ++i) {
+                v5_host_test_advance(300);
+                wait_for_asset_worker(15);
+            }
+            expect(lw_v5_page() == LW_V5_HOME && lw_v51_room_has_weather_scene(),
+                   "room replaces the daylight fallback with an asynchronously loaded storm plate");
+            screenshot(out, "weather-room-storm");
+        }
+        lw_v5_show(LW_V5_COURTYARD);
+        for (unsigned i = 0; i < 20 && !lw_v51_courtyard_sheltered(); ++i) {
+            v5_host_test_advance(160);
+            wait_for_asset_worker(15);
+        }
+        expect(lw_v5_page() == LW_V5_COURTYARD && lw_v51_courtyard_sheltered(),
+               "wet courtyard finishes the asynchronous backdrop swap and avoids duplicate pets");
+        screenshot(out, "weather-courtyard-storm");
+        tap(82, 567);
+    }
+    lw_v5_show(LW_V5_SETTINGS);
+    control(LW_V5_SET_WEATHER);
+    control(LW_V5_WEATHER_AUTO);
+    observation.weather_code = 73;
+    v5_host_test_weather(observation);
+    v5_host_test_advance(1100);
+    expect(world->sky == LW_ENV_SKY_SNOW && world->art == LW_ENV_ART_OVERCAST &&
+           has_label(lw_v5_root(), "Xiangtan · 下雪  12 C"), "snow is named without inventing snow artwork");
+    observation.stale = true;
+    v5_host_test_weather(observation);
+    v5_host_test_advance(1200);
+    expect(world->sky == LW_ENV_SKY_UNKNOWN && world->art == LW_ENV_ART_OVERCAST,
+           "expired observations fall back to a neutral scene");
+    expect(v5_host_restart(root) && lw_weather_is_enabled(), "automatic opt-in survives a restart");
+
+    lw_v5_show(LW_V5_SETTINGS);
+    control(LW_V5_WIFI_BACKUP);
+    expect(has_label(lw_v5_root(), "密码以明文储存，拿到卡的人可以查看。"), "TF backup explains plaintext before opt-in");
+    control(LW_V5_WIFI_BACKUP_TOGGLE);
+    expect(has_label(lw_v5_root(), "TF 卡 Wi-Fi 备份已开启"), "TF backup toggle reports result");
+    control(LW_V5_WIFI_BACKUP);
+    control(LW_V5_WIFI_BACKUP_TOGGLE);
+    expect(has_label(lw_v5_root(), "TF 卡 Wi-Fi 备份已关闭"), "TF backup can be disabled again");
+    printf("V5.2 native weather: %u checks, %u failures\n", s_checks, s_failures);
     return s_failures ? 1 : 0;
 }

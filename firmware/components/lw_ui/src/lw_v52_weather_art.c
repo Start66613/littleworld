@@ -55,13 +55,11 @@ void lw_v52_weather_art_stop(void)
     memset(&art, 0, sizeof(art));
 }
 
-lw_env_art_t lw_v52_visible_weather(const lw_env_state_t *env)
+bool lw_v52_weather_art_is_loaded(const lv_image_dsc_t *image)
 {
-    if (env == NULL) return LW_ENV_ART_CLEAR;
-    if (env->art >= LW_ENV_ART_RAIN && env->rain < 0.12f)
-        return env->cloud_cover > 0.55f ? LW_ENV_ART_OVERCAST : LW_ENV_ART_CLOUDY;
-    if (env->art < LW_ENV_ART_RAIN && env->rain >= 0.12f) return LW_ENV_ART_RAIN;
-    return env->art;
+    for (unsigned i = 0; i < 2; ++i)
+        if (image == &art.slots[i].image && art.slots[i].pin != NULL) return true;
+    return false;
 }
 
 const lv_image_dsc_t *lw_v52_weather_art_get(bool courtyard, lw_env_art_t weather, bool night)

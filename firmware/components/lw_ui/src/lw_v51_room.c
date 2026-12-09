@@ -635,7 +635,8 @@ static void paint_scene(room_variant_t variant)
     const bool revised_phase = !room.phase_set || room.variant != variant;
     const lw_env_state_t *env = lw_v52_environment();
     const lw_env_art_t weather = env != NULL ? env->art : LW_ENV_ART_CLEAR;
-    if (!revised_phase && !room.scene_pending && room.weather == weather) return;
+    if (!revised_phase && !room.scene_pending && room.weather == weather &&
+        weather == LW_ENV_ART_CLEAR) return;
     room.weather = weather;
 
     /* Weather first: the worker swaps the painted sky in when the pack is
@@ -660,17 +661,18 @@ static void paint_scene(room_variant_t variant)
     if (!revised_phase && room.scene_image == scene) return;
     room.phase_set = true;
     room.variant = variant;
-    if (revised_phase) room.painted[0] = '\0';
-#ifdef ESP_PLATFORM
+    if (revised_phase || room.scene_image != scene) room.painted[0] = '\0';
     const lv_image_dsc_t *previous = room.scene_image;
-#endif
     room.scene_image = scene;
     room.using_full_scene = scene != NULL;
     lv_image_set_src(room.background, scene);
     visible(room.background, scene != NULL);
+    if (previous != scene) {
+        lw_v52_weather_art_release(previous);
 #ifdef ESP_PLATFORM
-    if (previous != scene) release_scene(previous);
+        release_scene(previous);
 #endif
+    }
     const bool dark = variant == ROOM_DARK;
     const lw_content_room_theme_t theme = lw_content_get()->home.theme;
     uint32_t tint = dark ? 0x231932 : 0xc77359;
@@ -1055,8 +1057,8 @@ void lw_v51_room_unmount(void)
     }
     lw_v51_glass_clear();
     lw_v52_effects_unmount();
-    lw_v52_weather_art_stop();
     lv_obj_delete(room.container);
+    lw_v52_weather_art_stop();
 #ifdef ESP_PLATFORM
     release_scene(room.scene_image);
 #endif
@@ -1084,3 +1086,8 @@ void lw_v51_room_shutdown(void)
     memset(&assets, 0, sizeof(assets));
 }
 
+
+bool lw_v51_room_has_weather_scene(void)
+{
+    return lw_v52_weather_art_is_loaded(room.scene_image);
+}

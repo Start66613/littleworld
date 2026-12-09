@@ -6,10 +6,11 @@ if(NOT lw_legacy_firmware)
              "src/lw_v51_motion.c" "src/lw_v51_perf.c" "src/lw_v51_ime.c" "src/lw_v51_pinyin_dict.c"
              "src/lw_v5.c" "src/lw_v5_photo.c" "src/lw_v5_reminders.c"
              "src/lw_v5_reminders_ui.c" "src/lw_ui_clock.c"
+             "fonts/lw_font_device_18.c" "fonts/lw_font_device_22.c"
              "fonts/lw_font_18.c" "fonts/lw_font_22.c" "fonts/lw_font_28.c"
              "fonts/lw_font_44.c" "fonts/lw_font_88.c"
         INCLUDE_DIRS "include" "src"
-        REQUIRES lvgl__lvgl lw_core lw_system lw_storage lw_engine lw_content lw_environment lw_backend log
+        REQUIRES lvgl__lvgl lw_core lw_system lw_storage lw_engine lw_content lw_environment lw_weather lw_backend log
         PRIV_REQUIRES espressif__esp_lvgl_adapter
         EMBED_FILES "art/lw_v51_pair.rgb565a8"
                     "../../../assets/visual-v4-2/runtime/daily-room-day.lwr"

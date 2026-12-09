@@ -31,6 +31,7 @@ static bool started;
  * section as the published snapshot: the UI thread writes them, the worker
  * thread reads them. */
 static bool enabled;
+static uint32_t config_generation;
 static bool manual_active;
 static double manual_lat, manual_lon;
 static char manual_city[LW_WEATHER_CITY_MAX];
@@ -39,7 +40,14 @@ static uint64_t now_ms(void) { return (uint64_t)esp_timer_get_time()/1000ULL; }
 void lw_weather_set_enabled(bool value)
 {
     portENTER_CRITICAL(&lock);
-    enabled = value;
+    if (enabled != value) {
+        enabled = value;
+        ++config_generation;
+        if (started) {
+            published = (lw_weather_snapshot_t){0};
+            published.status = enabled ? LW_WEATHER_WAIT_NETWORK : LW_WEATHER_DISABLED;
+        }
+    }
     portEXIT_CRITICAL(&lock);
 }
 
@@ -60,6 +68,9 @@ bool lw_weather_set_manual_location(double latitude, double longitude, const cha
     manual_lon = longitude;
     memcpy(manual_city, city, length + 1);
     manual_active = true;
+    ++config_generation;
+    published = (lw_weather_snapshot_t){0};
+    published.status = enabled && started ? LW_WEATHER_WAIT_NETWORK : LW_WEATHER_DISABLED;
     portEXIT_CRITICAL(&lock);
     return true;
 }
@@ -67,8 +78,13 @@ bool lw_weather_set_manual_location(double latitude, double longitude, const cha
 void lw_weather_clear_manual_location(void)
 {
     portENTER_CRITICAL(&lock);
-    manual_active = false;
-    manual_city[0] = '\0';
+    if (manual_active) {
+        manual_active = false;
+        manual_city[0] = '\0';
+        ++config_generation;
+        published = (lw_weather_snapshot_t){0};
+        published.status = enabled && started ? LW_WEATHER_WAIT_NETWORK : LW_WEATHER_DISABLED;
+    }
     portEXIT_CRITICAL(&lock);
 }
 
@@ -79,11 +95,16 @@ bool lw_weather_manual_location_active(void)
     portEXIT_CRITICAL(&lock);
     return value;
 }
-static void publish(const lw_weather_snapshot_t *s)
+/* Ignore results from requests that were already in flight when a mode or
+ * location changed. The same gate also prevents starting a second request
+ * after an in-flight location lookup finishes in manual-weather mode. */
+static bool publish_current(uint32_t generation, const lw_weather_snapshot_t *s)
 {
     portENTER_CRITICAL(&lock);
-    published = *s;
+    const bool current = enabled && generation == config_generation;
+    if (current) published = *s;
     portEXIT_CRITICAL(&lock);
+    return current;
 }
 void lw_weather_get(lw_weather_snapshot_t *out)
 {
@@ -158,7 +179,7 @@ static bool locate(location_t *loc)
     cJSON_Delete(j);
     return ok;
 }
-static bool forecast(const location_t *loc, lw_weather_snapshot_t *s)
+static bool forecast(const location_t *loc, bool approximate, lw_weather_snapshot_t *s)
 {
     char url[512];
     int n = snprintf(url, sizeof(url),
@@ -186,7 +207,7 @@ static bool forecast(const location_t *loc, lw_weather_snapshot_t *s)
         strlen(stamp->valuestring) == 16;
     if (ok) {
         lw_weather_snapshot_t next = { .status=LW_WEATHER_READY, .valid=true, .online=true,
-            .approximate_location=!lw_weather_manual_location_active(),
+            .approximate_location=approximate,
             .latitude=loc->lat, .longitude=loc->lon,
             .temperature_c=(float)temp, .feels_like_c=(float)feels, .humidity_percent=(float)humidity,
             .wind_kmh=(float)wind, .precipitation_mm=(float)rain, .weather_code=(int)code,
@@ -215,16 +236,18 @@ static void worker(void *arg)
     char last_ssid[LW_WIFI_SSID_MAX] = {0};
     uint64_t next_at=0, location_at=0, retry=RETRY_MIN;
     bool have_location=false, was_online=false;
-    bool was_enabled=false, was_manual=false;
+    uint32_t previous_generation = 0;
     for (;;) {
         uint64_t now=now_ms();
         /* Copy the gates once per pass: the UI thread may change them at any
          * time and the worker must never act on a half-updated pair. */
         bool is_enabled, is_manual;
+        uint32_t generation;
         location_t manual = {0};
         portENTER_CRITICAL(&lock);
         is_enabled = enabled;
         is_manual = manual_active;
+        generation = config_generation;
         if (is_manual) {
             manual.lat = manual_lat;
             manual.lon = manual_lon;
@@ -234,30 +257,26 @@ static void worker(void *arg)
 
         if (!is_enabled) {
             /* Opt-in gate. No request of any kind leaves the device. */
-            last = (lw_weather_snapshot_t){0};
-            last.status = LW_WEATHER_DISABLED;
-            publish(&last);
-            have_location=false; next_at=0; location_at=0; retry=RETRY_MIN;
-            was_online=false; was_manual=false;
-            last_ip[0]='\0'; last_ssid[0]='\0';
+            /* The setter already cleared the snapshot. */
             vTaskDelay(pdMS_TO_TICKS(2000));
             continue;
         }
 
         /* Turning the service on, or switching the location source, must not
          * let the previous city's data be presented as the current one. */
-        if (is_enabled != was_enabled || is_manual != was_manual) {
-            last.valid=false;
-            last.kind=LW_WEATHER_UNKNOWN;
+        if (generation != previous_generation) {
+            last = (lw_weather_snapshot_t){0};
             have_location=false; next_at=0; location_at=0; retry=RETRY_MIN;
+            was_online=false;
+            last_ip[0]='\0'; last_ssid[0]='\0';
+            previous_generation=generation;
         }
-        was_enabled=is_enabled; was_manual=is_manual;
 
         lw_net_status_t net;
         lw_services_status(services,(uint32_t)now,&net);
         bool online=net.wifi_enabled && net.wifi_state==LW_WIFI_ST_CONNECTED && net.ip[0];
         if (!online) {
-            was_online=false; last.online=false; last.status=LW_WEATHER_WAIT_NETWORK; publish(&last);
+            was_online=false; last.online=false; last.status=LW_WEATHER_WAIT_NETWORK; publish_current(generation,&last);
         } else {
             bool changed_network = strcmp(last_ip,net.ip) || strcmp(last_ssid,net.ssid);
             if (!was_online || changed_network) {
@@ -279,18 +298,18 @@ static void worker(void *arg)
             }
             /* TLS checks need the actual system clock, not a demo/UI time. */
             if (time(NULL) < (time_t)1704067200) {
-                last.status=LW_WEATHER_WAIT_CLOCK; publish(&last);
+                last.status=LW_WEATHER_WAIT_CLOCK; publish_current(generation,&last);
             } else if (now >= next_at) {
                 bool ok=true;
                 if (!is_manual && (!have_location || now >= location_at)) {
-                    last.status=LW_WEATHER_LOCATING; publish(&last);
-                    ok=locate(&loc);
+                    last.status=LW_WEATHER_LOCATING;
+                    ok=publish_current(generation,&last) && locate(&loc);
                     if (ok) { have_location=true; location_at=now_ms()+LOCATE_MS; }
                     else last.status=LW_WEATHER_ERROR_LOCATION;
                 }
                 if (ok) {
-                    last.status=LW_WEATHER_FETCHING; publish(&last);
-                    ok=forecast(&loc,&last);
+                    last.status=LW_WEATHER_FETCHING;
+                    ok=publish_current(generation,&last) && forecast(&loc,!is_manual,&last);
                     if (!ok) last.status=LW_WEATHER_ERROR_FORECAST;
                 }
                 if (ok) { retry=RETRY_MIN; next_at=now_ms()+UPDATE_MS; }
@@ -298,7 +317,7 @@ static void worker(void *arg)
                     next_at=now_ms()+retry;
                     retry=retry >= RETRY_MAX/2 ? RETRY_MAX : retry*2;
                 }
-                publish(&last);
+                publish_current(generation,&last);
             }
         }
         vTaskDelay(pdMS_TO_TICKS(2000));

@@ -1,10 +1,10 @@
 /* Little World - boot-time wiring of the effective clock (lw_day) to the rest
  * of the system.
  *
- * The board has no battery-backed RTC. The SNTP service can set the effective
- * clock after a successful sync. When offline, the user can enter local time
- * for this boot. Until a time is available, the UI labels the rehearsal clock
- * as a demo. The last network estimate is marked stale when the link drops.
+ * No battery-backed source is assumed. A TF snapshot remembers the last
+ * time and UTC offset but cannot measure time while the board has no power.
+ * It stays frozen and untrusted until manual confirmation or a fresh SNTP
+ * sync. The last network estimate is marked stale when the link drops.
  *
  * lw_day (lw_engine, host tested) is the ONE place that decides which of them is
  * in effect, what the day phase is and which theme follows. This file is the

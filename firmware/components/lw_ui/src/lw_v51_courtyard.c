@@ -344,7 +344,9 @@ static void pose(actor_t *actor, const clip_t *clip, unsigned frame, int x, int 
 static bool umbrella_scene(void)
 {
     const lw_env_state_t *env = lw_v52_environment();
-    return env != NULL && (env->art == LW_ENV_ART_RAIN || env->art == LW_ENV_ART_STORM);
+    const void *displayed = court.backdrop != NULL ? lv_image_get_src(court.backdrop) : NULL;
+    return env != NULL && (env->art == LW_ENV_ART_RAIN || env->art == LW_ENV_ART_STORM) &&
+           displayed != NULL && displayed != &court.backgrounds[0] && displayed != &court.backgrounds[1];
 }
 
 static void breathe(void)
@@ -400,20 +402,26 @@ static void animate_faces(void)
     }
 }
 
-static void set_light(bool night)
+static void refresh_backdrop(bool night)
 {
-    court.night = night;
     const lw_env_state_t *env = lw_v52_environment();
     const lw_env_art_t art = env != NULL ? env->art : LW_ENV_ART_CLEAR;
     const lv_image_dsc_t *backdrop = lw_v52_weather_art_get(true, art, night);
     if (backdrop == NULL) backdrop = &court.backgrounds[night];
     if (backdrop->data == NULL) backdrop = &court.backgrounds[!night];
-    if (backdrop->data != NULL && lv_image_get_src(court.backdrop) != backdrop) {
-        lv_image_set_src(court.backdrop, backdrop);
-    }
-    const bool tint_backdrop = backdrop->data != NULL && court.backgrounds[night].data == NULL;
+    const void *previous = lv_image_get_src(court.backdrop);
+    if (backdrop->data == NULL || previous == backdrop) return;
+    lv_image_set_src(court.backdrop, backdrop);
+    lw_v52_weather_art_release(previous);
+    const bool tint_backdrop = backdrop == &court.backgrounds[!night];
     lv_obj_set_style_image_recolor(court.backdrop, lv_color_hex(night ? 0x253354 : 0xffca92), 0);
     lv_obj_set_style_image_recolor_opa(court.backdrop, tint_backdrop ? LV_OPA_40 : LV_OPA_TRANSP, 0);
+}
+
+static void set_light(bool night)
+{
+    court.night = night;
+    refresh_backdrop(night);
     for (unsigned i = 0; i < PETS; ++i) {
         lv_obj_t *object = court.actor[i].object;
         if (object == NULL) continue;
@@ -823,6 +831,7 @@ static void tick(lv_timer_t *timer)
     {
         const lw_env_state_t *env = lw_v52_environment();
         const lw_env_art_t art = env != NULL ? env->art : LW_ENV_ART_CLEAR;
+        refresh_backdrop(court.night);
         if (!lw_v52_effects_mounted()) lw_v52_effects_mount(court.scene, true);
         lw_v52_effects_update(art, court.night, true);
         audio_tick(env);
@@ -1045,10 +1054,12 @@ bool lw_v51_courtyard_open(lv_obj_t *parent, const char *root, bool night, void 
 
 void lw_v51_courtyard_close(void)
 {
+    if (court.scene == NULL) return;
     s_door_sounded = false;
     lw_sfx_stop_loop();
     lw_v52_effects_unmount();
-    if (court.scene != NULL) lv_obj_delete(court.scene);
+    lv_obj_delete(court.scene);
+    lw_v52_weather_art_stop();
 }
 
 bool lw_v51_courtyard_ready(void) { return court.ready; }
