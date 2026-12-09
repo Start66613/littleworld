@@ -42,6 +42,8 @@ python3 tools/package_v52_weather.py build/v52-weather-card
 
 完整版逐帧动画直接播放八张 GPT 绘制的完整双人帧，包括睁眼、半闭、全闭、重开和起伏，不实时插值。只需替换 `room-wardrobe-winter.lww`，老的 `room-wardrobe-blink.lwb` 会自动忽略。旧三帧冬装卡仍可用原眼睑叠层，轻量档停用闲置动作。软件组卡可用 `--wardrobe <文件>`。
 
+Meowa 版在原来的双人坐姿上逐帧换衣，裁切不改变锚点；保持 16 帧、每帧 125 ms。它使用同名的 `room-wardrobe-winter.lww`，按帧异步读取；读到下一帧之前保留当前帧，不跳过眨眼抢进度。八帧及旧三帧卡仍兼容。
+
 庭院实时雪层在固定时间步推进，读取与植物共用的风况，模拟不同远近的雪花在阵风中的拖曳、摆动和翻转。背风位置的侧移更弱，夜里掠过壁灯的雪花偏暖。匹配冬季底图时，少数雪花落在石板后停留并消隐。客厅只在窗景的有效区域绘制，轻量模式限制粒子数。
 
 设计参照 [snow-fx 的前后层与固定粒子池](https://github.com/Alphaproject1998/snow-fx)、[Godot 的 2D 粒子时间步与绘制节奏](https://docs.godotengine.org/en/stable/tutorials/2d/particle_systems_2d.html)，以及 [SnowSimulation 的空中沉降与表面积雪分离](https://github.com/lscholte/SnowSimulation)。这里只借鉴设计，不引入浏览器脚本、第三方渲染器或全屏积雪缓冲。

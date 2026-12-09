@@ -2,6 +2,7 @@
 #include "lw_v51_courtyard.h"
 #include "lw_lwfa.h"
 #include "lw_v52_pet_habits.h"
+#include "lw_v52_pet_shadow.h"
 #include "lw_sfx.h"
 #include "lw_v52_effects.h"
 #include "lw_v52_lighting.h"
@@ -156,6 +157,12 @@ typedef struct {
     size_t frame_capacity, failed_capacity;
     unsigned frame, perch, travel_ms;
     int x, y, contact_x, contact_y, light_x, light_y;
+    lw_pet_shadow_t shadow;
+    const clip_t *shadow_jump_clip;
+    unsigned shadow_jump_frame;
+    uint32_t shadow_sampled;
+    bool shadow_night;
+    int shadow_lift, shadow_last_lift, shadow_jump_lift;
     uint32_t last_motion, light_updated;
     uint32_t habit_rng, excursion_started, excursion_wait, pause_ms;
     unsigned light_buffer;
@@ -645,6 +652,60 @@ static const uint8_t *walk_normal(const clip_t *clip, unsigned frame)
     return court.walk_normals[id].normals + (size_t)frame * clip->width * clip->height * 3u;
 }
 
+static const lw_light_scene_t courtyard_day_shadow = {
+    .lamp = {{.x = 216, .y = 6, .depth = 270, .radius = 1230, .intensity = 250}},
+    .lamp_count = 1,
+};
+
+static void courtyard_pet_shadow(actor_t *actor, const clip_t *clip, unsigned frame, int x, int y)
+{
+    if (!actor->shadow.object) return;
+    const int ground_y = y + actor->shadow_lift;
+    /* High perches belong to the painted bench/window, not the ground plane.
+     * Only the open paving receives dynamic decals; some rain plates already
+     * paint their own shelter shadows so do not darken the shelter twice. */
+    if (ground_y < 426 || court.wet != WET_NONE) {
+        lw_pet_shadow_hide(&actor->shadow);
+        return;
+    }
+    int lift = actor->shadow_lift;
+    if (clip == &actor->jump || clip == &actor->jump_left) {
+        if (actor->shadow_jump_clip != clip || actor->shadow_jump_frame != frame) {
+            actor->shadow_jump_clip = clip;
+            actor->shadow_jump_frame = frame;
+            const size_t pixels = (size_t)clip->width * clip->height;
+            const uint8_t *alpha = clip->pixels + pixels * (3u * frame + 2u);
+            int foot = (int)clip->height - 1;
+            for (; foot >= 0; --foot) {
+                bool solid = false;
+                for (unsigned u = 1; u < clip->width; u += 3)
+                    if (alpha[(size_t)foot * clip->width + u] >= 156u) { solid = true; break; }
+                if (solid) break;
+            }
+            actor->shadow_jump_lift = foot >= 0 && (int)clip->anchor_y > foot + 3 ?
+                                     (int)clip->anchor_y - foot - 3 : 0;
+        }
+        lift += actor->shadow_jump_lift;
+    }
+    const bool dog = actor == &court.actor[DOG];
+    const bool slime = actor == &court.actor[SLIME];
+    const bool lying = clip == &actor->rest || clip == &actor->rest_left || actor->phase == PET_LYING;
+    const int width = dog ? (lying ? 30 : 25) : slime ? 17 : (lying ? 22 : 19);
+    const lw_light_scene_t *scene = court.night ? &courtyard_lantern : &courtyard_day_shadow;
+    const int contact = court.night ? 64 : 70;
+    /* Merge small sub-foot updates. Large translations, lamp switches
+     * and airborne poses keep immediately following the animal. */
+    const int sx = (x + 1) & ~1, sy = (ground_y - 1) & ~1;
+    const uint32_t now = lv_tick_get();
+    if (!lift && !actor->shadow_last_lift && actor->shadow.visible &&
+        actor->shadow_night == court.night && now - actor->shadow_sampled < 75u &&
+        abs(actor->shadow.x - sx) < 6 && abs(actor->shadow.y - sy) < 4) return;
+    actor->shadow_sampled = now;
+    actor->shadow_night = court.night;
+    lw_pet_shadow_update(&actor->shadow, sx, sy, width, lying ? 8 : 6, lift,
+                         ground_y < 443 ? contact * (ground_y - 425) / 18 : contact, scene, 1u);
+}
+
 static void pose(actor_t *actor, const clip_t *clip, unsigned frame, int x, int y)
 {
     if (actor->object == NULL || clip->pixels == NULL) return;
@@ -721,6 +782,8 @@ static void pose(actor_t *actor, const clip_t *clip, unsigned frame, int x, int 
         actor->light_buffer = light;
         actor->normal_buffer = shaded && normals != NULL;
     }
+    courtyard_pet_shadow(actor, clip, frame, x, y);
+    actor->shadow_last_lift = actor->shadow_lift;
     actor->contact_x = x;
     actor->contact_y = y;
     x -= anchor_x - (int)bounds.x;
@@ -730,6 +793,13 @@ static void pose(actor_t *actor, const clip_t *clip, unsigned frame, int x, int 
         actor->x = x;
         actor->y = y;
     }
+}
+
+static void pose_pet_lift(actor_t *actor, const clip_t *clip, unsigned frame, int x, int y, int lift)
+{
+    actor->shadow_lift = lift;
+    pose(actor, clip, frame, x, y - lift);
+    actor->shadow_lift = 0;
 }
 
 /* Sampled signatures of the six shipped wet LWRs. Unknown backgrounds are
@@ -916,7 +986,8 @@ static void set_light(bool night)
     for (unsigned i = 0; i <= DRAGON; ++i) {
         actor_t *actor = &court.actor[i];
         if (actor->shown != NULL && !lv_obj_has_flag(actor->object, LV_OBJ_FLAG_HIDDEN))
-            pose(actor, actor->shown, actor->frame, actor->contact_x, actor->contact_y);
+            pose_pet_lift(actor, actor->shown, actor->frame, actor->contact_x,
+                          actor->contact_y + actor->shadow_last_lift, actor->shadow_last_lift);
     }
     breathe();
     animate_faces();
@@ -1098,6 +1169,8 @@ static void install_assets(const request_t *request)
         } else {
             prepare_slime_frames(actor);
         }
+        lw_pet_shadow_mount(&actor->shadow, court.scene);
+        if (actor->shadow.object) lv_obj_move_to_index(actor->shadow.object, 1);
         actor->object = actor_image();
         actor->last_motion = lv_tick_get();
         actor->habit_rng = lw_pet_seed(actor->last_motion, 0x73a848bu * ((unsigned)id + 1u));
@@ -1204,6 +1277,7 @@ static void animate_shelter(actor_id_t id)
         /* The baked painting already contains these three silhouettes; an
          * absent pet also stays absent on rain plates with live silhouettes. */
         lv_obj_add_flag(pet->object, LV_OBJ_FLAG_HIDDEN);
+        lw_pet_shadow_hide(&pet->shadow);
         return;
     }
     lv_obj_remove_flag(pet->object, LV_OBJ_FLAG_HIDDEN);
@@ -1222,7 +1296,8 @@ static void animate_shelter(actor_id_t id)
         pet->left = to_x < from_x;
         const clip_t *stride = pet->left && pet->walk_left.pixels ? &pet->walk_left : &pet->walk;
         if (!stride->pixels) stride = pet_idle(pet);
-        pose(pet, stride, loop_frame(stride, (uint32_t)t), x, y - (id == SLIME ? (int)(t % 220u) / 25 : 0));
+        pose_pet_lift(pet, stride, loop_frame(stride, (uint32_t)t), x, y,
+                      id == SLIME ? (int)(t % 220u) / 25 : 0);
         return;
     }
     pet->left = id == DOG;
@@ -1352,6 +1427,7 @@ static void pet_edge(actor_id_t id, actor_t *actor, uint32_t now)
             actor->phase = PET_AWAY;
             actor->pause_ms = lw_pet_range(&actor->habit_rng, 15000u, 42000u);
             lv_obj_add_flag(actor->object, LV_OBJ_FLAG_HIDDEN);
+            lw_pet_shadow_hide(&actor->shadow);
         } else {
             actor->phase = PET_STANDING;
             actor->pause_ms = 0;
@@ -1363,14 +1439,12 @@ static void pet_edge(actor_id_t id, actor_t *actor, uint32_t now)
     }
     const int portion = returning ? (int)(crossing - age) : (int)age;
     const int x = ground->x + (pet_exit_x[id] - ground->x) * portion / (int)crossing;
-    int y = ground->y + (PET_EXIT_Y - ground->y) * portion / (int)crossing;
-    if (id == SLIME) {
-        const int hop = (int)(age % 360u);
-        y -= 42 * hop * (360 - hop) / (360 * 360);
-    }
+    const int y = ground->y + (PET_EXIT_Y - ground->y) * portion / (int)crossing;
+    const int hop = (int)(age % 360u);
+    const int lift = id == SLIME ? 42 * hop * (360 - hop) / (360 * 360) : 0;
     const clip_t *stride = actor->left && actor->walk_left.pixels ? &actor->walk_left : &actor->walk;
     if (!stride->pixels) stride = pet_idle(actor);
-    pose(actor, stride, loop_frame(stride, age), x, y);
+    pose_pet_lift(actor, stride, loop_frame(stride, age), x, y, lift);
 }
 
 static void animate_pet(actor_id_t id)
@@ -1401,8 +1475,8 @@ static void animate_pet(actor_id_t id)
         if (elapsed < duration) {
             const int phase = (int)elapsed * 256 / (int)duration;
             const int lift = authored ? 0 : (id == SLIME ? 23 : 7) * phase * (256 - phase) / 16384;
-            pose(actor, authored ? clip : pet_idle(actor), authored ? elapsed / clip->frame_ms : 0,
-                 from->x, from->y - lift);
+            pose_pet_lift(actor, authored ? clip : pet_idle(actor), authored ? elapsed / clip->frame_ms : 0,
+                          from->x, from->y, lift);
             return;
         }
         actor->reacting = false;
@@ -1519,7 +1593,7 @@ static void animate_pet(actor_id_t id)
     } else {
         frame = (elapsed / walk->frame_ms) % walk->frames;
     }
-    pose(actor, walk, frame, from->x + dx * phase / 256, from->y + dy * phase / 256 - lift);
+    pose_pet_lift(actor, walk, frame, from->x + dx * phase / 256, from->y + dy * phase / 256, lift);
 }
 
 static void draw_heart(lv_event_t *event)
@@ -1780,6 +1854,7 @@ static void detach(lv_event_t *event)
         actor_t *actor = &court.actor[i];
         if (actor->object != NULL) lv_image_set_src(actor->object, NULL);
         if (actor->picture.data != NULL) lv_image_cache_drop(&actor->picture);
+        lw_pet_shadow_release(&actor->shadow);
         free(actor->frame_pixels);
     }
     for (unsigned i = 0; i < 2; ++i) {

@@ -1837,10 +1837,11 @@ static void check_snow_and_life(const char *root, const char *out)
            "manual snow loads optional knits or cleanly keeps the original actors");
     if (wardrobe) {
         const unsigned count = lw_v51_room_winter_frame_count();
-        expect(count == 3u || count == 8u, "valid winter wardrobe has a bounded frame count");
+        expect(count == 3u || count == 8u || count == 16u, "valid winter wardrobe has a bounded frame count");
         unsigned seen = 0;
         for (unsigned i = 0; i < 170; ++i) {
             v5_host_test_advance(25);
+            if (count == 16u) wait_for_asset_worker(3);
             seen |= 1u << lw_v51_room_winter_frame();
         }
         expect(seen == ((1u << count) - 1u) && lw_v51_room_has_pair(),

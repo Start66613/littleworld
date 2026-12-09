@@ -110,6 +110,24 @@ def authored_frames(sheets):
                 yield render(guide.crop((x, y, x+510, y+454)))
 
 
+def meowa_frames(path):
+    """Load the verified cutout of Meowa's reskin, at the original timing."""
+    clip = Image.open(path)
+    if clip.size != (224, 240) or getattr(clip, "n_frames", 0) != 16:
+        raise ValueError("expected 224×240 with sixteen Meowa frames")
+    for i in range(16):
+        clip.seek(i)
+        clip.load()
+        if clip.info.get("duration") != 125:
+            raise ValueError("expected the original 125 ms frame timing")
+        frame = np.asarray(clip.convert("RGBA")).copy()
+        occupancy = np.count_nonzero(frame[:, :, 3]) / (224*240)
+        if not 0.30 < occupancy < 0.75:
+            raise ValueError("Meowa clip needs a verified transparent background")
+        frame[frame[:, :, 3] == 0] = 0
+        yield frame
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("source", type=Path)
@@ -120,12 +138,21 @@ def main():
     p.add_argument("--closed", type=Path)
     p.add_argument("--blink-out", type=Path)
     p.add_argument("--sheets", nargs=2, type=Path, help="use two complete GPT 2x2 sheets, in playback order")
+    p.add_argument("--meowa", type=Path, help="pack a cleaned original-size 16-frame Meowa reskin")
     args = p.parse_args()
     if any((args.half, args.closed, args.blink_out)) and not all((args.half, args.closed, args.blink_out)):
         p.error("--half, --closed and --blink-out must be supplied together")
     base = render(args.source)
     if args.sheets and any((args.inhale, args.half, args.closed, args.blink_out)):
         p.error("--sheets uses only individually drawn complete frames")
+    if args.meowa:
+        if any((args.sheets, args.inhale, args.half, args.closed, args.blink_out)):
+            p.error("--meowa uses only the supplier's sixteen frames")
+        sprites = list(meowa_frames(args.meowa))
+        # Crop comes from (48,40) in the original seated pack's 320×320 canvas.
+        args.clip.write_bytes(struct.pack("<4s6H", b"LW16", 224, 240, 404, 134, 16, 0)
+                              + b"".join(map(packed, sprites)))
+        return
     rendered = (list(authored_frames(args.sheets)) if args.sheets else
                 list(frames(base, render(args.inhale) if args.inhale else None)))
     magic = b"LWW8" if args.sheets else b"LWW1"

@@ -205,10 +205,11 @@ def wardrobe_geometry(data):
     if len(data) < 16:
         raise ValueError("truncated wardrobe header")
     magic, w, h, x, y, frames, flags = struct.unpack_from("<4s6H", data)
-    if ((magic, frames) not in ((b"LWW1", 3), (b"LWW8", 8)) or
+    streamed = magic == b"LW16" and frames == 16
+    if ((not streamed and (magic, frames) not in ((b"LWW1", 3), (b"LWW8", 8))) or
             not 0 < w <= 256 or w % 2 or not 0 < h <= 240 or
             x + w > 1024 or y + h > 600 or flags or
-            len(data) != 16 + w*h*frames*3 or len(data) - 16 > 1280*1024):
+            len(data) != 16 + w*h*frames*3 or (not streamed and len(data) - 16 > 1280*1024)):
         raise ValueError("invalid wardrobe dimensions or payload length")
     area = w*h
     for i in range(frames):
@@ -314,7 +315,7 @@ def main():
     command.add_argument("destination", type=Path, nargs="?", help="new output directory; will contain littleworld/")
     command.add_argument("--verify", type=Path, metavar="LITTLEWORLD", help="read-only check of an already composed littleworld directory")
     parser.add_argument("--winter", type=Path, help="add optional winter art from the extracted public TF add-on")
-    parser.add_argument("--wardrobe", type=Path, help="add the optional cold-weather LWW1 clip")
+    parser.add_argument("--wardrobe", type=Path, help="add the optional cold-weather wardrobe clip")
     parser.add_argument("--blink", type=Path, help="add the matching optional LWB1 eye-animation frames")
     args = parser.parse_args()
     try:
