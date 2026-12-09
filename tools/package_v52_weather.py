@@ -11,6 +11,8 @@ import struct
 import tempfile
 import zlib
 
+from private_card_paths import public_card_copy_args, public_card_files
+
 ROOT = Path(__file__).resolve().parents[1]
 MANIFEST = "card-assets.json"
 WET_INDEX = "weather/wet-layout.bin"
@@ -55,11 +57,10 @@ def _hash_file(path):
 
 def _inventory(card):
     report = {}
-    for path in sorted(card.rglob("*")):
-        if path.is_file():
-            rel = path.relative_to(card).as_posix()
-            if rel != MANIFEST:
-                report[rel] = _hash_file(path)
+    for path in public_card_files(card):
+        rel = path.relative_to(card).as_posix()
+        if rel != MANIFEST:
+            report[rel] = _hash_file(path)
     return report
 
 
@@ -151,13 +152,13 @@ def compose(target):
         raise ValueError("public base card and V5.2 weather overlay are required")
     author_metadata = {r["file"]: r for r in json.loads(
         (ROOT / "docs/v52/weather-assets.json").read_text(encoding="utf-8"))["resources"]}
-    shutil.copytree(base, target)
+    shutil.copytree(base, target, **public_card_copy_args())
     provenance = {path.relative_to(target).as_posix(): "v5.1-base"
-                  for path in target.rglob("*") if path.is_file()}
+                  for path in public_card_files(target)}
     for folder in ("weather", "sfx"):
-        for source in sorted((weather / folder).rglob("*")):
-            if not source.is_file():
-                continue
+        if not (weather / folder).is_dir():
+            continue
+        for source in public_card_files(weather / folder):
             rel = f"{folder}/{source.relative_to(weather / folder).as_posix()}"
             name = target / rel
             # Keep the baked-pet ordinary-rain paintings. For thunderstorms

@@ -48,6 +48,9 @@ class ManifestTests(unittest.TestCase):
             stream.seek(16)
             stream.write(bytes([pixel[0] ^ 1]))
         (target / "retained.txt").write_text("extra", encoding="utf-8")
+        device = target / "DEVICE"
+        device.mkdir()
+        (device / "dummy.local").write_text("synthetic placeholder", encoding="utf-8")
         self.assertEqual(verify_manifests(target), [
             f"missing {WET_PLATES[0]}", "unlisted retained.txt", f"mismatch {WET_PLATES[2]}",
             f"layout inconsistent with final plates: {WET_INDEX}",

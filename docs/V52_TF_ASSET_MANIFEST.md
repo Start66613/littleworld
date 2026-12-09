@@ -5,7 +5,8 @@ under `NEW_DIRECTORY/littleworld/`. Run
 `python tools/package_v52_weather.py --verify NEW_DIRECTORY/littleworld`
 to check missing, unlisted, changed files and wet-paint metadata without writing
 to the card. Compare a fresh card or immutable copy: a played card can contain
-local state that was never part of the distribution. Do not publish that state.
+local state that was never part of the distribution. The reserved `device/`
+tree is never packaged or read by the verifier; do not publish local state.
 
 `card-assets.json` describes the **assembled** files (excluding itself), with
 sizes, SHA-256, types, and placement/anchors where defined. It is distinct from
