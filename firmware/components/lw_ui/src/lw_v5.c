@@ -22,6 +22,7 @@
 #include "lw_v51_motion.h"
 #include "lw_v51_room.h"
 #include "lw_v52_weather_icons.h"
+#include "lw_v52_scene_audio.h"
 
 LV_FONT_DECLARE(lw_font_18);
 LV_FONT_DECLARE(lw_font_22);
@@ -58,7 +59,8 @@ static struct {
     lv_obj_t *clock_summary, *backup_detail, *backup_report;
     lv_obj_t *backup_summary, *backup_track, *backup_knob;
     bool backup_request_rejected;
-    unsigned weather_choice;
+    unsigned weather_choice, more_flags;
+    lv_obj_t *more_error;
     lv_obj_t *photo, *caption, *photo_detail, *album_list, *letter_scroll, *viewer_bar;
     lv_obj_t *time, *date, *status, *anniversary, *next, *slider_values[2];
     lv_timer_t *timer;
@@ -83,6 +85,7 @@ static void refresh_data(void);
 static void paint_settings(void);
 static void open_editor(lv_event_t *event);
 static void open_weather(lv_event_t *event);
+static void open_more_settings(lv_event_t *event);
 static void open_wifi_backup(lv_event_t *event);
 static void switch_wifi_backup(lv_event_t *event);
 static void sync_weather(uint32_t seconds);
@@ -135,6 +138,30 @@ static unsigned load_weather(void)
         data[2] == 1 && data[3] <= LW_ENV_ART_COUNT && lw_crc32(data, 4) == le32(data + 4))
         return data[3];
     return 1; /* clear; IP lookup is opt-in */
+}
+
+/* Independent NVS preference record. Existing installs retain the former defaults.
+ * Flags are opt-outs except for the optional Fahrenheit display. */
+enum {
+    MORE_REDUCED = 1, MORE_MUTE_YARD = 2, MORE_NO_AUTOMUSIC = 4, MORE_FAHRENHEIT = 8,
+    MORE_FLAGS_MASK = 15
+};
+
+static unsigned load_more_flags(void)
+{
+    unsigned char data[8];
+    if (read_blob("lwmore", data, sizeof(data)) && data[0] == 'L' && data[1] == 'M' &&
+        data[2] == 1 && data[3] <= MORE_FLAGS_MASK && lw_crc32(data, 4) == le32(data + 4))
+        return data[3];
+    return 0;
+}
+
+static bool save_more_flags(unsigned flags)
+{
+    unsigned char data[8] = {'L', 'M', 1, (unsigned char)flags};
+    const uint32_t crc = lw_crc32(data, 4);
+    for (unsigned i = 0; i < 4; ++i) data[4 + i] = (unsigned char)(crc >> (i * 8));
+    return store_blob("lwmore", data, sizeof(data));
 }
 
 static bool save_preferences(preferences_t prefs)
@@ -963,7 +990,7 @@ static void update_room_music(void)
         (ui.current == LW_V5_HOME || ui.current == LW_V5_COURTYARD) && home->ambient_music;
     const bool allowed = ui.system != NULL && !ui.system->prefs.muted &&
                          ui.system->prefs.volume && ui.blank == NULL;
-    const bool wanted = allowed && (ui.manual_music || (!ui.music_disabled && page_music));
+    const bool wanted = allowed && (ui.manual_music || (!ui.music_disabled && !(ui.more_flags & MORE_NO_AUTOMUSIC) && page_music));
     if (wanted != ui.music_playing && ui.services.music(wanted)) ui.music_playing = wanted;
     if (ui.letter_music != NULL) {
         update_button(ui.letter_music, ui.music_playing ? "关闭音乐" : "播放音乐");
@@ -1156,7 +1183,7 @@ static void paint_page(lw_v5_page_t page)
     ui.viewer_info = NULL;
     ui.viewer_bar_open = false;
     memset(ui.controls, 0, sizeof(ui.controls));
-    ui.weather_summary = ui.weather_detail = ui.weather_error = NULL;
+    ui.weather_summary = ui.weather_detail = ui.weather_error = ui.more_error = NULL;
     ui.clock_summary = ui.backup_detail = ui.backup_report = NULL;
     ui.backup_summary = ui.backup_track = ui.backup_knob = NULL;
     ui.current = page;
@@ -1242,13 +1269,75 @@ static void slider_event(lv_event_t *event)
     }
 }
 
-static lv_obj_t *setting_row(const char *name, const char *value, int x, int y, lw_v5_control_t id,
-                        lv_event_cb_t action, intptr_t data)
+typedef enum {
+    SET_CLOCK, SET_HEART, SET_PHOTOS, SET_MOON, SET_SUN, SET_SPEAKER, SET_FILES,
+    SET_WEATHER, SET_CARD, SET_MORE, SET_INFO, SET_EFFECTS, SET_WIND, SET_MUSIC, SET_TEMP
+} setting_icon_t;
+
+static void setting_icon(lv_obj_t *row, setting_icon_t type, int left, int top)
+{
+    static const uint32_t colors[][2] = {
+        {0xf5e8d9, 0x8a623e}, {0xf2dedb, 0x964c56}, {0xece1ef, 0x76537f},
+        {0xe7e5f1, 0x615b86}, {0xf7e9d0, 0x896128}, {0xf2dfd8, 0x8e5446},
+        {0xe5eae0, 0x567258}, {0xdfeaed, 0x426b76}, {0xece4db, 0x755e4b},
+        {0xf2dfd8, 0x8e5446}, {0xe8e8e6, 0x555e5d}, {0xf6e8d6, 0x8a5e25},
+        {0xe1eae5, 0x456c61}, {0xf0e2ed, 0x7f5071}, {0xf3e0da, 0x915947}
+    };
+    const uint32_t ink = colors[type][1];
+    lv_obj_t *tile = box(row, left, top, 42, 42, colors[type][0], 13);
+    const int x = 8, y = 8;
+    static const lv_point_precise_t clock[] = {{13,2},{20,4},{24,9},{24,17},{20,22},{13,24},{6,22},{2,17},{2,9},{6,4},{13,2}};
+    static const lv_point_precise_t hands[] = {{13,6},{13,13},{18,16}};
+    static const lv_point_precise_t heart[] = {{13,22},{4,14},{2,9},{4,5},{8,4},{13,8},{18,4},{22,5},{24,9},{22,14},{13,22}};
+    static const lv_point_precise_t ray[] = {{13,2},{13,5}}, sun[] = {{13,8},{17,10},{18,14},{15,18},{11,18},{8,14},{9,10},{13,8}};
+    static const lv_point_precise_t side[] = {{2,13},{5,13}}, d1[] = {{4,4},{6,6}}, d2[] = {{20,6},{22,4}},
+        d3[] = {{4,22},{6,20}}, d4[] = {{20,20},{22,22}};
+    static const lv_point_precise_t speaker[] = {{4,10},{8,10},{14,5},{14,21},{8,16},{4,16},{4,10}},
+        waves[] = {{18,9},{20,13},{18,17}}, waves2[] = {{21,5},{24,13},{21,21}};
+    static const lv_point_precise_t folder[] = {{2,8},{2,5},{10,5},{13,8},{24,8},{24,21},{2,21},{2,8}};
+    static const lv_point_precise_t cloud[] = {{6,19},{3,17},{3,14},{6,11},{9,11},{11,7},{16,6},{20,9},{21,12},{24,14},{24,17},{22,19},{6,19}};
+    static const lv_point_precise_t card[] = {{6,3},{16,3},{22,9},{22,23},{5,23},{5,4},{6,3}},
+        pins[] = {{11,5},{11,10},{14,10},{14,5},{17,5},{17,10},{20,10}};
+    static const lv_point_precise_t spark[] = {{13,2},{15,10},{23,13},{15,16},{13,24},{10,16},{2,13},{10,10},{13,2}};
+    static const lv_point_precise_t wind[] = {{2,10},{19,10},{23,7},{21,4},{17,4}},
+        wind_low[] = {{3,15},{20,15},{23,19},{20,22},{16,21}};
+    static const lv_point_precise_t music[] = {{9,20},{9,6},{22,3},{22,17},{17,19},{15,18},{18,15},{22,15}},
+        note[] = {{9,18},{5,18},{3,20},{4,23},{7,22},{9,20}};
+    static const lv_point_precise_t thermo[] = {{10,15},{10,5},{13,3},{16,5},{16,15},{19,18},{18,22},{13,24},{8,22},{7,18},{10,15}},
+        mercury[] = {{13,9},{13,20}};
+    switch (type) {
+    case SET_CLOCK: STROKE(tile,clock,x,y,ink); STROKE(tile,hands,x,y,ink); break;
+    case SET_HEART: STROKE(tile,heart,x,y,ink); break;
+    case SET_PHOTOS: icon(tile,ICON_PHOTO,x,y,ink); break;
+    case SET_MOON: icon(tile,ICON_MOON,x,y,ink); break;
+    case SET_SUN:
+        STROKE(tile,sun,x,y,ink); STROKE(tile,ray,x,y,ink); STROKE(tile,ray,x,y+18,ink);
+        STROKE(tile,side,x,y,ink); STROKE(tile,side,x+18,y,ink);
+        STROKE(tile,d1,x,y,ink); STROKE(tile,d2,x,y,ink);
+        STROKE(tile,d3,x,y,ink); STROKE(tile,d4,x,y,ink); break;
+    case SET_SPEAKER: STROKE(tile,speaker,x,y,ink); STROKE(tile,waves,x,y,ink); STROKE(tile,waves2,x,y,ink); break;
+    case SET_FILES: STROKE(tile,folder,x,y,ink); break;
+    case SET_WEATHER: STROKE(tile,cloud,x,y,ink); break;
+    case SET_CARD: STROKE(tile,card,x,y,ink); STROKE(tile,pins,x,y,ink); break;
+    case SET_MORE: icon(tile,ICON_SETTINGS,x,y,ink); break;
+    case SET_INFO:
+        STROKE(tile,clock,x,y,ink);
+        box(tile,x+12,y+7,3,3,ink,1); box(tile,x+12,y+12,3,7,ink,1); break;
+    case SET_EFFECTS: STROKE(tile,spark,x,y,ink); break;
+    case SET_WIND: STROKE(tile,wind,x,y,ink); STROKE(tile,wind_low,x,y,ink); break;
+    case SET_MUSIC: STROKE(tile,music,x,y,ink); STROKE(tile,note,x,y,ink); break;
+    case SET_TEMP: STROKE(tile,thermo,x,y,ink); STROKE(tile,mercury,x,y,ink); break;
+    }
+}
+
+static lv_obj_t *setting_row(const char *name, const char *value, setting_icon_t glyph,
+                             int x, int y, lw_v5_control_t id, lv_event_cb_t action, intptr_t data)
 {
     lv_obj_t *row = box(ui.page, x, y, 436, 80, PAPER, 2);
-    label(row, name, &lw_font_22, 6, 11, 262, INK);
-    label(row, value, &lw_font_18, 6, 43, 360, SOFT);
-    box(row, 0, 79, 436, 1, LINE, 0);
+    label(row, name, &lw_font_device_22, 60, 11, 320, INK);
+    label(row, value, &lw_font_device_18, 60, 43, 338, SOFT);
+    setting_icon(row, glyph, 6, 16);
+    box(row, 60, 79, 376, 1, LINE, 0);
     if (action != NULL) {
         label(row, ">", &lw_font_22, 410, 25, 22, ROSE);
         lv_obj_set_style_bg_color(row, lv_color_hex(MAT), LV_STATE_PRESSED);
@@ -1262,12 +1351,13 @@ static lv_obj_t *setting_row(const char *name, const char *value, int x, int y, 
 static void setting_slider(const char *title, int y, bool volume)
 {
     lv_obj_t *row = box(ui.page, 548, y, 436, 80, PAPER, 2);
-    label(row, title, &lw_font_22, 6, 11, 250, INK);
-    box(row, 0, 79, 436, 1, LINE, 0);
+    label(row, title, &lw_font_device_22, 60, 11, 250, INK);
+    setting_icon(row, volume ? SET_SPEAKER : SET_SUN, 6, 16);
+    box(row, 60, 79, 376, 1, LINE, 0);
     const bool available = ui.system != NULL && (volume ? ui.system->backend.volume != NULL :
                                                                ui.system->backend.brightness != NULL);
     if (!available) {
-        label(row, "当前不可用", &lw_font_18, 6, 43, 350, SOFT);
+        label(row, "当前不可用", &lw_font_device_18, 60, 43, 338, SOFT);
         return;
     }
     const unsigned value = volume ? ui.system->prefs.volume : ui.system->prefs.brightness;
@@ -1276,8 +1366,8 @@ static void setting_slider(const char *title, int y, bool volume)
     ui.slider_values[volume] = label(row, number, &lw_font_18, 367, 42, 62, ROSE);
     lv_obj_t *slider = lv_slider_create(row);
     ui.controls[volume ? LW_V5_SET_VOLUME : LW_V5_SET_BRIGHTNESS] = slider;
-    lv_obj_set_size(slider, 319, 9);
-    lv_obj_set_pos(slider, 12, 51);
+    lv_obj_set_size(slider, 271, 9);
+    lv_obj_set_pos(slider, 60, 51);
     lv_obj_set_ext_click_area(slider, 15);
     lv_obj_set_style_bg_color(slider, lv_color_hex(LINE), LV_PART_MAIN);
     lv_obj_set_style_bg_color(slider, lv_color_hex(ROSE), LV_PART_INDICATOR);
@@ -1322,18 +1412,18 @@ static void paint_settings(void)
     page_head("设置");
     char value[72];
     setting_value(EDIT_TIME, value);
-    lv_obj_t *clock_row = setting_row("时间与日期", value, 40, 106, LW_V5_SET_TIME,
+    lv_obj_t *clock_row = setting_row("时间与日期", value, SET_CLOCK, 40, 106, LW_V5_SET_TIME,
                 lw_ui_clock_can_set_manual() ? open_editor : NULL, EDIT_TIME);
     ui.clock_summary = lv_obj_get_child(clock_row, 1);
     if (ui.services.persist_status != NULL)
         lv_obj_set_style_text_font(ui.clock_summary, &lw_font_device_18, 0);
 
     setting_value(EDIT_ANNIVERSARY, value);
-    setting_row("纪念日", value, 40, 201, LW_V5_SET_ANNIVERSARY, open_editor, EDIT_ANNIVERSARY);
+    setting_row("纪念日", value, SET_HEART, 40, 201, LW_V5_SET_ANNIVERSARY, open_editor, EDIT_ANNIVERSARY);
     setting_value(EDIT_INTERVAL, value);
-    setting_row("照片轮播", value, 40, 296, LW_V5_SET_INTERVAL, open_editor, EDIT_INTERVAL);
+    setting_row("照片轮播", value, SET_PHOTOS, 40, 296, LW_V5_SET_INTERVAL, open_editor, EDIT_INTERVAL);
     setting_value(EDIT_NIGHT, value);
-    setting_row("夜间模式", value, 40, 391, LW_V5_SET_NIGHT, open_editor, EDIT_NIGHT);
+    setting_row("夜间模式", value, SET_MOON, 40, 391, LW_V5_SET_NIGHT, open_editor, EDIT_NIGHT);
 
     setting_slider("屏幕亮度", 106, false);
     setting_slider("提醒音量", 201, true);
@@ -1344,19 +1434,22 @@ static void paint_settings(void)
     } else {
         strcpy(content, "暂无可用内容");
     }
-    setting_row("内容状态", content, 548, 296, LW_V5_CONTROL_COUNT, NULL, 0);
+    setting_row("内容状态", content, SET_FILES, 548, 296, LW_V5_CONTROL_COUNT, NULL, 0);
     if (ui.home_mode) {
-        setting_row("天气", "", 548, 391, LW_V5_SET_WEATHER, open_weather, 0);
+        setting_row("更多设置", "天气动画 / 声音 / 温度", SET_MORE, 40, 482,
+                    LW_V5_SET_MORE, open_more_settings, 0);
+        setting_row("天气", "", SET_WEATHER, 548, 391, LW_V5_SET_WEATHER, open_weather, 0);
         ui.weather_summary = lv_obj_get_child(ui.controls[LW_V5_SET_WEATHER], 1);
         lv_obj_set_style_text_font(ui.weather_summary, &lw_font_device_18, 0);
         sync_weather(0);
         if (ui.services.wifi_backup_set != NULL && ui.services.persist_status != NULL) {
             lv_obj_t *row = box(ui.page, 548, 482, 436, 80, PAPER, 2);
-            box(row, 0, 79, 436, 1, LINE, 0);
+            box(row, 60, 79, 376, 1, LINE, 0);
             lv_obj_t *details = box(row, 0, 0, 336, 79, PAPER, 2);
             ui.controls[LW_V5_WIFI_BACKUP] = details;
-            label(details, "TF 卡 Wi-Fi 备份", &lw_font_device_22, 6, 11, 266, INK);
-            ui.backup_summary = label(details, "", &lw_font_device_18, 6, 43, 292, SOFT);
+            label(details, "TF 卡 Wi-Fi 备份", &lw_font_device_22, 60, 11, 240, INK);
+            ui.backup_summary = label(details, "", &lw_font_device_18, 60, 43, 242, SOFT);
+            setting_icon(details, SET_CARD, 6, 16);
             label(details, ">", &lw_font_22, 309, 24, 22, ROSE);
             lv_obj_set_style_bg_color(details, lv_color_hex(MAT), LV_STATE_PRESSED);
             lw_v51_motion_press(details);
@@ -1371,9 +1464,9 @@ static void paint_settings(void)
             button_press(toggle, switch_wifi_backup, 0);
         }
     } else {
-        setting_row("关于设备", "Little World 5.0 · Anniversary Edition", 548, 391, LW_V5_CONTROL_COUNT, NULL, 0);
+        setting_row("关于设备", "Little World 5.0 · Anniversary Edition", SET_INFO, 548, 391, LW_V5_CONTROL_COUNT, NULL, 0);
     }
-    ui.status = label(ui.page, "", &lw_font_device_18, 46, 518, 487, ROSE);
+    ui.status = label(ui.page, "", &lw_font_device_18, 100, 570, 800, ROSE);
     sync_persistence();
 }
 
@@ -1392,7 +1485,8 @@ static void sync_weather(uint32_t seconds)
     const lw_env_settings_t settings = {
         .mode = automatic ? LW_ENV_MODE_AUTO : LW_ENV_MODE_MANUAL,
         .manual_art = automatic ? LW_ENV_ART_CLEAR : (lw_env_art_t)(ui.weather_choice - 1),
-        .quality = LW_ENV_QUALITY_FULL, .night = night
+        .quality = ui.more_flags & MORE_REDUCED ? LW_ENV_QUALITY_REDUCED : LW_ENV_QUALITY_FULL,
+        .night = night
     };
     lw_weather_snapshot_t current = {0};
     if (automatic) lw_weather_get(&current);
@@ -1410,8 +1504,10 @@ static void sync_weather(uint32_t seconds)
         snprintf(info, sizeof(info), "手动：%s", weather_choices[ui.weather_choice]);
     } else if (input.valid) {
         const char *condition = weather_conditions[lw_env_sky_from_wmo(current.weather_code)];
-        snprintf(info, sizeof(info), "%s · %s  %.0f C%s",
-                 current.city[0] ? current.city : "本地", condition, (double)current.temperature_c,
+        const bool fahr = (ui.more_flags & MORE_FAHRENHEIT) != 0;
+        const double temp = fahr ? (double)current.temperature_c * 1.8 + 32.0 : (double)current.temperature_c;
+        snprintf(info, sizeof(info), "%s · %s  %.0f %c%s",
+                 current.city[0] ? current.city : "本地", condition, temp, fahr ? 'F' : 'C',
                  current.online && current.status == LW_WEATHER_READY ? "" : " · 上次数据");
     } else {
         const char *reason;
@@ -1432,11 +1528,80 @@ static void sync_weather(uint32_t seconds)
 static void close_device_panel(lv_event_t *event)
 {
     (void)event;
-    ui.weather_detail = ui.weather_error = ui.backup_detail = ui.backup_report = NULL;
+    ui.weather_detail = ui.weather_error = ui.backup_detail = ui.backup_report = ui.more_error = NULL;
+    for (unsigned i = LW_V5_MORE_EFFECTS; i <= LW_V5_MORE_TEMPERATURE; ++i) ui.controls[i] = NULL;
     for (unsigned i = LW_V5_WEATHER_AUTO; i <= LW_V5_WEATHER_STORM; ++i) ui.controls[i] = NULL;
     ui.controls[LW_V5_CANCEL] = NULL;
     ui.controls[LW_V5_WIFI_BACKUP_TOGGLE] = ui.controls[LW_V5_WIFI_BACKUP_RETRY] = NULL;
     dismiss_sheet();
+}
+
+static const struct {
+    const char *title, *caption, *base, *alternate;
+    setting_icon_t glyph;
+    unsigned flag;
+} more_choices[] = {
+    {"天气动画", "风动、雨和天气细节", "完整", "轻量", SET_EFFECTS, MORE_REDUCED},
+    {"庭院音效", "风声、雨声和雷声", "开启", "关闭", SET_WIND, MORE_MUTE_YARD},
+    {"音乐自动播放", "不影响手动播放", "开启", "关闭", SET_MUSIC, MORE_NO_AUTOMUSIC},
+    {"温度单位", "用于自动天气", "C", "F", SET_TEMP, MORE_FAHRENHEIT},
+};
+
+static void refresh_more(void)
+{
+    for (unsigned i = 0; i < ARRAY_COUNT(more_choices); ++i) {
+        lv_obj_t *button = ui.controls[LW_V5_MORE_EFFECTS + i];
+        if (!button) continue;
+        const bool alt = (ui.more_flags & more_choices[i].flag) != 0;
+        update_button(button, alt ? more_choices[i].alternate : more_choices[i].base);
+        if (alt) lv_obj_add_state(button, LV_STATE_CHECKED);
+        else lv_obj_remove_state(button, LV_STATE_CHECKED);
+    }
+}
+
+static void choose_more(lv_event_t *event)
+{
+    const unsigned i = (unsigned)(intptr_t)lv_event_get_user_data(event);
+    if (i >= ARRAY_COUNT(more_choices)) return;
+    const unsigned requested = ui.more_flags ^ more_choices[i].flag;
+    if (!save_more_flags(requested)) {
+        update_label(ui.more_error, "设置未能保存");
+        return;
+    }
+    ui.more_flags = requested;
+    update_label(ui.more_error, "");
+    lw_v52_scene_audio_set_enabled(!(ui.more_flags & MORE_MUTE_YARD));
+    sync_weather(0);
+    update_room_music();
+    refresh_more();
+}
+
+static void open_more_settings(lv_event_t *event)
+{
+    if (ui.overlay != NULL) return;
+    ui.overlay = box(ui.page, 0, 0, WIDTH, HEIGHT, INK, 0);
+    lv_obj_set_style_bg_opa(ui.overlay, LV_OPA_40, 0);
+    lv_obj_add_flag(ui.overlay, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_t *panel = box(ui.overlay, 104, 45, 816, 510, SHEET, 30);
+    label(panel, "更多设置", &lw_font_28, 34, 24, 700, INK);
+    for (unsigned i = 0; i < ARRAY_COUNT(more_choices); ++i) {
+        const int y = 84 + (int)i * 82;
+        lv_obj_t *row = box(panel, 34, y, 748, 71, 0xf3ece4, 20);
+        setting_icon(row, more_choices[i].glyph, 14, 14);
+        label(row, more_choices[i].title, &lw_font_device_22, 68, 10, 495, INK);
+        label(row, more_choices[i].caption, &lw_font_device_18, 68, 39, 490, SOFT);
+        lv_obj_t *toggle = button(row, "", 576, 12, 154, 47, MAT, INK, choose_more, i);
+        lv_obj_set_style_text_font(lv_obj_get_child(toggle, 0), &lw_font_device_22, 0);
+        lv_obj_set_style_radius(toggle, 24, 0);
+        lv_obj_set_style_bg_color(toggle, lv_color_hex(0xeedbd4), LV_STATE_CHECKED);
+        lv_obj_set_style_bg_color(toggle, lv_color_hex(0xe9cfc6), LV_STATE_CHECKED | LV_STATE_PRESSED);
+        ui.controls[LW_V5_MORE_EFFECTS + i] = toggle;
+    }
+    ui.more_error = label(panel, "", &lw_font_device_18, 34, 454, 520, ROSE);
+    ui.controls[LW_V5_CANCEL] = button(panel, "返回", 628, 431, 154, 48, MAT, INK, close_device_panel, 0);
+    lv_obj_set_style_radius(ui.controls[LW_V5_CANCEL], 24, 0);
+    refresh_more();
+    enter_sheet(panel, event);
 }
 
 static void weather_icon_offset(void *object, int32_t y)
@@ -1878,6 +2043,8 @@ static bool start(lw_system_t *system, const char *resource_root, bool home_mode
     load_preferences();
     if (home_mode) {
         ui.weather_choice = load_weather();
+        ui.more_flags = load_more_flags();
+        lw_v52_scene_audio_set_enabled(!(ui.more_flags & MORE_MUTE_YARD));
         lw_env_neutral(lw_environment_shared());
         lw_weather_set_enabled(ui.weather_choice == 0);
         sync_weather(1);

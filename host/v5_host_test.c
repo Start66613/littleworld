@@ -1651,6 +1651,40 @@ int v52_host_weather_test(const char *root, const char *out)
     expect(world->art == LW_ENV_ART_RAIN && world->wind_dir_deg == 190 &&
            has_label(lw_v5_root(), "Xiangtan · 雨天  12 C"), "fresh observation becomes shared weather");
 
+    expect(glyphs_available(&lw_font_device_22, "温度单位音乐自动播放庭院音效天气动画完整轻量开启关闭") &&
+           glyphs_available(&lw_font_device_18, "风动、雨和天气细节风声、雨声和雷声不影响手动播放用于自动天气"),
+           "more settings labels have actual CJK glyphs");
+    screenshot(out, "settings-with-icons");
+    control(LW_V5_SET_MORE);
+    v5_host_test_advance(200);
+    expect(has_label(lw_v5_root(), "更多设置") && has_label(lw_v5_root(), "完整"),
+           "more settings displays the unchanged full-quality defaults");
+    control(LW_V5_MORE_EFFECTS);
+    control(LW_V5_MORE_AMBIENCE);
+    control(LW_V5_MORE_MUSIC);
+    control(LW_V5_MORE_TEMPERATURE);
+    expect(world->quality == LW_ENV_QUALITY_REDUCED && has_label(lw_v5_root(), "轻量") &&
+           has_label(lw_v5_root(), "Xiangtan · 雨天  54 F"),
+           "weather detail and displayed Fahrenheit apply without changing the weather");
+    const lw_v5_control_t more_ids[] = {LW_V5_MORE_EFFECTS, LW_V5_MORE_AMBIENCE, LW_V5_MORE_MUSIC,
+                                       LW_V5_MORE_TEMPERATURE};
+    for (unsigned i = 0; i < sizeof(more_ids) / sizeof(more_ids[0]); ++i)
+        expect(lv_obj_has_state(lw_v5_control(more_ids[i]), LV_STATE_CHECKED), "additional option is active");
+    screenshot(out, "more-settings");
+    expect(v5_host_restart(root), "restart with optional settings saved");
+    lw_v5_show(LW_V5_SETTINGS);
+    control(LW_V5_SET_MORE);
+    expect(world->quality == LW_ENV_QUALITY_REDUCED && has_label(lw_v5_root(), "轻量"),
+           "rendering detail survives restart");
+    for (unsigned i = 0; i < sizeof(more_ids) / sizeof(more_ids[0]); ++i) {
+        expect(lv_obj_has_state(lw_v5_control(more_ids[i]), LV_STATE_CHECKED), "extra preference survives restart");
+        control(more_ids[i]);
+    }
+    control(LW_V5_CANCEL);
+    expect(world->quality == LW_ENV_QUALITY_FULL &&
+           has_label(lw_v5_root(), "Xiangtan · 雨天  12 C"),
+           "default visual detail and Celsius can be restored");
+
     control(LW_V5_SET_WEATHER);
     control(LW_V5_WEATHER_STORM);
     control(LW_V5_CANCEL);

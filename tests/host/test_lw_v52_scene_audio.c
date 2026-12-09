@@ -102,6 +102,18 @@ int main(void)
     assert(birds == 3);
     lw_v52_scene_audio_stop();
     assert(ambience[0] == '\0' && stops == 2);
+    env = (lw_env_state_t){.art = LW_ENV_ART_STORM, .quality = LW_ENV_QUALITY_FULL,
+                           .thunder_level = 100, .puddles = 500};
+    lw_v52_scene_audio_tick(&env, true, 400100000u);
+    assert(strcmp(ambience, "rain") == 0 && thunder == 3);
+    lw_v52_scene_audio_set_enabled(false);
+    tick(&env, true, 400101000u, 22000u);
+    lw_v52_scene_audio_puddle(true, 400124000u);
+    assert(ambience[0] == '\0' && stops == 3 && thunder == 3 && splash == 1);
+    lw_v52_scene_audio_set_enabled(true);
+    lw_v52_scene_audio_tick(&env, true, 400125000u);
+    assert(strcmp(ambience, "rain") == 0 && thunder == 4);
+    lw_v52_scene_audio_stop();
     puts("v52 audio: transitions, daylight birds, rain drip, cooldowns, timer wrap and stop");
     return 0;
 }

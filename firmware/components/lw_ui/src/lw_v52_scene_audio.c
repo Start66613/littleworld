@@ -12,6 +12,7 @@ static struct {
     unsigned detail;
     bool active, full, wet, standing_water, has_detail, has_puddle, has_thunder, struck;
 } sound;
+static bool user_enabled = true;
 
 static uint32_t delay_seconds(unsigned detail, bool first)
 {
@@ -40,7 +41,7 @@ void lw_v52_scene_audio_tick(const lw_env_state_t *env, bool night, uint32_t now
     sound.wet = art == LW_ENV_ART_RAIN || art == LW_ENV_ART_STORM;
     sound.full = !env || env->quality == LW_ENV_QUALITY_FULL;
     sound.standing_water = env && env->puddles >= 100u;
-    const bool enabled = !env || env->quality != LW_ENV_QUALITY_OFF;
+    const bool enabled = user_enabled && (!env || env->quality != LW_ENV_QUALITY_OFF);
     if (!enabled) {
         if (sound.active) lw_v52_scene_audio_stop();
         return;
@@ -94,4 +95,10 @@ void lw_v52_scene_audio_stop(void)
 {
     lw_sfx_stop_loop();
     memset(&sound, 0, sizeof(sound));
+}
+
+void lw_v52_scene_audio_set_enabled(bool enabled)
+{
+    user_enabled = enabled;
+    if (!enabled && sound.active) lw_v52_scene_audio_stop();
 }
