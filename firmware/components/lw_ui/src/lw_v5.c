@@ -50,6 +50,8 @@ typedef enum { EDIT_TIME, EDIT_ANNIVERSARY, EDIT_INTERVAL, EDIT_NIGHT } edit_kin
 static struct {
     lv_obj_t *root, *page, *overlay, *blank, *letter_music, *controls[LW_V5_CONTROL_COUNT];
     lv_obj_t *weather_summary, *weather_detail;
+    lv_obj_t *clock_summary, *backup_detail, *backup_report;
+    bool backup_request_rejected;
     unsigned weather_choice;
     lv_obj_t *photo, *caption, *photo_detail, *album_list, *letter_scroll, *viewer_bar;
     lv_obj_t *time, *date, *status, *anniversary, *next, *slider_values[2];
@@ -77,6 +79,7 @@ static void open_editor(lv_event_t *event);
 static void open_weather(lv_event_t *event);
 static void open_wifi_backup(lv_event_t *event);
 static void sync_weather(uint32_t seconds);
+static void sync_persistence(void);
 static void change_backlight(bool night);
 static void update_room_music(void);
 static void toggle_room_music(void);
@@ -1028,6 +1031,7 @@ static void tick(lv_timer_t *timer)
     effect_audio_policy();
     if (ui.home_mode) {
         sync_weather(1);
+        sync_persistence();
         update_room_music();
         lw_v51_controls_refresh();
         if (!ui.room_mounted) (void)lw_v5_photos_wall_take();
@@ -1084,6 +1088,7 @@ static void paint_page(lw_v5_page_t page)
     ui.time = ui.date = ui.status = ui.anniversary = ui.next = ui.overlay = ui.letter_music = NULL;
     memset(ui.controls, 0, sizeof(ui.controls));
     ui.weather_summary = ui.weather_detail = NULL;
+    ui.clock_summary = ui.backup_detail = ui.backup_report = NULL;
     ui.current = page;
     if (ui.home_mode) sync_weather(0);
     ui.page = box(ui.root, 0, 0, WIDTH, HEIGHT,
@@ -1167,7 +1172,7 @@ static void slider_event(lv_event_t *event)
     }
 }
 
-static void setting_row(const char *name, const char *value, int x, int y, lw_v5_control_t id,
+static lv_obj_t *setting_row(const char *name, const char *value, int x, int y, lw_v5_control_t id,
                         lv_event_cb_t action, intptr_t data)
 {
     lv_obj_t *row = box(ui.page, x, y, 436, 80, PAPER, 2);
@@ -1180,6 +1185,7 @@ static void setting_row(const char *name, const char *value, int x, int y, lw_v5
         button_press(row, action, data);
         if (id < LW_V5_CONTROL_COUNT) ui.controls[id] = row;
     }
+    return row;
 }
 
 static void setting_slider(const char *title, int y, bool volume)
@@ -1220,8 +1226,11 @@ static void paint_settings(void)
     char clock_text[72] = "请确认本地时间";
     if (present) snprintf(clock_text, sizeof(clock_text), "%04d-%02u-%02u     %02u:%02u",
                           clock.year, clock.month, clock.day, clock.hour, clock.minute);
-    setting_row("时间与日期", clock_text, 40, 106, LW_V5_SET_TIME,
+    lv_obj_t *clock_row = setting_row("时间与日期", clock_text, 40, 106, LW_V5_SET_TIME,
                 lw_ui_clock_can_set_manual() ? open_editor : NULL, EDIT_TIME);
+    ui.clock_summary = lv_obj_get_child(clock_row, 1);
+    if (ui.services.persist_status != NULL)
+        lv_obj_set_style_text_font(ui.clock_summary, &lw_font_device_18, 0);
 
     char anniversary[42] = "尚未设置";
     const lw_date_t date = anniversary_date();
@@ -1252,7 +1261,7 @@ static void paint_settings(void)
         ui.weather_summary = lv_obj_get_child(ui.controls[LW_V5_SET_WEATHER], 1);
         lv_obj_set_style_text_font(ui.weather_summary, &lw_font_device_18, 0);
         sync_weather(0);
-        if (ui.services.wifi_backup_set != NULL && ui.services.wifi_backup_get != NULL) {
+        if (ui.services.wifi_backup_set != NULL && ui.services.persist_status != NULL) {
             ui.controls[LW_V5_WIFI_BACKUP] = button(ui.page, "TF 卡 Wi-Fi 备份",
                 548, 495, 436, 52, MAT, INK, open_wifi_backup, 0);
             lv_obj_set_style_text_font(lv_obj_get_child(ui.controls[LW_V5_WIFI_BACKUP], 0),
@@ -1262,6 +1271,7 @@ static void paint_settings(void)
         setting_row("关于设备", "Little World 5.0 · Anniversary Edition", 548, 391, LW_V5_CONTROL_COUNT, NULL, 0);
     }
     ui.status = label(ui.page, "", &lw_font_device_18, 46, 518, 487, ROSE);
+    sync_persistence();
 }
 
 static const char *const weather_choices[] = {"自动天气", "晴天", "多云", "阴天", "雨天", "雷雨"};
@@ -1318,10 +1328,10 @@ static void sync_weather(uint32_t seconds)
 static void close_device_panel(lv_event_t *event)
 {
     (void)event;
-    ui.weather_detail = NULL;
+    ui.weather_detail = ui.backup_detail = ui.backup_report = NULL;
     for (unsigned i = LW_V5_WEATHER_AUTO; i <= LW_V5_WEATHER_STORM; ++i) ui.controls[i] = NULL;
     ui.controls[LW_V5_CANCEL] = NULL;
-    ui.controls[LW_V5_WIFI_BACKUP_TOGGLE] = NULL;
+    ui.controls[LW_V5_WIFI_BACKUP_TOGGLE] = ui.controls[LW_V5_WIFI_BACKUP_RETRY] = NULL;
     lv_obj_delete(ui.overlay);
     ui.overlay = NULL;
 }
@@ -1367,35 +1377,107 @@ static void open_weather(lv_event_t *event)
     sync_weather(0);
 }
 
+static const char *persist_text(lw_persist_result_t value)
+{
+    switch (value) {
+    case LW_PERSIST_PENDING: return "保存中";
+    case LW_PERSIST_OK: return "已保存";
+    case LW_PERSIST_FAILED: return "保存失败";
+    case LW_PERSIST_OFF: return "未开启";
+    case LW_PERSIST_NO_CARD: return "无 TF 卡";
+    default: return "无记录";
+    }
+}
+
+static void sync_persistence(void)
+{
+    if (ui.services.persist_status == NULL || ui.current != LW_V5_SETTINGS) return;
+    const lw_persist_status_t status = ui.services.persist_status();
+    if (ui.clock_summary != NULL) {
+        char text[96];
+        lw_ui_clock_t clock;
+        if (lw_ui_clock_read(&clock) && clock.source != LW_DAY_SOURCE_DEMO) {
+            const char *suffix = status.clock_tf == LW_PERSIST_EMPTY ? (clock.trusted ? "" : " · 待校时") :
+                status.clock_tf == LW_PERSIST_PENDING ? " · 写卡中" :
+                status.clock_tf == LW_PERSIST_OK ? " · 已存卡" :
+                status.clock_tf == LW_PERSIST_NO_CARD ? " · 无 TF 卡" : " · 写卡失败";
+            snprintf(text, sizeof(text), "%04d-%02u-%02u  %02u:%02u%s", clock.year,
+                     clock.month, clock.day, clock.hour, clock.minute, suffix);
+        } else snprintf(text, sizeof(text), "请确认本地时间");
+        update_label(ui.clock_summary, text);
+    }
+    if (ui.backup_detail == NULL) return;
+    char detail[96];
+    snprintf(detail, sizeof(detail), "机身：%s    TF 卡：%s",
+             persist_text(status.wifi_nvs), persist_text(status.wifi_tf));
+    update_label(ui.backup_detail, detail);
+    const bool pending = status.wifi_policy == LW_PERSIST_PENDING;
+    const char *report = ui.backup_request_rejected ? "当前无法保存，请重试" :
+        pending ? "正在更新备份设置" :
+        status.wifi_policy == LW_PERSIST_FAILED ? "未完成，请检查原来的 TF 卡再重试" :
+        status.wifi_backup_enabled ? "备份已开启" : "备份未开启";
+    update_label(ui.backup_report, report);
+    lv_obj_t *toggle = ui.controls[LW_V5_WIFI_BACKUP_TOGGLE];
+    if (toggle != NULL) {
+        update_label(lv_obj_get_child(toggle, 0), status.wifi_backup_enabled ? "关闭备份" : "开启备份");
+        if (pending) lv_obj_add_state(toggle, LV_STATE_DISABLED);
+        else lv_obj_remove_state(toggle, LV_STATE_DISABLED);
+    }
+    lv_obj_t *retry = ui.controls[LW_V5_WIFI_BACKUP_RETRY];
+    if (retry != NULL) {
+        /* Retrying from NVS is safe only when it contains the current,
+         * DHCP-confirmed credential. Otherwise ask the user to reconnect. */
+        if (status.wifi_backup_enabled && !pending && status.wifi_nvs == LW_PERSIST_OK &&
+            (status.wifi_tf == LW_PERSIST_FAILED || status.wifi_tf == LW_PERSIST_NO_CARD))
+            lv_obj_remove_flag(retry, LV_OBJ_FLAG_HIDDEN);
+        else lv_obj_add_flag(retry, LV_OBJ_FLAG_HIDDEN);
+    }
+}
+
 static void toggle_wifi_backup(lv_event_t *event)
 {
-    const bool next = !ui.services.wifi_backup_get();
-    const bool saved = ui.services.wifi_backup_set(next);
-    close_device_panel(event);
-    update_label(ui.status, saved ? (next ? "TF 卡 Wi-Fi 备份已开启" : "TF 卡 Wi-Fi 备份已关闭") :
-                                    "备份设置未保存，请检查 TF 卡");
+    (void)event;
+    const lw_persist_status_t status = ui.services.persist_status();
+    if (status.wifi_policy == LW_PERSIST_PENDING) return;
+    ui.backup_request_rejected = !ui.services.wifi_backup_set(!status.wifi_backup_enabled);
+    sync_persistence();
+}
+
+static void retry_wifi_backup(lv_event_t *event)
+{
+    (void)event;
+    ui.backup_request_rejected = !ui.services.wifi_backup_retry();
+    sync_persistence();
 }
 
 static void open_wifi_backup(lv_event_t *event)
 {
     (void)event;
-    if (ui.overlay != NULL || ui.services.wifi_backup_set == NULL || ui.services.wifi_backup_get == NULL) return;
+    if (ui.overlay != NULL || ui.services.wifi_backup_set == NULL || ui.services.persist_status == NULL) return;
+    ui.backup_request_rejected = false;
     ui.overlay = box(ui.page, 0, 0, WIDTH, HEIGHT, INK, 0);
     lv_obj_set_style_bg_opa(ui.overlay, LV_OPA_40, 0);
     lv_obj_add_flag(ui.overlay, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_t *panel = box(ui.overlay, 105, 92, 814, 416, SHEET, 8);
-    const bool enabled = ui.services.wifi_backup_get();
     label(panel, "TF 卡 Wi-Fi 备份", &lw_font_device_22, 35, 25, 710, INK);
-    label(panel, enabled ? "当前已开启" : "当前未开启", &lw_font_device_22, 35, 83, 710, ROSE);
+    ui.backup_detail = label(panel, "", &lw_font_device_22, 35, 83, 710, ROSE);
     label(panel, "启用后，TF 卡保存最近一次成功连接的 Wi-Fi。", &lw_font_device_22, 35, 139, 740, INK);
     label(panel, "密码以明文储存，拿到卡的人可以查看。", &lw_font_device_22, 35, 183, 740, ROSE);
     label(panel, "仅在你专用的 TF 卡上开启，不要分享备份文件。", &lw_font_device_18, 35, 228, 740, SOFT);
+    ui.backup_report = label(panel, "", &lw_font_device_18, 35, 275, 740, ROSE);
     ui.controls[LW_V5_CANCEL] = button(panel, "返回", 441, 322, 134, 55, MAT, INK,
                                        close_device_panel, 0);
-    ui.controls[LW_V5_WIFI_BACKUP_TOGGLE] = button(panel, enabled ? "关闭备份" : "开启备份",
-        592, 322, 187, 55, ROSE, SHEET, toggle_wifi_backup, 0);
+    ui.controls[LW_V5_WIFI_BACKUP_TOGGLE] = button(panel, "", 592, 322, 187, 55,
+        ROSE, SHEET, toggle_wifi_backup, 0);
     lv_obj_set_style_text_font(lv_obj_get_child(ui.controls[LW_V5_WIFI_BACKUP_TOGGLE], 0),
                                &lw_font_device_22, 0);
+    if (ui.services.wifi_backup_retry != NULL) {
+        ui.controls[LW_V5_WIFI_BACKUP_RETRY] = button(panel, "重试备份", 35, 322, 187, 55,
+            MAT, INK, retry_wifi_backup, 0);
+        lv_obj_set_style_text_font(lv_obj_get_child(ui.controls[LW_V5_WIFI_BACKUP_RETRY], 0),
+                                   &lw_font_device_22, 0);
+    }
+    sync_persistence();
 }
 
 static struct {
@@ -1453,7 +1535,7 @@ static void finish_editor(lv_event_t *event)
         bool saved;
         if (edit.kind == EDIT_TIME) {
             saved = lw_ui_clock_set_manual(edit.date, edit.hour, edit.minute);
-            if (saved) {
+            if (saved && ui.services.persist_status == NULL) {
                 const unsigned char draft[] = {1, (unsigned char)edit.date.year, (unsigned char)(edit.date.year >> 8),
                     (unsigned char)edit.date.month, (unsigned char)edit.date.day,
                     (unsigned char)edit.hour, (unsigned char)edit.minute};
@@ -1502,7 +1584,7 @@ static void editor_date_from_clock(void)
     }
     if (lw_date_valid(edit.date)) return;
     unsigned char draft[7];
-    if (read_blob("lwclockdraft", draft, sizeof(draft)) && draft[0] == 1 && draft[5] < 24 && draft[6] < 60) {
+    if (ui.services.persist_status == NULL && read_blob("lwclockdraft", draft, sizeof(draft)) && draft[0] == 1 && draft[5] < 24 && draft[6] < 60) {
         edit.date = (lw_date_t){draft[1] | (draft[2] << 8), draft[3], draft[4]};
         edit.hour = draft[5];
         edit.minute = draft[6];
@@ -1575,6 +1657,7 @@ static bool start(lw_system_t *system, const char *resource_root, bool home_mode
     ui.courtyard_available = home_mode && lw_v51_courtyard_available(resource_root);
     if (services != NULL) ui.services = *services;
     control_hooks.sync_time = ui.services.sync_time;
+    control_hooks.persist_status = ui.services.persist_status;
     ui.viewer_return = LW_V5_HOME;
     ui.root = box(lv_screen_active(), 0, 0, WIDTH, HEIGHT, PAPER, 0);
     load_preferences();

@@ -6,7 +6,7 @@
 #include <stdint.h>
 
 /* Set once at boot with the confirmed /littleworld resource directory, or
- * NULL on card-free/recovery boot. Only call from the UI/boot owner thread. */
+ * NULL on card-free/recovery boot. Never change the mount on a live worker. */
 void lw_device_tf_mount(const char *root);
 bool lw_device_tf_mounted(void);
 

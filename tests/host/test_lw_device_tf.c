@@ -2,12 +2,16 @@
  * SPDX-License-Identifier: MIT */
 #define _POSIX_C_SOURCE 200809L
 #include <assert.h>
+#include <pthread.h>
+#include <stdatomic.h>
+#include <time.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
 #include "lw_device_tf.h"
+#include "lw_device_persist.h"
 #include "lw_time_boot.h"
 #include "lw_wifi_store.h"
 #include "nvs.h"
@@ -17,6 +21,24 @@ static size_t nvs_len;
 static uint8_t bound[LW_TF_CARD_ID_BYTES];
 static unsigned bound_len;
 static uint32_t ms;
+static bool fail_nvs_save, fail_nvs_bind;
+static atomic_bool slow_fsync, at_fsync, release_fsync;
+
+static void nap(void)
+{
+    const struct timespec wait = {.tv_nsec = 2L * 1000L * 1000L};
+    nanosleep(&wait, NULL);
+}
+
+int __real_fsync(int fd);
+int __wrap_fsync(int fd)
+{
+    if (atomic_load(&slow_fsync)) {
+        atomic_store(&at_fsync, true);
+        while (!atomic_load(&release_fsync)) nap();
+    }
+    return __real_fsync(fd);
+}
 
 static void erase_nvs(void)
 {
@@ -59,10 +81,12 @@ esp_err_t nvs_set_blob(nvs_handle_t handle, const char *key, const void *value, 
 {
     assert(handle == 1 && (!strcmp(key, "network") || !strcmp(key, "tf_card")));
     if (!strcmp(key, "tf_card")) {
+        if (fail_nvs_bind) return ESP_FAIL;
         assert(length == sizeof(bound));
         memcpy(bound, value, length);
         bound_len = length;
     } else {
+        if (fail_nvs_save) return ESP_FAIL;
         assert(length <= sizeof(nvs_record));
         memcpy(nvs_record, value, length);
         nvs_len = length;
@@ -170,10 +194,12 @@ static void wifi(const char *root)
 static void clock_restore(void)
 {
     lw_time_boot_init();
+    assert(lw_device_persist_start());
     struct tm tm;
     assert(!lw_time_boot_get_tm(&tm));
     assert(lw_time_boot_set_manual((lw_date_t){2026, 12, 9}, 15, 26));
     assert(lw_time_boot_get_tm(&tm) && tm.tm_hour == 15 && tm.tm_min == 26);
+    assert(lw_device_persist_test_step());
     ms = 0;
     lw_time_boot_init();
     const lw_day_t *day = lw_time_boot_day();
@@ -190,12 +216,101 @@ static void clock_restore(void)
     lw_time_boot_update(&status, ms);
     assert(lw_time_boot_get_tm(&tm));
     assert(day->trusted && !day->stale && !day->snapshot && day->tz_offset_min == 345);
+    assert(lw_device_persist_test_step());
     ms = 0;
     lw_time_boot_init();
     assert(lw_time_boot_day()->tz_offset_min == 345 && lw_time_boot_day()->snapshot);
     assert(!lw_time_boot_get_tm(&tm));
     assert(lw_time_boot_set_manual((lw_date_t){2026, 12, 10}, 7, 48));
     assert(lw_time_boot_get_tm(&tm) && tm.tm_hour == 7 && tm.tm_min == 48);
+    assert(lw_device_persist_test_step());
+}
+
+static void *run_slow_worker(void *ignored)
+{
+    (void)ignored;
+    assert(lw_device_persist_test_step());
+    return NULL;
+}
+
+static void async_save_and_failure(const char *root)
+{
+    uint8_t card[LW_TF_CARD_ID_BYTES];
+    char ssid[LW_WIFI_SSID_MAX], password[LW_WIFI_PASS_MAX];
+    char path0[512], path1[512];
+    assert(snprintf(path0, sizeof(path0), "%s/device/WIFI0.LW", root) > 0);
+    assert(snprintf(path1, sizeof(path1), "%s/device/WIFI1.LW", root) > 0);
+    assert(lw_device_persist_save_wifi("Sandbox network", "synthetic-pass-1"));
+    assert(lw_device_persist_status().wifi_nvs == LW_PERSIST_PENDING && !nvs_len);
+    assert(lw_device_persist_test_step());
+    assert(lw_device_persist_status().wifi_nvs == LW_PERSIST_OK);
+    assert(lw_device_persist_set_wifi_backup(true));
+    assert(lw_device_persist_status().wifi_policy == LW_PERSIST_PENDING && !lw_device_tf_wifi_get_id(card));
+    assert(lw_device_persist_test_step());
+    assert(lw_device_persist_status().wifi_tf == LW_PERSIST_OK && lw_device_tf_wifi_get_id(card));
+
+    /* Obstruct the next slot without relying on file permissions under root. */
+    assert(access(path0, F_OK) == 0 && mkdir(path1, 0700) == 0);
+    assert(lw_device_persist_save_wifi("New sandbox", "synthetic-pass-2"));
+    assert(lw_device_persist_test_step());
+    lw_persist_status_t status = lw_device_persist_status();
+    assert(status.wifi_nvs == LW_PERSIST_OK && status.wifi_tf == LW_PERSIST_FAILED &&
+           status.wifi_backup_enabled && access(path0, F_OK) == 0);
+    assert(rmdir(path1) == 0);
+    assert(lw_device_persist_retry_wifi_backup() && lw_device_persist_test_step());
+    assert(lw_device_persist_status().wifi_tf == LW_PERSIST_OK && access(path0, F_OK) != 0);
+
+    fail_nvs_save = true;
+    assert(lw_device_persist_save_wifi("Should not replace", "synthetic-failure"));
+    assert(lw_device_persist_test_step());
+    status = lw_device_persist_status();
+    assert(status.wifi_nvs == LW_PERSIST_FAILED && status.wifi_tf == LW_PERSIST_FAILED);
+    fail_nvs_save = false;
+    assert(lw_wifi_store_load(ssid, sizeof(ssid), password, sizeof(password)) && !strcmp(ssid, "New sandbox"));
+
+    /* While blocked in a real TF fsync, the owner can make UI progress,
+     * submit another time snapshot and queue forget behind the in-flight save. */
+    assert(lw_device_persist_save_wifi("Inflight sandbox", "synthetic-pass-3"));
+    atomic_store(&slow_fsync, true);
+    pthread_t worker;
+    assert(pthread_create(&worker, NULL, run_slow_worker, NULL) == 0);
+    for (unsigned i = 0; !atomic_load(&at_fsync) && i < 500; ++i) nap();
+    assert(atomic_load(&at_fsync));
+    assert(lw_device_persist_status().wifi_nvs == LW_PERSIST_PENDING);
+    assert(lw_device_persist_forget_wifi() && lw_device_persist_status().wifi_forget == LW_PERSIST_PENDING);
+    assert(lw_time_boot_set_manual((lw_date_t){2026, 12, 10}, 10, 01));
+    assert(lw_time_boot_set_manual((lw_date_t){2026, 12, 10}, 10, 02));
+    assert(lw_device_persist_status().clock_tf == LW_PERSIST_PENDING);
+    struct tm tm;
+    assert(lw_time_boot_get_tm(&tm) && tm.tm_hour == 10 && tm.tm_min == 2);
+    atomic_store(&release_fsync, true);
+    assert(pthread_join(worker, NULL) == 0);
+    atomic_store(&slow_fsync, false);
+    assert(lw_device_persist_test_step() && lw_device_persist_status().wifi_forget == LW_PERSIST_OK);
+    assert(lw_device_persist_test_step() && lw_device_persist_status().clock_tf == LW_PERSIST_OK);
+    assert(!lw_device_persist_test_step()); /* consecutive clock edits are coalesced */
+    assert(!lw_wifi_store_load(ssid, sizeof(ssid), password, sizeof(password)));
+    erase_nvs();
+    mount(root);
+    assert(!lw_wifi_store_load(ssid, sizeof(ssid), password, sizeof(password)));
+    assert(nvs_len == 0);
+}
+
+static void failed_bind_still_forgets(const char *root)
+{
+    assert(lw_wifi_store_save("Imported sandbox", "synthetic-import"));
+    assert(lw_wifi_store_tf_set_enabled(true));
+    erase_nvs();
+    mount(root);
+    fail_nvs_bind = true;
+    char ssid[LW_WIFI_SSID_MAX], password[LW_WIFI_PASS_MAX];
+    assert(lw_wifi_store_load(ssid, sizeof(ssid), password, sizeof(password)));
+    assert(lw_wifi_store_status().nvs == LW_PERSIST_FAILED && !nvs_len && !bound_len);
+    assert(lw_wifi_store_erase());
+    fail_nvs_bind = false;
+    erase_nvs();
+    mount(root);
+    assert(!lw_wifi_store_load(ssid, sizeof(ssid), password, sizeof(password)));
 }
 
 int main(int argc, char **argv)
@@ -205,6 +320,8 @@ int main(int argc, char **argv)
     slot_integrity(argv[1]);
     wifi(argv[1]);
     clock_restore();
-    puts("TF device settings: CRC recovery, Wi-Fi opt-in/restore/forget, frozen clock and sync passed.");
+    async_save_and_failure(argv[1]);
+    failed_bind_still_forgets(argv[1]);
+    puts("TF device settings: CRC recovery, Wi-Fi opt-in/restore/forget, frozen clock, slow-worker ordering, NVS and TF failures passed.");
     return 0;
 }

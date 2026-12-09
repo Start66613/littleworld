@@ -9,6 +9,7 @@ idf_component_register(
         "src/lw_services.c"
         "src/lw_wifi_store.c"
         "src/lw_device_tf.c"
+        "src/lw_device_persist.c"
         "src/lw_net_esp.c"
     INCLUDE_DIRS "include"
     # esp_timer is used by the SNTP adapter and by the service clock; it is a

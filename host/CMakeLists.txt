@@ -83,7 +83,8 @@ target_include_directories(LittleWorldAnniversary PRIVATE
     ${LW_COMPONENTS}/lw_storage/include ${LW_COMPONENTS}/lw_system/include
     ${LW_COMPONENTS}/lw_engine/include
     ${LW_COMPONENTS}/lw_environment/include
-    ${LW_COMPONENTS}/lw_weather/include ${LW_COMPONENTS}/lw_backend/include)
+    ${LW_COMPONENTS}/lw_weather/include ${LW_COMPONENTS}/lw_backend/include
+    ${LW_COMPONENTS}/lw_net/include)
 target_compile_definitions(LittleWorldAnniversary PRIVATE LV_CONF_INCLUDE_SIMPLE LV_LVGL_H_INCLUDE_SIMPLE
     LW_PUBLIC_ROOM_ROOT="${CMAKE_CURRENT_LIST_DIR}/../dist/littleworld-v4-sd/littleworld")
 target_link_libraries(LittleWorldAnniversary PRIVATE lvgl HostRuntime Threads::Threads)

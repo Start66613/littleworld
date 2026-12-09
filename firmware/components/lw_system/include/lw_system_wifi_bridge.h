@@ -17,6 +17,7 @@ typedef struct {
     lw_services_t *services;
     uint32_t scan_generation; /* model scan generation last delivered */
     lw_wifi_join_t join;
+    bool use_boot_credentials, boot_rejoin_cancelled;
     char join_ssid[LW_WIFI_SSID_MAX];
     char join_password[LW_WIFI_PASS_MAX];
 } lw_system_wifi_bridge_t;
@@ -33,5 +34,6 @@ void lw_system_wifi_bridge_install(lw_system_wifi_bridge_t *bridge, lw_system_ba
 void lw_system_wifi_bridge_sync(lw_system_wifi_bridge_t *bridge, lw_system_t *system,
                                 uint32_t now_ms);
 
-/* Enable the radio and schedule the remembered join once the station is ready. */
+/* Queue the boot credential read. A later sync will enable/rejoin only if
+ * the result has not been superseded by a user action. */
 bool lw_system_wifi_bridge_rejoin(lw_system_wifi_bridge_t *bridge);

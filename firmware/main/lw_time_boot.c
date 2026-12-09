@@ -10,6 +10,7 @@
 
 #if CONFIG_LW_BOOT_MODE_V5
 #include "lw_device_tf.h"
+#include "lw_device_persist.h"
 #endif
 
 static const char *TAG = "lw_time_boot";
@@ -21,12 +22,10 @@ static bool s_started;
 static char s_report[192];
 
 #if CONFIG_LW_BOOT_MODE_V5
-#define CLOCK_STEM "CLOCK"
-#define CLOCK_BYTES 10u
+#define CLOCK_BYTES LW_PERSIST_CLOCK_BYTES
 #define CLOCK_WRITE_INTERVAL_MS UINT32_C(3600000)
 #define CLOCK_RETRY_INTERVAL_MS UINT32_C(60000)
 static uint32_t s_clock_retry_ms;
-static bool s_clock_write_pending;
 static bool s_clock_attempted;
 
 static bool valid_clock(int64_t utc, int32_t zone)
@@ -37,7 +36,7 @@ static bool valid_clock(int64_t utc, int32_t zone)
 static void restore_clock(void)
 {
     uint8_t bytes[CLOCK_BYTES];
-    if (!lw_device_tf_load(CLOCK_STEM, bytes, sizeof(bytes))) return;
+    if (!lw_device_tf_load(LW_PERSIST_CLOCK_STEM, bytes, sizeof(bytes))) return;
     uint64_t utc = 0;
     for (unsigned i = 0; i < 8; ++i) utc |= (uint64_t)bytes[i] << (8u * i);
     int32_t zone = (int32_t)((uint32_t)bytes[8] | ((uint32_t)bytes[9] << 8)) - 840;
@@ -48,10 +47,11 @@ static void restore_clock(void)
 
 static void save_clock(uint32_t now_ms, bool force)
 {
-    if (!lw_device_tf_mounted() || !s_day.trusted) return;
-    if (!force && s_clock_attempted &&
-        (uint32_t)(now_ms - s_clock_retry_ms) < (s_clock_write_pending ?
-            CLOCK_RETRY_INTERVAL_MS : CLOCK_WRITE_INTERVAL_MS)) return;
+    if (!s_day.trusted) return;
+    const lw_persist_result_t previous = lw_device_persist_status().clock_tf;
+    if (!force && (previous == LW_PERSIST_PENDING || previous == LW_PERSIST_NO_CARD ||
+        (s_clock_attempted && (uint32_t)(now_ms - s_clock_retry_ms) <
+           (previous == LW_PERSIST_OK ? CLOCK_WRITE_INTERVAL_MS : CLOCK_RETRY_INTERVAL_MS)))) return;
 
     const int64_t utc = s_day.utc_seconds + (int64_t)((uint32_t)(now_ms - s_day.base_ms) / 1000u);
     if (!valid_clock(utc, s_day.tz_offset_min)) return;
@@ -62,8 +62,7 @@ static void save_clock(uint32_t now_ms, bool force)
     bytes[9] = (uint8_t)(zone >> 8);
     s_clock_attempted = true;
     s_clock_retry_ms = now_ms;
-    s_clock_write_pending = !lw_device_tf_save(CLOCK_STEM, bytes, sizeof(bytes));
-    if (s_clock_write_pending) ESP_LOGW(TAG, "TF clock backup save failed");
+    (void)lw_device_persist_save_clock(bytes);
 }
 #endif
 
@@ -78,7 +77,7 @@ void lw_time_boot_init(void)
     /* The older desktop has a rehearsal clock. V5 starts without a trusted
      * time and awaits manual confirmation or an SNTP sync. */
 #if CONFIG_LW_BOOT_MODE_V5
-    s_clock_attempted = s_clock_write_pending = false;
+    s_clock_attempted = false;
     restore_clock();
 #else
     lw_day_use_demo(&s_day);

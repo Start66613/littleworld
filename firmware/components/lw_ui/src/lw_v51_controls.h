@@ -3,6 +3,7 @@
 
 #include "lvgl.h"
 #include "lw_system.h"
+#include "lw_device_persist.h"
 
 typedef enum {
     LW_V51_CONTROL_NIGHT,
@@ -16,6 +17,7 @@ typedef struct {
     bool (*music_available)(void);
     bool (*music_playing)(void);
     bool (*sync_time)(void);
+    lw_persist_status_t (*persist_status)(void);
 } lw_v51_control_hooks_t;
 
 void lw_v51_controls_open(lv_obj_t *parent, lw_system_t *system,

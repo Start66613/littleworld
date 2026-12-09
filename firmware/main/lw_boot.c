@@ -36,6 +36,7 @@
 #include "lvgl.h"
 #include "lw_net_esp.h"
 #include "lw_system_wifi_bridge.h"
+#include "lw_device_persist.h"
 #include "lw_resource_mount.h"
 #include "lw_store.h"
 #endif
@@ -364,7 +365,7 @@ static void caps_timer_cb(lv_timer_t *timer)
     if (!s_rejoin_tried) {
         s_rejoin_tried = true;
         if (lw_system_wifi_bridge_rejoin(&s_wifi_bridge)) {
-            ESP_LOGI(TAG, "wifi: rejoining the remembered network");
+            ESP_LOGI(TAG, "wifi: remembered credential lookup queued");
         }
     }
     publish_wifi();
@@ -487,6 +488,9 @@ static void start_desktop(void)
     lw_wifi_store_tf_init();
 #endif
     lw_time_boot_init();
+    if (!lw_device_persist_start()) {
+        ESP_LOGW(TAG, "device settings worker could not start");
+    }
 #if CONFIG_LW_BOOT_MODE_V5
     /* Restore the configured offset used by both manual and synced time. */
     lw_services_set_zone(&s_services, lw_time_boot_day()->tz_offset_min);
@@ -511,8 +515,9 @@ static void start_desktop(void)
         .touch = caps.audio ? lw_hw_touch_feedback : NULL,
         .screen = caps.brightness ? lw_hw_screen_blank : NULL,
         .sync_time = lw_net_esp_wifi_built() ? sync_network_time : NULL,
-        .wifi_backup_get = lw_net_esp_wifi_built() ? lw_wifi_store_tf_enabled : NULL,
-        .wifi_backup_set = lw_net_esp_wifi_built() ? lw_wifi_store_tf_set_enabled : NULL,
+        .persist_status = lw_device_persist_status,
+        .wifi_backup_set = lw_net_esp_wifi_built() ? lw_device_persist_set_wifi_backup : NULL,
+        .wifi_backup_retry = lw_net_esp_wifi_built() ? lw_device_persist_retry_wifi_backup : NULL,
     };
     lw_v51_room_set_embedded(room_day_start, (size_t)(room_day_end - room_day_start),
                              pair_start, (size_t)(pair_end - pair_start));

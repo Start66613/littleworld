@@ -41,7 +41,22 @@ void lw_weather_get(lw_weather_snapshot_t *out)
 
 void v5_host_test_weather(lw_weather_snapshot_t value) { s_weather = value; }
 
-static bool mock_wifi_backup_get(void) { return s_wifi_backup; }
+static lw_persist_status_t mock_persist_status(void)
+{
+    return (lw_persist_status_t){.wifi_backup_enabled = s_wifi_backup,
+        .wifi_nvs = LW_PERSIST_OK, .wifi_tf = s_wifi_backup ? LW_PERSIST_OK : LW_PERSIST_OFF};
+}
+static lw_persist_result_t s_mock_backup_override;
+void v5_host_test_backup_result(lw_persist_result_t result) { s_mock_backup_override = result; }
+static lw_persist_status_t mock_persist_status_with_failure(void)
+{
+    lw_persist_status_t status = mock_persist_status();
+    if (s_mock_backup_override != LW_PERSIST_EMPTY) {
+        status.wifi_policy = status.wifi_tf = s_mock_backup_override;
+    }
+    return status;
+}
+
 static bool mock_wifi_backup_set(bool value)
 {
     s_wifi_backup = value;
@@ -146,7 +161,7 @@ static bool simulate_sync(void)
 
 static const lw_v51_services_t mock_services = {
     .music = simulate_music, .sync_time = simulate_sync,
-    .wifi_backup_get = mock_wifi_backup_get, .wifi_backup_set = mock_wifi_backup_set,
+    .persist_status = mock_persist_status_with_failure, .wifi_backup_set = mock_wifi_backup_set,
 };
 
 static void chime(void)

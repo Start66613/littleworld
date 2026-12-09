@@ -1,7 +1,9 @@
 /* Native LVGL pointer and screenshot acceptance. SPDX-License-Identifier: MIT */
 #pragma once
 #include "lw_weather.h"
+#include "lw_device_persist.h"
 
+void v5_host_test_backup_result(lw_persist_result_t result);
 void v5_host_test_weather(lw_weather_snapshot_t value);
 
 #include "lw/lw_time.h"

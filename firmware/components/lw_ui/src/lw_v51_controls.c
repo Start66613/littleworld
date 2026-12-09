@@ -12,6 +12,7 @@
 LV_FONT_DECLARE(lw_font_18);
 LV_FONT_DECLARE(lw_font_22);
 LV_FONT_DECLARE(lw_font_28);
+LV_FONT_DECLARE(lw_font_device_18);
 
 enum { PAPER = 0xfff8ef, SOFT = 0xece0d3, INK = 0x382b25, MUTED = 0x68594f, AMBER = 0x9a5842 };
 typedef enum { VIEW_CONTROLS, VIEW_WIFI, VIEW_PASSWORD } view_t;
@@ -32,6 +33,7 @@ static struct {
     view_t view;
     uint32_t revision;
     lw_wifi_status_t drawn_wifi;
+    lw_persist_result_t drawn_nvs, drawn_forget;
     bool drawn_enabled;
     char selected[sizeof(((lw_network_t *)0)->ssid)];
 } c;
@@ -280,6 +282,10 @@ static void refresh_wifi(void)
 {
     char status[112], title[60];
     const lw_system_t *system = c.system;
+    const lw_persist_status_t storage = c.hooks->persist_status != NULL ?
+        c.hooks->persist_status() : (lw_persist_status_t){0};
+    c.drawn_nvs = storage.wifi_nvs;
+    c.drawn_forget = storage.wifi_forget;
     const bool supported = system->backend.simulated || system->backend.wifi_enable != NULL;
     const bool busy = system->wifi == LW_WIFI_STARTING || system->wifi == LW_WIFI_SCANNING ||
                       system->wifi == LW_WIFI_CONNECTING;
@@ -300,14 +306,24 @@ static void refresh_wifi(void)
     /* Only meaningful once a join succeeded: that is when the network is
      * written to flash (see lw_wifi_store). Erasing it here keeps the next
      * boot from walking back into a network the user rejected. */
-    set_button(c.forget_button, "忘记网络", system->wifi_enabled && !busy, true);
+    set_button(c.forget_button, "忘记网络", !busy && storage.wifi_forget != LW_PERSIST_PENDING &&
+               (system->wifi_enabled || storage.wifi_forget == LW_PERSIST_FAILED), true);
     set_button(c.sync_button, "网络校时",
                system->wifi_clock != LW_WIFI_CLOCK_SYNCING && system->wifi == LW_WIFI_CONNECTED &&
                    system->ip[0] != '\0' && c.hooks->sync_time != NULL,
                c.hooks->sync_time != NULL);
-    if (!system->wifi_issue) note(clock_status());
-    else if (system->wifi != LW_WIFI_FAILED) note(issue_text(system->wifi_issue));
-    else note("");
+    if (storage.wifi_forget == LW_PERSIST_PENDING) note("正在清除自动连接记录");
+    else if (storage.wifi_forget == LW_PERSIST_FAILED) note("未清除网络记录，请检查原 TF 卡后重试");
+    else if (storage.wifi_forget == LW_PERSIST_OK && system->wifi == LW_WIFI_IDLE) note("已清除自动连接记录");
+    else if (system->wifi_issue && system->wifi != LW_WIFI_FAILED) note(issue_text(system->wifi_issue));
+    else if (system->wifi_issue) note("");
+    else if (storage.wifi_nvs == LW_PERSIST_FAILED) note("机身保存失败，可重新连接再试");
+    else if (storage.wifi_nvs == LW_PERSIST_PENDING) note("正在保存网络记录");
+    else if (system->wifi_clock == LW_WIFI_CLOCK_SYNCING || system->wifi_clock == LW_WIFI_CLOCK_FAILED)
+        note(clock_status());
+    else if (system->wifi == LW_WIFI_CONNECTED && storage.wifi_nvs == LW_PERSIST_OK)
+        note(system->wifi_clock == LW_WIFI_CLOCK_SYNCED ? "机身已保存 · 时间已校准" : "网络已存到机身");
+    else note(clock_status());
 }
 
 static void draw_wifi(void)
@@ -326,7 +342,7 @@ static void draw_wifi(void)
     c.disconnect_button = button(c.panel, "", 157, 411, 118, 51, DISCONNECT, false);
     c.forget_button = button(c.panel, "", 286, 411, 118, 51, FORGET, false);
     c.sync_button = button(c.panel, "", 415, 411, 118, 51, SYNC, false);
-    c.note = label(c.panel, "", &lw_font_18, 36, 468, 488, AMBER);
+    c.note = label(c.panel, "", &lw_font_device_18, 36, 468, 488, AMBER);
     c.drawn_count = 9;
     refresh_wifi();
 }
@@ -454,7 +470,9 @@ static void command(lv_event_t *event)
     case FORGET: {
         const bool ok = lw_system_wifi_disconnect(c.system, true);
         refresh_wifi();
-        note(ok ? "已清除自动连接记录" : "无法清除自动连接记录，请重试");
+        if (!ok) note("无法清除自动连接记录，请重试");
+        else if (c.system->backend.simulated || c.hooks->persist_status == NULL)
+            note("已清除自动连接记录");
         break;
     }
     case CONNECT:
@@ -532,7 +550,12 @@ void lw_v51_controls_open(lv_obj_t *parent, lw_system_t *system, const lw_v51_co
 
 void lw_v51_controls_refresh(void)
 {
-    if (!c.overlay || c.revision == c.system->revision) return;
+    if (!c.overlay) return;
+    const lw_persist_status_t storage = c.hooks->persist_status != NULL ?
+        c.hooks->persist_status() : (lw_persist_status_t){0};
+    const bool storage_changed = c.view == VIEW_WIFI &&
+        (storage.wifi_forget != c.drawn_forget || storage.wifi_nvs != c.drawn_nvs);
+    if (c.revision == c.system->revision && !storage_changed) return;
     c.revision = c.system->revision;
     if (c.view == VIEW_WIFI) {
         refresh_wifi();

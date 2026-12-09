@@ -1532,11 +1532,23 @@ int v52_host_weather_test(const char *root, const char *out)
     lw_v5_show(LW_V5_SETTINGS);
     control(LW_V5_WIFI_BACKUP);
     expect(has_label(lw_v5_root(), "密码以明文储存，拿到卡的人可以查看。"), "TF backup explains plaintext before opt-in");
+    v5_host_test_backup_result(LW_PERSIST_PENDING);
+    v5_host_test_advance(1000);
+    expect(has_label(lw_v5_root(), "机身：已保存    TF 卡：保存中") &&
+           lv_obj_has_state(lw_v5_control(LW_V5_WIFI_BACKUP_TOGGLE), LV_STATE_DISABLED),
+           "TF pending status neither claims durability nor permits a duplicate toggle");
+    v5_host_test_backup_result(LW_PERSIST_FAILED);
+    v5_host_test_advance(1000);
+    expect(has_label(lw_v5_root(), "机身：已保存    TF 卡：保存失败"),
+           "card failure does not masquerade as a successful backup or an NVS failure");
+    v5_host_test_backup_result(LW_PERSIST_EMPTY);
+    v5_host_test_advance(1000);
     control(LW_V5_WIFI_BACKUP_TOGGLE);
-    expect(has_label(lw_v5_root(), "TF 卡 Wi-Fi 备份已开启"), "TF backup toggle reports result");
-    control(LW_V5_WIFI_BACKUP);
+    expect(has_label(lw_v5_root(), "备份已开启") && has_label(lw_v5_root(), "机身：已保存    TF 卡：已保存"),
+           "TF backup distinguishes its policy from durable NVS and card results");
     control(LW_V5_WIFI_BACKUP_TOGGLE);
-    expect(has_label(lw_v5_root(), "TF 卡 Wi-Fi 备份已关闭"), "TF backup can be disabled again");
+    expect(has_label(lw_v5_root(), "备份未开启"), "TF backup can be disabled again");
+    control(LW_V5_CANCEL);
     check_moving_lamps(root, out);
     printf("V5.2 native weather: %u checks, %u failures\n", s_checks, s_failures);
     return s_failures ? 1 : 0;
