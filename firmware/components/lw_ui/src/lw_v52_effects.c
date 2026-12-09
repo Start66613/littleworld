@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MIT */
 #include "lw_v52_effects.h"
+#include "lw_lwfa.h"
 #include "lw_v52_loop_clock.h"
 #include "lw_pixel_utils.h"
 #include "lw_v52_weather_art.h"
@@ -7,7 +8,7 @@
 #include <stdio.h>
 #include <string.h>
 
-enum { LOOP_COUNT = 3, PLANTS = 2, DROPS = 16, HEADER_BYTES = 48, WIDTH = 1024, HEIGHT = 600 };
+enum { LOOP_COUNT = 3, PLANTS = 2, DROPS = 16, HEADER_BYTES = LWFA_HEADER_BYTES + LWFA_RECORD_BYTES, WIDTH = 1024, HEIGHT = 600 };
 static const struct { int x, y, w, h; } plant_rects[PLANTS] = {
     {298, 24, 90, 74}, /* hanging ivy tips, clear of the window, bench and faces */
     {766, 229, 86, 44}, /* flowers above the right flowerpot, not the bench */
@@ -43,10 +44,6 @@ static struct {
     lv_opa_t tint_opa;
     uint32_t plant_phase, plant_updated;
 } view;
-
-static unsigned u16(const uint8_t *p) { return p[0] | (unsigned)p[1] << 8; }
-static uint32_t u32(const uint8_t *p)
-{ return p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24; }
 
 static uint32_t random_next(void)
 {
@@ -151,14 +148,16 @@ static bool load_header(loop_t *loop, lw_file_cache_t *cache)
         }
         return false;
     }
-    const unsigned frames = u16(header + 28), w = u16(header + 30), h = u16(header + 32);
-    const unsigned ms = u16(header + 40);
-    const size_t bytes = (size_t)w * h * 3u;
-    const bool ok = memcmp(header, "LWFA0001", 8) == 0 && u16(header + 8) == 1 &&
-        u16(header + 10) == 1 && frames >= 6 && frames <= 32 && w && h && bytes <= 512u * 1024u &&
-        ms >= 20 && ms <= 2000 && u32(header + 44) == HEADER_BYTES &&
-        u32(header + 12) == HEADER_BYTES + bytes * frames && loop->x + (int)w <= WIDTH &&
-        loop->y + (int)h <= HEIGHT;
+    const lwfa_record_t clip = lwfa_record_read(header + LWFA_HEADER_BYTES);
+    const unsigned frames = clip.frames, w = clip.width, h = clip.height, ms = clip.duration;
+    lwfa_header_t info;
+    uint32_t frame_bytes;
+    const bool ok = frames >= 6 && frames <= 32 && w && h &&
+        ms >= 20 && ms <= 2000 && clip.offset == HEADER_BYTES &&
+        loop->x + (int)w <= WIDTH && loop->y + (int)h <= HEIGHT &&
+        lwfa_header(header, HEADER_BYTES, 0, 1, &info) == LWFA_OK &&
+        lwfa_frame_span(info, clip, &frame_bytes) == LWFA_OK && frame_bytes <= 512u * 1024u &&
+        info.length == HEADER_BYTES + frame_bytes * frames;
     if (ok) {
         loop->w = w; loop->h = h; loop->frames = frames; loop->frame_ms = ms;
         loop->header_ready = true;
