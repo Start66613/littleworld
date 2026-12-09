@@ -1598,7 +1598,7 @@ static void check_cat_bed_state(const char *root, const char *out)
     lw_v5_show(LW_V5_NIGHT);
     int x = 0, y = 0;
     bool went_to_bed = false;
-    bool authored_entry=false, authored_idle=false;
+    bool authored_entry=false, authored_idle=false, handoff_gap=false;
     const bool authored_card=has_card_file(root,"weather/room-cat-bed-entry.lwbm") &&
                              has_card_file(root,"weather/room-cat-bed-idle.lwbm");
     const bool film = getenv("LW_TEST_CAPTURE_CAT_BED") != NULL;
@@ -1607,6 +1607,8 @@ static void check_cat_bed_state(const char *root, const char *out)
         v5_host_test_advance(100);
         if (i < 50u || (authored_card && x > 790)) wait_for_asset_worker(3);
         authored_entry |= lw_v51_room_cat_bed_motion()==1 && lw_v51_room_pet_has_normal_map();
+        handoff_gap |= authored_entry && lw_v51_room_cat_napping() &&
+                      lw_v51_room_cat_bed_motion()==0;
         if (lw_v51_room_pet_position(&x, &y)) {
             if (x > 854 && x < 915) went_to_bed = true;
             if (film && x > 805) {
@@ -1626,6 +1628,7 @@ static void check_cat_bed_state(const char *root, const char *out)
         for (unsigned i=0;i<23;++i) {
             wait_for_asset_worker(3);
             v5_host_test_advance(100);
+            handoff_gap |= authored_entry && !authored_idle && lw_v51_room_cat_bed_motion()==0;
             authored_idle |= lw_v51_room_cat_bed_motion()==2 && lw_v51_room_pet_has_normal_map();
             if (film) {
                 char name[48];
@@ -1633,6 +1636,7 @@ static void check_cat_bed_state(const char *root, const char *out)
                 screenshot(out,name);
             }
         }
+        expect(!handoff_gap, "authored sleep starts without a flash of the fallback pose");
         expect(authored_entry && authored_idle,
                "the two reviewed cat-bed clips play with matching normals");
         if (d) {

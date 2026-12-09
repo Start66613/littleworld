@@ -1452,7 +1452,13 @@ static void room_pet_tick(void)
     /* The basket is beside the bulb, but the cat sits inside its padded
      * rim. Preserve bounce and form normals without a direct-hot forehead. */
     bed_light.lamp[0].intensity=(uint16_t)(bed_light.lamp[0].intensity*3u/4u);
-    if ((entry || sleeping) && room_bed_draw(&room.bed,bed_cache,sleeping,bed_frame,&bed_light,key)) {
+    const bool bed_drawn=(entry || sleeping) &&
+        room_bed_draw(&room.bed,bed_cache,sleeping,bed_frame,&bed_light,key);
+    /* A pending first sleep frame must not flash the generic fallback pose
+     * between the two authored clips. Keep the final entry pose briefly. */
+    const bool bed_handoff=sleeping && room.bed.shown && room.bed.which==0 &&
+        room.bed.clips[1].ready && now-cat->nap_started<3u*ROOM_BED_MS;
+    if (bed_drawn || bed_handoff) {
         visible(pet->object,false);
         lw_pet_shadow_hide(&pet->shadow);
         pet->present=true;
