@@ -709,8 +709,12 @@ static void check_courtyard(const char *root, const char *out)
            "the only yard entry is the labeled lower-left button");
 
     lw_v5_show(LW_V5_COURTYARD);
+    expect(has_label(lw_v5_root(), "正在加载") && !lw_v51_courtyard_backdrop_ready(),
+           "a cold visit immediately shows the in-firmware loading illustration");
+    if (getenv("LW_TEST_CAPTURE_LOADING") != NULL) screenshot(out, "18-courtyard-loading");
     lw_v5_show(LW_V5_HOME);
-    expect(!lw_v51_courtyard_ready(), "leaving before the first frame cancels that visit");
+    expect(!lw_v51_courtyard_ready() && !has_label(lw_v5_root(), "正在加载"),
+           "leaving before the first frame cancels the visit and removes the loading layer");
 
     lw_host_pointer_t *route_pointer = lw_host_pointer();
     route_pointer->x = LW_SCENE_NAV_X + LW_SCENE_NAV_W / 2;
@@ -724,8 +728,9 @@ static void check_courtyard(const char *root, const char *out)
         v5_host_test_advance(1);
     }
     const double visible_ms = host_wall_ms() - entered;
-    expect(lw_v51_courtyard_backdrop_ready() && !lw_v51_courtyard_ready(),
-           "the selected backdrop appears before the optional motion pack is installed");
+    expect(lw_v51_courtyard_backdrop_ready() && !lw_v51_courtyard_ready() &&
+           !has_label(lw_v5_root(), "正在加载"),
+           "the transition gives way to the backdrop before optional motion installs");
     expect(lw_v5_page() == LW_V5_COURTYARD && v5_host_wait_for_courtyard() &&
            !lw_v51_courtyard_is_night(), "lower-left button opens the daytime courtyard");
     printf("Courtyard host route: %.1f ms to backdrop, %.1f ms to settled assets\n",

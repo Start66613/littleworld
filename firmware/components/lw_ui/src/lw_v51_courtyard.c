@@ -48,6 +48,19 @@ static const int shelter_y[PETS] = {408, 410, 416};
 
 static const char *const backgrounds[] = {"courtyard-day.lwr", "courtyard-night.lwr"};
 
+/* Integer 4x scaling. Pixels stay in flash; the loader never opens an
+ * extra file, takes a full-resolution buffer, or waits for this illustration. */
+enum { LOAD_ART_W = 256, LOAD_ART_H = 150 };
+static const uint16_t loading_pixels[] = {
+#include "lw_v52_courtyard_loading.inc"
+};
+_Static_assert(sizeof(loading_pixels) == LOAD_ART_W * LOAD_ART_H * 2u, "loading art size");
+static const lv_image_dsc_t loading_art = {
+    .header = {.magic = LV_IMAGE_HEADER_MAGIC, .cf = LV_COLOR_FORMAT_RGB565,
+               .w = LOAD_ART_W, .h = LOAD_ART_H, .stride = LOAD_ART_W * 2},
+    .data_size = sizeof(loading_pixels), .data = (const uint8_t *)loading_pixels,
+};
+
 typedef struct {
     int x, y;
     unsigned rest_ms;
@@ -147,6 +160,9 @@ static loader_atomic_t loader_busy;
 static struct {
     char root[PATH_LIMIT];
     lv_obj_t *scene, *backdrop, *message, *return_label, *heart;
+    lv_obj_t *loading, *loading_picture, *loading_dots[3];
+    unsigned loading_phase, loading_push_step;
+    uint32_t loading_started;
     lv_timer_t *timer;
     request_t *request;
     struct {
@@ -1269,6 +1285,12 @@ static void audio_tick(const lw_env_state_t *env)
     lw_v52_scene_audio_tick(env, court.night, lv_tick_get());
 }
 
+static void loading_failure(void)
+{
+    lv_label_set_text(court.message, "资源无法读取");
+    for (unsigned i = 0; i < 3; ++i) lv_obj_add_flag(court.loading_dots[i], LV_OBJ_FLAG_HIDDEN);
+}
+
 static void tick(lv_timer_t *timer)
 {
     (void)timer;
@@ -1276,18 +1298,19 @@ static void tick(lv_timer_t *timer)
         start_request();
         request_t *request = court.request;
         if (request == NULL) {
-            if (court.failed) lv_label_set_text(court.message, "资源无法读取");
+            if (court.failed) loading_failure();
         } else {
             const unsigned stage = loader_get(&request->stage);
             if (stage == LOAD_FAILED) {
-                lv_label_set_text(court.message, "资源无法读取");
+                loading_failure();
                 court.failed = true;
             } else if (stage >= LOAD_FIRST_BACKDROP) {
                 install_backdrop(request, request->first_night);
                 if (stage >= LOAD_BACKDROPS) install_backdrop(request, !request->first_night);
                 if (!court.backdrop_ready) {
                     refresh_backdrop(court.night);
-                    lv_obj_add_flag(court.message, LV_OBJ_FLAG_HIDDEN);
+                    lv_obj_delete(court.loading);
+                    court.loading = court.loading_picture = court.message = NULL;
                     court.backdrop_ready = true;
                     lw_sfx_play("door-open");
                     /* Get the painting onto the display before creating the
@@ -1307,7 +1330,24 @@ static void tick(lv_timer_t *timer)
         }
     }
     if (!court.ready) {
-        if (court.failed) motion_period(false);
+        if (court.failed) {
+            motion_period(false);
+        } else if (court.loading != NULL) {
+            const uint32_t elapsed = lv_tick_elaps(court.loading_started);
+            /* A short push towards the sill, no permanent animation of the
+             * screen. Never hold the next scene to finish these four steps. */
+            const unsigned step = elapsed < 240u ? (unsigned)(elapsed / 60u) : 4u;
+            if (step != court.loading_push_step) {
+                lv_image_set_scale(court.loading_picture, LV_SCALE_NONE * 4u + 8u * step);
+                court.loading_push_step = step;
+            }
+            const unsigned phase = (elapsed / 180u) % 3u;
+            if (phase != court.loading_phase) {
+                court.loading_phase = phase;
+                for (unsigned i = 0; i < 3; ++i)
+                    lv_obj_set_style_bg_opa(court.loading_dots[i], i == phase ? LV_OPA_COVER : LV_OPA_40, 0);
+            }
+        }
         return;
     }
     {
@@ -1490,6 +1530,50 @@ static lv_obj_t *label(lv_obj_t *parent, const char *value, const lv_font_t *fon
     return object;
 }
 
+static void create_loading_scene(void)
+{
+    court.loading = lv_obj_create(court.scene);
+    lv_obj_remove_style_all(court.loading);
+    lv_obj_remove_flag(court.loading, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_size(court.loading, WIDTH, HEIGHT);
+
+    lv_obj_t *picture = lv_image_create(court.loading);
+    lv_obj_remove_flag(picture, LV_OBJ_FLAG_CLICKABLE);
+    lv_image_set_src(picture, &loading_art);
+    court.loading_picture = picture;
+    lv_image_set_pivot(picture, LOAD_ART_W / 2, LOAD_ART_H / 2);
+    lv_image_set_antialias(picture, false);
+    lv_image_set_scale(picture, LV_SCALE_NONE * 4u);
+    lv_obj_set_pos(picture, 0, 0);
+
+    lv_obj_t *caption = lv_obj_create(court.loading);
+    lv_obj_remove_style_all(caption);
+    lv_obj_remove_flag(caption, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_size(caption, 194, 66);
+    lv_obj_align(caption, LV_ALIGN_BOTTOM_MID, 0, -28);
+    lv_obj_set_style_radius(caption, 7, 0);
+    lv_obj_set_style_bg_color(caption, lv_color_hex(0x231c19), 0);
+    lv_obj_set_style_bg_opa(caption, LV_OPA_80, 0);
+    lv_obj_set_style_border_width(caption, 1, 0);
+    lv_obj_set_style_border_color(caption, lv_color_hex(0xba8e63), 0);
+    lv_obj_set_style_border_opa(caption, LV_OPA_70, 0);
+    court.message = label(caption, "正在加载", &lw_font_22);
+    lv_obj_align(court.message, LV_ALIGN_TOP_MID, 0, 9);
+    court.loading_started = lv_tick_get();
+    court.loading_phase = 0;
+    for (unsigned i = 0; i < 3; ++i) {
+        lv_obj_t *dot = lv_obj_create(caption);
+        court.loading_dots[i] = dot;
+        lv_obj_remove_style_all(dot);
+        lv_obj_remove_flag(dot, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_set_size(dot, 5, 5);
+        lv_obj_align(dot, LV_ALIGN_BOTTOM_MID, (int32_t)i * 13 - 13, -11);
+        lv_obj_set_style_radius(dot, 1, 0);
+        lv_obj_set_style_bg_color(dot, lv_color_hex(0xffc98a), 0);
+        lv_obj_set_style_bg_opa(dot, i == 0 ? LV_OPA_COVER : LV_OPA_40, 0);
+    }
+}
+
 bool lw_v51_courtyard_available(const char *root)
 {
     char path[PATH_LIMIT + 32];
@@ -1524,8 +1608,7 @@ bool lw_v51_courtyard_open(lv_obj_t *parent, const char *root, bool night, void 
     lv_obj_add_event_cb(court.scene, input, LV_EVENT_RELEASED, NULL);
     court.backdrop = lv_image_create(court.scene);
     lv_obj_remove_flag(court.backdrop, LV_OBJ_FLAG_CLICKABLE);
-    court.message = label(court.scene, "正在加载", &lw_font_22);
-    lv_obj_center(court.message);
+    create_loading_scene();
     court.heart = lv_obj_create(court.scene);
     lv_obj_remove_style_all(court.heart);
     lv_obj_remove_flag(court.heart, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
