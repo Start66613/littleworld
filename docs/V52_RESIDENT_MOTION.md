@@ -14,7 +14,8 @@
 
 - `assets/visual-v4-2/runtime/daily-room-day.lwr` 是可用于原型的空客厅底图。16 字节 `LWSR0001` 头之后是 1024×600 的小端 RGB565。
 - `assets/visual-v4-2/characters/male.walk_{down,left,right,up}/` 有四方向步态。遵循每个 `REVIEW.json` 的保留帧、顺序和周期，不能直接循环整套源帧。旧男角色步态仅适用于相符常服，不用于冬装。
-- 女角色可见素材是独立 idle/wave 或场景内已经坐下的补丁，没有对应的四方向步态。摇手或坐姿不能充当走路帧。
+- 找回女角色的常服八方向步态：公开上游 [DesktopPet `b00a7005`](https://github.com/Start66613/DesktopPet/tree/b00a7005f4889644737092dbc7379e2a9b011315/assets/movement) 中 `walk_*`。每方向 8 帧、每帧 100 ms。上游 idle 首帧与 LittleWorld 的 `original-idle.webp` 解码后逐像素相同；64 张步态帧的透明边界、实色边界和时间与历史 `reports/pixel-duo/qianqian-analysis.json` 一致。旧版私有 TF 编译包不是此处的输入。公开上游常服站姿仍缺适配客厅沙发的起身、坐回及冬装步态；摇手或坐姿不能充当走路帧。
+- 可用 `tools/extract_desktoppet_walk.py` 从相同版本的本地 DesktopPet 按 Godot 帧区间与顺序提取，输出脚底锚点、时间表和透明 PNG，命令见下。
 - 当前客厅的常服、冬装和双人反应主体是双人合成。即使男角色有完整步态，也不能贸然隐藏双人图：那会把留在沙发上的另一人一起藏掉。也不能从合成图强扣肢体再当发布素材。
 
 ## 正式接入契约
@@ -36,3 +37,11 @@ cc -std=c11 -Wall -Wextra -Wconversion -Werror -pedantic \
 ```
 
 CSV 是原型画面的接口：第一列毫秒，后面是两组脚底 x、脚底 y、阶段、目标、朝向、步态累计毫秒。阶段按头文件枚举顺序。测试覆盖两角色时间错开及同时活动、四个目标、足点边界/连续性、不同 tick 切分一致、超长间隔限制和缺少素材时禁用。真机画面、步态贴合、材质裁剪与跨服装效果仍需完整素材后另行验收。
+
+公开常服步态复核（将路径换成同一提交的 DesktopPet 本地副本；不要指向私有 TF 包）：
+
+```sh
+python3 tools/extract_desktoppet_walk.py /path/to/DesktopPet /tmp/lw-qianqian-public-walk \
+  --verify-report reports/pixel-duo/qianqian-analysis.json \
+  --verify-idle assets/visual-v4/characters/qianqian/original-idle.webp
+```

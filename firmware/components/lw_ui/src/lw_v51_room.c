@@ -2,6 +2,8 @@
 #include "lw_v51_room.h"
 #include "lw_lwfa.h"
 #include "lw_v52_pet_habits.h"
+#include "lw_v52_cat_life.h"
+#include "lw_v52_cat_nap.inc"
 #include "lw_v52_pet_shadow.h"
 #include "lw_pixel_utils.h"
 #include "lw_v51_window.h"
@@ -80,7 +82,7 @@ typedef struct {
     bool attempted;
 } room_asset_t;
 
-typedef enum { ROOM_PET_WALK, ROOM_PET_REST, ROOM_PET_AWAY } room_pet_phase_t;
+lw_cat_life_t lw_v52_cat_life;
 
 typedef struct {
     lv_obj_t *object;
@@ -88,11 +90,7 @@ typedef struct {
     const uint8_t *clip, *normal_pin, *normals;
     lw_pet_shadow_t shadow;
     uint8_t *lit;
-    uint32_t created, polled, asked, normal_asked, updated, elapsed;
-    uint32_t rng, duration, excursion_age, excursion_after;
-    int path_from, path_to;
-    room_pet_phase_t phase;
-    bool left;
+    uint32_t created, polled, asked, normal_asked, updated;
     uint32_t file_length, offset;
     unsigned records, frames, width, height, anchor_x, anchor_y, frame_ms, attempts, normal_attempts;
     size_t frame_bytes, clip_bytes;
@@ -1295,50 +1293,72 @@ static lw_light_scene_t room_pet_lights(bool snow)
     return scene;
 }
 
-enum { ROOM_CAT_RUG = 381, ROOM_CAT_LAMP = 805, ROOM_CAT_EDGE = -128 };
+enum { ROOM_CAT_RUG = 381, ROOM_CAT_LAMP = 805, ROOM_CAT_EDGE = -128,
+       ROOM_CAT_BED_X = 923, ROOM_CAT_BED_Y = 405, ROOM_CAT_BED_STEP_MS = 650 };
 
-static void room_pet_stride(room_pet_t *pet, int to)
+static void room_cat_stride(lw_cat_life_t *cat, int to, lw_cat_phase_t phase)
 {
-    pet->phase = ROOM_PET_WALK;
-    pet->elapsed = 0;
-    pet->path_to = to;
-    pet->left = to < pet->path_from;
-    /* A visit proceeds at the same measured pace from the edge to the rug as
-     * it does between the rug and the lamp. */
-    pet->duration = (uint32_t)abs(to - pet->path_from) * 18u;
+    cat->phase = phase;
+    cat->elapsed = 0;
+    cat->path_to = to;
+    cat->left = to < cat->path_from;
+    cat->duration = (uint32_t)abs(to - cat->path_from) * 18u;
 }
 
-static bool room_pet_route(room_pet_t *pet, uint32_t now, uint32_t step)
+static bool room_pet_route(lw_cat_life_t *cat, uint32_t now, uint32_t step)
 {
-    if (!pet->rng) {
-        pet->rng = lw_pet_seed(now, 0x54b782fu);
-        pet->path_from = ROOM_CAT_RUG;
-        room_pet_stride(pet, ROOM_CAT_LAMP);
-        pet->excursion_after = lw_pet_range(&pet->rng, 48000u, 89000u);
+    if (!cat->rng) {
+        cat->rng = lw_pet_seed(now, 0x54b782fu);
+        cat->path_from = ROOM_CAT_RUG;
+        room_cat_stride(cat, ROOM_CAT_LAMP, CAT_WALK);
+        cat->excursion_after = lw_pet_range(&cat->rng, 48000u, 89000u);
+        cat->nap_after = lw_pet_range(&cat->rng, 78000u, 112000u);
     }
-    pet->elapsed += step;
-    if (pet->phase != ROOM_PET_AWAY) pet->excursion_age += step;
-    if (pet->elapsed < pet->duration) return pet->phase != ROOM_PET_AWAY;
-    pet->elapsed = 0;
-    if (pet->phase == ROOM_PET_WALK) {
-        pet->path_from = pet->path_to;
-        if (pet->path_to == ROOM_CAT_EDGE) {
-            pet->phase = ROOM_PET_AWAY;
-            pet->duration = lw_pet_range(&pet->rng, 15000u, 42000u);
+    if (cat->phase == CAT_NAPPING) {
+        /* The live clock keeps running when the courtyard is visible.
+         * On return, wake in the bed and leave from that exact position. */
+        if (now - cat->nap_started >= cat->duration)
+            room_cat_stride(cat, ROOM_CAT_LAMP, CAT_FROM_BED);
+        return true;
+    }
+    cat->elapsed += step;
+    if (cat->phase < CAT_TO_BED && cat->phase != CAT_AWAY) {
+        cat->nap_age += step;
+        cat->excursion_age += step;
+    }
+    if (cat->elapsed < cat->duration) return cat->phase != CAT_AWAY;
+    cat->elapsed = 0;
+    if (cat->phase == CAT_TO_BED) {
+        cat->path_from = ROOM_CAT_BED_X;
+        cat->phase = CAT_NAPPING;
+        cat->nap_started = now;
+        cat->duration = lw_pet_range(&cat->rng, 28000u, 52000u);
+    } else if (cat->phase == CAT_FROM_BED) {
+        cat->path_from = ROOM_CAT_LAMP;
+        cat->nap_age = 0;
+        cat->nap_after = lw_pet_range(&cat->rng, 105000u, 175000u);
+        room_cat_stride(cat, ROOM_CAT_RUG, CAT_WALK);
+    } else if (cat->phase == CAT_WALK) {
+        cat->path_from = cat->path_to;
+        if (cat->path_to == ROOM_CAT_EDGE) {
+            cat->phase = CAT_AWAY;
+            cat->duration = lw_pet_range(&cat->rng, 15000u, 42000u);
         } else {
-            pet->phase = ROOM_PET_REST;
-            pet->duration = pet->path_to == ROOM_CAT_LAMP ?
-                lw_pet_range(&pet->rng, 1500u, 5800u) : lw_pet_range(&pet->rng, 2000u, 7500u);
+            cat->phase = CAT_REST;
+            cat->duration = cat->path_to == ROOM_CAT_LAMP ?
+                lw_pet_range(&cat->rng, 1500u, 5800u) : lw_pet_range(&cat->rng, 2000u, 7500u);
         }
-    } else if (pet->phase == ROOM_PET_AWAY) {
-        pet->excursion_age = 0;
-        pet->excursion_after = lw_pet_range(&pet->rng, 55000u, 110000u);
-        room_pet_stride(pet, ROOM_CAT_RUG);
+    } else if (cat->phase == CAT_AWAY) {
+        cat->excursion_age = 0;
+        cat->excursion_after = lw_pet_range(&cat->rng, 55000u, 110000u);
+        room_cat_stride(cat, ROOM_CAT_RUG, CAT_WALK);
+    } else if (cat->path_from == ROOM_CAT_LAMP && cat->nap_age >= cat->nap_after) {
+        room_cat_stride(cat, ROOM_CAT_BED_X, CAT_TO_BED);
     } else {
-        room_pet_stride(pet, pet->path_from == ROOM_CAT_LAMP ? ROOM_CAT_RUG :
-                        pet->excursion_age >= pet->excursion_after ? ROOM_CAT_EDGE : ROOM_CAT_LAMP);
+        room_cat_stride(cat, cat->path_from == ROOM_CAT_LAMP ? ROOM_CAT_RUG :
+                        cat->excursion_age >= cat->excursion_after ? ROOM_CAT_EDGE : ROOM_CAT_LAMP, CAT_WALK);
     }
-    return pet->phase != ROOM_PET_AWAY;
+    return cat->phase != CAT_AWAY;
 }
 
 static void room_pet_tick(void)
@@ -1364,24 +1384,38 @@ static void room_pet_tick(void)
     const uint32_t delta = now - pet->updated;
     if (!pet->clip || delta < ROOM_PET_TICK_MS) return;
     pet->updated = now;
-    if (!room_pet_route(pet, now, delta < 100u ? delta : ROOM_PET_TICK_MS)) {
+    lw_cat_life_t *cat = &lw_v52_cat_life;
+    if (!room_pet_route(cat, now, delta < 100u ? delta : ROOM_PET_TICK_MS)) {
         if (pet->present) visible(pet->object, false);
         lw_pet_shadow_hide(&pet->shadow);
         pet->present = false;
         return;
     }
-    const bool left = pet->left;
-    const bool walking = pet->phase == ROOM_PET_WALK;
-    const unsigned frame = walking ? (pet->elapsed / pet->frame_ms) % pet->frames : 0;
-    const int foot_x = walking ? pet->path_from + (pet->path_to - pet->path_from) *
-                        (int)pet->elapsed / (int)pet->duration : pet->path_from;
-    /* Extend the existing rug-to-lamp contact path along the foreground
-     * planks towards the living-room exit, without walking through furniture. */
-    const int foot_y = foot_x < ROOM_CAT_RUG ? 497 + (ROOM_CAT_RUG - foot_x) * 37 /
+    const bool sleeping = cat->phase == CAT_NAPPING;
+    const bool walking = cat->phase == CAT_WALK || cat->phase == CAT_TO_BED || cat->phase == CAT_FROM_BED;
+    const bool left = cat->left;
+    const unsigned frame = sleeping ? ((now - cat->nap_started) / 1500u) % LW_CAT_NAP_FRAMES :
+                           walking ? (cat->elapsed / pet->frame_ms) % pet->frames : 0;
+    const int foot_x = walking ? cat->path_from + (cat->path_to - cat->path_from) *
+                        (int)cat->elapsed / (int)cat->duration : cat->path_from;
+    /* The bed is on the right beside the bookshelf. Stay on the walking
+     * line to the near edge, then step over the front-left lip. */
+    int foot_y = foot_x < ROOM_CAT_RUG ? 497 + (ROOM_CAT_RUG - foot_x) * 37 /
         (ROOM_CAT_RUG - ROOM_CAT_EDGE) : 497 - (foot_x - ROOM_CAT_RUG) * 65 /
         (ROOM_CAT_LAMP - ROOM_CAT_RUG);
-    const int x = foot_x - (int)(left ? pet->width - 1u - pet->anchor_x : pet->anchor_x);
-    const int y = foot_y - (int)pet->anchor_y;
+    if (foot_x > ROOM_CAT_LAMP) {
+        const int cross_x = ROOM_CAT_BED_X - ROOM_CAT_BED_STEP_MS / 18;
+        const int t = foot_x > cross_x ? foot_x - cross_x : 0;
+        const int step_x = ROOM_CAT_BED_X - cross_x;
+        foot_y = 432 - t * (432 - ROOM_CAT_BED_Y) / step_x;
+        if (walking) foot_y -= 36 * t * (step_x - t) / (step_x * step_x);
+    }
+    const unsigned w = sleeping ? LW_CAT_NAP_WIDTH : pet->width;
+    const unsigned h = sleeping ? LW_CAT_NAP_HEIGHT : pet->height;
+    const unsigned ax = sleeping ? LW_CAT_NAP_ANCHOR_X : pet->anchor_x;
+    const unsigned ay = sleeping ? LW_CAT_NAP_ANCHOR_Y : pet->anchor_y;
+    const int x = foot_x - (int)(left ? w - 1u - ax : ax);
+    const int y = foot_y - (int)ay;
     /* Quantizing the sample coordinates by a few pixels avoids relighting an
      * unchanged sprite on every nudge; the exact contact still moves smoothly. */
     const int light_x = x & ~7, light_y = y & ~3;
@@ -1389,16 +1423,19 @@ static void room_pet_tick(void)
     const bool snow = (env && env->sky == LW_ENV_SKY_SNOW) || lw_v52_weather_art_is_snow(room.scene_image);
     const lw_light_scene_t scene = room_pet_lights(snow);
     const unsigned key = 1u + (unsigned)room.variant + (room.lamp_warm ? 4u : 0u) +
-        (left ? 8u : 0u) + (snow ? 16u : 0u) + ((unsigned)room.visible_weather << 5);
+        (left ? 8u : 0u) + (snow ? 16u : 0u) + ((unsigned)room.visible_weather << 5) +
+        (sleeping ? 256u : 0u);
     if (!pet->present || pet->light_key != key || pet->lit_frame != frame ||
         pet->light_x != light_x || pet->light_y != light_y) {
-        const uint8_t *source = pet->clip + pet->frame_bytes * frame;
-        const uint8_t *normals = pet->normals ? pet->normals + pet->frame_bytes * frame : NULL;
-        if (!lw_lighting_rgb565a8(pet->lit, source, normals, pet->width, pet->height,
+        const size_t span = (size_t)w * h * 3u;
+        if (span > pet->frame_bytes) return;
+        const uint8_t *source = (sleeping ? lw_cat_nap_pixels : pet->clip) + span * frame;
+        const uint8_t *normals = !sleeping && pet->normals ? pet->normals + span * frame : NULL;
+        if (!lw_lighting_rgb565a8(pet->lit, source, normals, w, h,
                                  light_x, light_y, left, &scene)) return;
-        if (!pet->present) {
+        if (!pet->present || w != pet->image.header.w || h != pet->image.header.h) {
             if (pet->image.data) lv_image_cache_drop(&pet->image);
-            pet->image = lw_pixel_rgb565_image(pet->lit, pet->width, pet->height, true);
+            pet->image = lw_pixel_rgb565_image(pet->lit, w, h, true);
             lv_image_set_src(pet->object, &pet->image);
             visible(pet->object, true);
             pet->present = true;
@@ -1412,8 +1449,9 @@ static void room_pet_tick(void)
         pet->lit_frame = frame;
     }
     /* The low-energy bounce light does not cast a second silhouette. */
-    lw_pet_shadow_update(&pet->shadow, foot_x, foot_y + 1, walking ? 25 : 23, 8, 0,
-                         room.variant == ROOM_DARK ? 70 : 57, &scene, (1u << 0) | (1u << 2));
+    if (foot_x > 880) lw_pet_shadow_hide(&pet->shadow);  /* The cushion has its own painted contact shade. */
+    else lw_pet_shadow_update(&pet->shadow, foot_x, foot_y + 1, walking ? 25 : 23, 8, 0,
+                              room.variant == ROOM_DARK ? 70 : 57, &scene, (1u << 0) | (1u << 2));
     pet->x = foot_x;
     pet->y = foot_y;
     if (lv_obj_get_x(pet->object) != x || lv_obj_get_y(pet->object) != y)
@@ -1702,9 +1740,14 @@ bool lw_v51_room_pet_position(int *x, int *y)
     return true;
 }
 
+bool lw_v51_room_cat_napping(void)
+{
+    return room.pet.present && lw_v52_cat_life.phase == CAT_NAPPING;
+}
+
 bool lw_v51_room_pet_has_normal_map(void)
 {
-    return room.pet.present && room.pet.normals != NULL;
+    return room.pet.present && lw_v52_cat_life.phase != CAT_NAPPING && room.pet.normals != NULL;
 }
 
 
@@ -1880,6 +1923,7 @@ void lw_v51_room_unmount(void)
 void lw_v51_room_shutdown(void)
 {
     lw_v51_room_unmount();
+    lw_v52_cat_life = (lw_cat_life_t){0};
     session_window_open = false;
     lw_v52_weather_art_shutdown();
     if (!assets.configured) return;

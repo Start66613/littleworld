@@ -2,6 +2,7 @@
 #include "lw_v51_courtyard.h"
 #include "lw_lwfa.h"
 #include "lw_v52_pet_habits.h"
+#include "lw_v52_cat_life.h"
 #include "lw_v52_pet_shadow.h"
 #include "lw_sfx.h"
 #include "lw_v52_effects.h"
@@ -10,6 +11,7 @@
 #include "lw_v52_weather_art.h"
 #include "lw_v52_scene_nav.h"
 #include "lw_v52_yard_breath.h"
+#include "lw_v52_yard_idle.h"
 #include "lw_pixel_utils.h"
 
 #include <stdio.h>
@@ -201,6 +203,7 @@ static struct {
     frame_bounds_t slime_bounds[32];
     clip_t breathing[2];
     yard_breath_t winter_breath;
+    yard_idle_t winter_idle;
     clip_t faces[2][2], rain_faces[2][2], rain_breathing[2];
     unsigned rain_head_mask;
     const lv_image_dsc_t *waiting_wet;
@@ -209,6 +212,8 @@ static struct {
     int approach_x[PETS], approach_y[PETS];
     uint32_t shelter_started;
     bool approaching, waiting_night, shown_night, wet_assets;
+    bool nap_legacy_plate, nap_legacy_night;
+    lw_env_art_t nap_legacy_art;
     lw_file_cache_t *rain_cache;
     const uint8_t *rain_pin;
     uint32_t rain_requested, alternate_requested;
@@ -838,8 +843,11 @@ static void breathe(void)
     const lv_image_dsc_t *plate = lv_image_get_src(court.backdrop);
     const bool snow = lw_v52_weather_art_is_snow(plate);
     const lw_env_state_t *env = lw_v52_environment();
-    yard_breath_step(&court.winter_breath, court.scene, court.backdrop, snow ? plate : NULL,
-                     court.shown_night, court.ready && env && env->quality == LW_ENV_QUALITY_FULL,
+    const bool full=court.ready && env && env->quality==LW_ENV_QUALITY_FULL;
+    const bool authored=yard_idle_step(&court.winter_idle,court.scene,court.backdrop,
+                                      snow ? plate : NULL,court.shown_night,full,lv_tick_get());
+    yard_breath_step(&court.winter_breath, court.scene, court.backdrop, snow && !authored ? plate : NULL,
+                     court.shown_night, full && !authored,
                      lv_tick_elaps(court.breath_started));
     if (couple->object == NULL) return;
     if (snow) {
@@ -901,16 +909,39 @@ static void refresh_backdrop(bool night)
     if (!wet_requested) court.approaching = false;
     const lv_image_dsc_t *previous = lv_image_get_src(court.backdrop);
     const bool snow = env != NULL && env->sky == LW_ENV_SKY_SNOW;
-    const lv_image_dsc_t *weather = !court.ready ? NULL : snow ?
+    const bool home_cat = lw_cat_at_home_bed();
+    if (!home_cat || !wet_requested || art != court.nap_legacy_art || night != court.nap_legacy_night)
+        court.nap_legacy_plate = false;
+    const lv_image_dsc_t *weather = !court.ready || court.nap_legacy_plate ? NULL : snow ?
         lw_v52_weather_art_snow(true, night, NULL) : lw_v52_weather_art_get(true, art, night);
+    if (home_cat && wet_requested && weather) {
+        const wet_plate_t kind = identify_wet_plate(weather);
+        if (kind == WET_BAKED || kind == WET_BAKED_UNKNOWN) {
+            /* Legacy plates have a cat painted into the shelter. Stay on
+             * procedural rain until this particular indoors nap ends. */
+            court.nap_legacy_plate = true;
+            court.nap_legacy_art = art;
+            court.nap_legacy_night = night;
+            if (weather != previous && weather != court.waiting_wet) lw_v52_weather_art_release(weather);
+            weather = NULL;
+        }
+    }
     const lv_image_dsc_t *backdrop = weather;
     lw_env_art_t shown_art = art;
     bool shown_night = night;
-    if (wet_requested && weather && court.wet == WET_NONE) {
+    if (court.nap_legacy_plate) {
+        if (court.waiting_wet && court.waiting_wet != previous)
+            lw_v52_weather_art_release(court.waiting_wet);
+        court.waiting_wet = NULL;
+        court.approaching = false;
+        backdrop = &court.backgrounds[night];
+        if (!backdrop->data) backdrop = &court.backgrounds[!night];
+        shown_night = backdrop == &court.backgrounds[1];
+    } else if (wet_requested && weather && court.wet == WET_NONE) {
         if (!court.approaching) {
             for (unsigned i = 0; i < PETS; ++i) {
                 actor_t *pet = &court.actor[i];
-                if (pet->shown == NULL || pet->phase == PET_AWAY) continue;
+                if (pet->shown == NULL || pet->phase == PET_AWAY || (i == CAT && home_cat)) continue;
                 court.approaching = true;
                 court.approach_x[i] = pet->contact_x;
                 court.approach_y[i] = pet->contact_y;
@@ -950,13 +981,15 @@ static void refresh_backdrop(bool night)
         shown_night = backdrop == &court.backgrounds[1];
     }
     if (backdrop->data == NULL) return;
-    if (previous != backdrop) {
+    if (previous != backdrop || court.shown_art != shown_art || court.shown_night != shown_night) {
         const wet_plate_t old_wet = court.wet;
-        court.wet = shown_art >= LW_ENV_ART_RAIN ? identify_wet_plate(backdrop) : WET_NONE;
+        court.wet = !court.nap_legacy_plate && shown_art >= LW_ENV_ART_RAIN ? identify_wet_plate(backdrop) : WET_NONE;
         court.shown_art = shown_art;
         court.shown_night = shown_night;
-        lv_image_set_src(court.backdrop, backdrop);
-        lw_v52_weather_art_release(previous);
+        if (previous != backdrop) {
+            lv_image_set_src(court.backdrop, backdrop);
+            lw_v52_weather_art_release(previous);
+        }
         if (old_wet != WET_NONE && court.wet == WET_NONE) {
             /* Restart the dry route from its closest ground perch rather
              * than fast-forwarding through movements during the shower. */
@@ -1184,8 +1217,33 @@ static void install_assets(const request_t *request)
         actor->habit_rng = lw_pet_seed(actor->last_motion, 0x73a848bu * ((unsigned)id + 1u));
         actor->excursion_started = actor->last_motion;
         actor->excursion_wait = lw_pet_range(&actor->habit_rng, 38000u, 89000u) + (unsigned)id * 9000u;
+        if (id == CAT && lw_cat_at_home_bed()) {
+            lv_obj_add_flag(actor->object, LV_OBJ_FLAG_HIDDEN);
+            continue;
+        }
         const perch_t *where = pets[id].route;
-        if (id == DOG && actor->rest.pixels != NULL && actor->rise.pixels != NULL) {
+        const lw_cat_yard_life_t *saved = &lw_v52_cat_life.yard;
+        if (id == CAT && saved->valid && saved->perch < pets[id].count && saved->phase <= PET_ENTERING) {
+            actor->phase = (pet_phase_t)saved->phase;
+            actor->perch = saved->perch;
+            actor->left = saved->left;
+            actor->settle = saved->settle;
+            actor->ready_to_move = saved->ready_to_move;
+            actor->completed_first_tour = saved->completed_first_tour;
+            actor->travel_ms = saved->travel_ms;
+            actor->habit_rng = saved->rng;
+            actor->last_motion -= saved->phase_age;
+            actor->excursion_started -= saved->excursion_age;
+            actor->excursion_wait = saved->excursion_wait;
+            actor->pause_ms = saved->pause_ms;
+            if (actor->phase == PET_AWAY) {
+                lv_obj_add_flag(actor->object, LV_OBJ_FLAG_HIDDEN);
+                continue;
+            }
+            const clip_t *initial = actor->phase == PET_LYING && actor->rest.pixels ?
+                &actor->rest : actor->stand.pixels ? &actor->stand : &actor->idle;
+            pose(actor, initial, 0, saved->x, saved->y);
+        } else if (id == DOG && actor->rest.pixels != NULL && actor->rise.pixels != NULL) {
             actor->phase = PET_LYING;
             pose(actor, &actor->rest, 0, where->x, where->y);
         } else {
@@ -1459,6 +1517,12 @@ static void animate_pet(actor_id_t id)
 {
     actor_t *actor = &court.actor[id];
     if (actor->object == NULL) return;
+    if (id == CAT && lw_cat_at_home_bed()) {
+        lv_obj_add_flag(actor->object, LV_OBJ_FLAG_HIDDEN);
+        lw_pet_shadow_hide(&actor->shadow);
+        actor->last_motion = actor->excursion_started = lv_tick_get();
+        return;
+    }
     if (court.approaching || umbrella_scene()) {
         animate_shelter(id);
         return;
@@ -1844,12 +1908,25 @@ static void input(lv_event_t *event)
 static void detach(lv_event_t *event)
 {
     (void)event;
+    const actor_t *cat = &court.actor[CAT];
+    if (court.ready && cat->object && !court.approaching && !umbrella_scene() && !lw_cat_at_home_bed()) {
+        const uint32_t now = lv_tick_get();
+        lw_v52_cat_life.yard = (lw_cat_yard_life_t){
+            .valid = true, .left = cat->left, .settle = cat->settle,
+            .ready_to_move = cat->ready_to_move, .completed_first_tour = cat->completed_first_tour,
+            .phase = (unsigned)cat->phase, .perch = cat->perch, .travel_ms = cat->travel_ms,
+            .rng = cat->habit_rng, .phase_age = now - cat->last_motion,
+            .excursion_age = now - cat->excursion_started, .excursion_wait = cat->excursion_wait,
+            .pause_ms = cat->pause_ms, .x = cat->contact_x, .y = cat->contact_y,
+        };
+    }
     if (court.request != NULL) loader_set(&court.request->canceled, 1);
     if (court.timer != NULL) lv_timer_delete(court.timer);
     lw_v52_scene_audio_stop();
     lw_v52_effects_unmount();
     lw_v52_weather_art_release(court.waiting_wet);
     clear_shelter_patch();
+    yard_idle_release(&court.winter_idle);
     yard_breath_release(&court.winter_breath);
     if (court.backdrop != NULL) {
         const void *previous = lv_image_get_src(court.backdrop);
@@ -2015,6 +2092,10 @@ int lw_v51_courtyard_winter_breath_level(unsigned person)
 {
     if (person >= YARD_BREATH_PATCHES || !court.winter_breath.actor[person].visible) return -1;
     return court.winter_breath.actor[person].level;
+}
+int lw_v51_courtyard_winter_idle_frame(void)
+{
+    return court.winter_idle.pin ? (int)court.winter_idle.frame : -1;
 }
 bool lw_v51_courtyard_sheltered(void)
 {

@@ -640,60 +640,59 @@ static void check_courtyard_actions(const char *root, const char *out, bool has_
     expect(lw_sfx_play("click"), "a one shot clip can be queued");
 }
 
-static void check_courtyard_perches(const char *out, bool action_fixture)
+static void check_courtyard_perches(const char *root, const char *out, bool action_fixture)
 {
-    static const struct {
-        unsigned time_ms;
-        lv_area_t area;
-        const char *capture;
-        const char *check;
-    } samples[] = {
-        {3900, {663, 254, 727, 317}, "18b-courtyard-cat-bench", "cat reaches the right end of the bench"},
-        {14000, {345, 280, 396, 317}, "18c-courtyard-slime-bench", "slime reaches the left end of the bench"},
-        {16500, {201, 158, 265, 221}, "18d-courtyard-cat-window", "cat reaches the window ledge"},
-    };
+    const lv_area_t cat_bench = {663, 254, 727, 317};
+    const lv_area_t slime_bench = {345, 280, 396, 317};
+    const lv_area_t cat_window = {201, 158, 265, 221};
+    const lv_area_t dog_bench = {320, 238, 425, 319};
     const lv_area_t bare_wall = {620, 90, 720, 116};
-    const uint32_t wall = courtyard_pixel_hash(bare_wall);
     static uint16_t wall_pixels[128 * 64];
     courtyard_pixel_snapshot(bare_wall, wall_pixels);
-    uint32_t initial[sizeof(samples) / sizeof(samples[0])];
-    for (size_t i = 0; i < sizeof(samples) / sizeof(samples[0]); ++i) {
-        initial[i] = courtyard_pixel_hash(samples[i].area);
-    }
-    const lv_area_t dog_bench = {320, 238, 425, 319};
-    const uint32_t dog_bench_initial = courtyard_pixel_hash(dog_bench);
-
+    const uint32_t slime_initial = courtyard_pixel_hash(slime_bench);
+    const uint32_t dog_initial = courtyard_pixel_hash(dog_bench);
     const uint32_t torso = courtyard_pixel_hash(courtyard_torsos);
     v5_host_test_advance(1400);
     expect(courtyard_pixel_hash(courtyard_torsos) != torso, "the seated couple breathes in daylight");
 
-    unsigned elapsed = 1400;
-    for (size_t i = 0; i < sizeof(samples) / sizeof(samples[0]); ++i) {
-        v5_host_test_advance(samples[i].time_ms - elapsed);
-        elapsed = samples[i].time_ms;
-        bool reached = courtyard_pixel_hash(samples[i].area) != initial[i];
-        if (i + 1 == sizeof(samples) / sizeof(samples[0])) {
-            if (action_fixture) {
-                expect(courtyard_pixel_hash(dog_bench) != dog_bench_initial, "the puppy reaches the bench");
-                screenshot(out, "18g-courtyard-puppy-bench");
+    /* The cat can now resume any part of the route after a scene swap.
+     * Observe both authored contact points and painted sprites, rather
+     * than insisting on the first lap's previous absolute timestamps.
+     * Keep the original fixed-time fixture sampling for dog and slime. */
+    bool reached_bench = false, reached_window = false;
+    for (unsigned elapsed = 1400u; elapsed <= 105000u; elapsed += 100u) {
+        int x, y;
+        if (lw_v51_courtyard_cat_position(&x, &y)) {
+            if (!reached_bench && abs(x - 696) <= 9 && abs(y - 319) <= 9 &&
+                !courtyard_matches_plate(root, cat_bench)) {
+                reached_bench = true;
+                screenshot(out, "18b-courtyard-cat-bench");
+                expect(courtyard_pixel_changed(bare_wall, wall_pixels) * 4u <= courtyard_pixel_count(bare_wall),
+                       "bench motion preserves the surrounding courtyard wall");
             }
-            /* Window arrival depends on the preceding perches' variable
-             * rests. Observe the authored window pose, not a single tick. */
-            reached = false;
-            for (unsigned wait = 0; !reached && wait <= 7000u; wait += 100u) {
-                if (wait) v5_host_test_advance(100);
-                int x, y;
-                reached = lw_v51_courtyard_cat_position(&x, &y) && abs(x - 234) <= 9 &&
-                          abs(y - 223) <= 9 && courtyard_pixel_hash(samples[i].area) != initial[i];
+            if (!reached_window && abs(x - 234) <= 9 && abs(y - 223) <= 9 &&
+                !courtyard_matches_plate(root, cat_window)) {
+                reached_window = true;
+                screenshot(out, "18d-courtyard-cat-window");
+                expect(courtyard_pixel_changed(bare_wall, wall_pixels) * 4u <= courtyard_pixel_count(bare_wall),
+                       "window motion preserves the surrounding courtyard wall");
             }
         }
-        screenshot(out, samples[i].capture);
-        expect(reached, samples[i].check);
-        /* Sixteen raindrops sweeping a 101x27 wall can repaint a fifth of it;
-         * a backdrop that moved would repaint all of it. */
-        expect(courtyard_pixel_changed(bare_wall, wall_pixels) * 4u <= courtyard_pixel_count(bare_wall),
-               "perch motion preserves the surrounding courtyard wall");
+        if (elapsed == 14000u) {
+            expect(courtyard_pixel_hash(slime_bench) != slime_initial, "slime reaches the left end of the bench");
+            screenshot(out, "18c-courtyard-slime-bench");
+            expect(courtyard_pixel_changed(bare_wall, wall_pixels) * 4u <= courtyard_pixel_count(bare_wall),
+                   "slime motion preserves the surrounding courtyard wall");
+        }
+        if (elapsed == 16500u && action_fixture) {
+            expect(courtyard_pixel_hash(dog_bench) != dog_initial, "the puppy reaches the bench");
+            screenshot(out, "18g-courtyard-puppy-bench");
+        }
+        if (elapsed >= 16500u && reached_bench && reached_window) break;
+        v5_host_test_advance(100);
     }
+    expect(reached_bench, "cat reaches the right end of the bench");
+    expect(reached_window, "cat reaches the window ledge");
 }
 
 bool v5_host_wait_for_courtyard(void)
@@ -817,11 +816,16 @@ static void check_courtyard(const char *root, const char *out)
     const bool action_fixture = has_courtyard_action_fixture(root);
     if (action_fixture) {
         check_courtyard_actions(root, out, has_card_file(root, "weather/courtyard-clear-day-vine.lwfa"));
+        int before_x = 0, before_y = 0, resumed_x = 0, resumed_y = 0;
+        const bool before = lw_v51_courtyard_cat_position(&before_x, &before_y);
         tap_scene_nav();
         tap_scene_nav();
         expect(v5_host_wait_for_courtyard(), "the reopened courtyard settles");
         expect(lw_v5_page() == LW_V5_COURTYARD && lw_v51_courtyard_ready(),
-               "reopening resets the animated courtyard");
+               "the animated courtyard remounts");
+        const bool resumed = lw_v51_courtyard_cat_position(&resumed_x, &resumed_y);
+        expect(before == resumed && (!before || (abs(resumed_x - before_x) <= 33 &&
+               abs(resumed_y - before_y) <= 33)), "the outdoor cat resumes its route instead of respawning");
         if (getenv("LW_TEST_CAPTURE_MOTION") != NULL) {
             v5_host_test_advance(2500);
             for (unsigned frame = 0; frame < 30; ++frame) {
@@ -847,12 +851,12 @@ static void check_courtyard(const char *root, const char *out)
         }
     }
     if (motion_fixture) {
-        check_courtyard_perches(out, action_fixture);
+        check_courtyard_perches(root, out, action_fixture);
         tap_scene_nav();
         tap_scene_nav();
         expect(v5_host_wait_for_courtyard(), "the reopened courtyard settles");
         expect(lw_v5_page() == LW_V5_COURTYARD && lw_v51_courtyard_ready() &&
-               !lw_v51_courtyard_is_night(), "reopening resets the daytime courtyard");
+               !lw_v51_courtyard_is_night(), "the resumed courtyard remains in daylight");
     }
 
     const lw_v51_courtyard_assets_t dry_assets = lw_v51_courtyard_asset_stats();
@@ -1515,11 +1519,19 @@ static void check_moving_lamps(const char *root, const char *out)
     lw_v5_show(LW_V5_NIGHT);
     int x = 0, y = 0;
     bool room_ready = false;
-    for (unsigned i = 0; i < 240 && !room_ready; ++i) {
-        v5_host_test_advance(25);
-        wait_for_asset_worker(4);
-        room_ready = lw_v51_room_pet_position(&x, &y) &&
+    int previous_room_x = 0;
+    bool previous_room_sample = false;
+    /* Scene swaps no longer reset the cat to the first patrol waypoint.
+     * Compare the next actual rug-to-lamp passage on the live schedule. */
+    for (unsigned i = 0; i < 1400u && !room_ready; ++i) {
+        v5_host_test_advance(100);
+        if (i < 55u) wait_for_asset_worker(4);
+        const bool visible = lw_v51_room_pet_position(&x, &y);
+        room_ready = visible && previous_room_sample && x > previous_room_x &&
+                     x >= 381 && x < 485 && y > 465 &&
                      (!expect_room_map || lw_v51_room_pet_has_normal_map());
+        previous_room_sample = visible;
+        previous_room_x = x;
     }
     expect(room_ready, "the room lamp shades an actual moving pet with a matching normal pack if present");
     if (!room_ready) return;
@@ -1546,9 +1558,9 @@ static void check_moving_lamps(const char *root, const char *out)
            "the courtyard opens at night for the wall-lamp test");
     bool lit_sample = false, distant = false;
     frame = 0;
-    for (unsigned i = 0; i < 440 && !distant; ++i) {
+    for (unsigned i = 0; i < 1500u && !distant; ++i) {
         v5_host_test_advance(80);
-        if (expect_yard_map) wait_for_asset_worker(2);
+        if (expect_yard_map && i < 100u) wait_for_asset_worker(2);
         if (!lw_v51_courtyard_cat_position(&x, &y)) continue;
         const bool mapped = lw_v51_courtyard_cat_has_normal_map();
         if (!lit_sample && x > 690 && (!expect_yard_map || mapped)) {
@@ -1569,6 +1581,97 @@ static void check_moving_lamps(const char *root, const char *out)
     expect(observe_pet_excursion(true), "the courtyard cat walks out, stays away, and walks back in through the foreground");
     tap_scene_nav();
     expect(lw_v5_page() == LW_V5_NIGHT, "leaving a lit courtyard reaches the same night room");
+}
+
+static void check_cat_bed_state(const char *root, const char *out)
+{
+    if (!has_card_file(root, "courtyard.lwfa")) return;
+    lw_v5_show(LW_V5_NIGHT);
+    int x = 0, y = 0;
+    bool went_to_bed = false;
+    const bool film = getenv("LW_TEST_CAPTURE_CAT_BED") != NULL;
+    unsigned footfall = 0, departure = 0;
+    for (unsigned i = 0; i < 5200u && !lw_v51_room_cat_napping(); ++i) {
+        v5_host_test_advance(100);
+        if (i < 50u) wait_for_asset_worker(3);
+        if (lw_v51_room_pet_position(&x, &y)) {
+            if (x > 854 && x < 915) went_to_bed = true;
+            if (film && x > 805) {
+                char name[40];
+                snprintf(name, sizeof(name), "cat-bed-move-%03u", footfall++);
+                screenshot(out, name);
+            }
+        }
+    }
+    const bool napping = lw_v51_room_cat_napping() && lw_v51_room_pet_position(&x, &y);
+    expect(went_to_bed && napping && x == 923 && y == 405,
+           "cat walks to the bookshelf pet bed and settles into its closed-eye pose");
+    if (!napping) return;
+    screenshot(out, "cat-napping-bed");
+    for (unsigned repeat = 0; repeat < 2; ++repeat) {
+        const bool wet = repeat == 1 && has_card_file(root, "weather/courtyard-rain-night.lwr");
+        if (wet) {
+            control(LW_V5_SET_WEATHER);
+            control(LW_V5_WEATHER_RAIN);
+            control(LW_V5_CANCEL);
+        }
+        lw_v5_show(LW_V5_COURTYARD);
+        bool isolated = v5_host_wait_for_courtyard();
+        for (unsigned i = 0; i < 16; ++i) {
+            v5_host_test_advance(100);
+            isolated &= !lw_v51_courtyard_cat_position(NULL, NULL);
+        }
+        expect(isolated, "the sleeping cat cannot appear in the courtyard");
+        if (wet) {
+            bool rain = false;
+            for (unsigned i = 0; i < 55u && !rain; ++i) {
+                v5_host_test_advance(90);
+                wait_for_asset_worker(4);
+                const lw_v52_effects_sample_t fx = lw_v52_effects_sample();
+                rain = fx.art == LW_ENV_ART_RAIN && fx.drops > 0 &&
+                       !lw_v51_courtyard_cat_position(NULL, NULL);
+            }
+            expect(rain, "the sleeping cat stays at home while the yard still renders rain");
+        }
+        if (repeat == 0) screenshot(out, "cat-asleep-yard-view");
+        lw_v5_show(LW_V5_NIGHT);
+        if (wet) {
+            control(LW_V5_SET_WEATHER);
+            control(LW_V5_WEATHER_CLEAR);
+            control(LW_V5_CANCEL);
+        }
+        for (unsigned i = 0; i < 110u && !lw_v51_room_cat_napping(); ++i) {
+            v5_host_test_advance(25);
+            wait_for_asset_worker(3);
+        }
+        expect(lw_v51_room_cat_napping() && lw_v51_room_pet_position(&x, &y) && x == 923 && y == 405,
+               "the same nap and bed contact survive returning to the room");
+        if (repeat == 0) screenshot(out, "cat-asleep-back-room");
+    }
+    lw_v5_show(LW_V5_COURTYARD);
+    bool stays_home = v5_host_wait_for_courtyard();
+    for (unsigned i = 0; i < 54; ++i) {
+        v5_host_test_advance(1000);
+        stays_home &= !lw_v51_courtyard_cat_position(NULL, NULL);
+    }
+    expect(stays_home, "an expired nap never causes the cat to wake outside");
+    lw_v5_show(LW_V5_NIGHT);
+    bool wakes_at_bed = false;
+    for (unsigned i = 0; i < 120u; ++i) {
+        v5_host_test_advance(25);
+        wait_for_asset_worker(3);
+        if (lw_v51_room_pet_position(&x, &y)) {
+            wakes_at_bed = !lw_v51_room_cat_napping() && x >= 910 && y < 420;
+            break;
+        }
+    }
+    expect(wakes_at_bed, "cat walks back onto the floor from the bed after the nap expires");
+    if (film && wakes_at_bed) for (unsigned i = 0; i < 27u; ++i) {
+        char name[40];
+        snprintf(name, sizeof(name), "cat-bed-wake-%03u", departure++);
+        screenshot(out, name);
+        v5_host_test_advance(100);
+    }
 }
 
 LV_FONT_DECLARE(lw_font_device_18);
@@ -1965,9 +2068,20 @@ static void check_snow_and_life(const char *root, const char *out)
             moved |= a>=0 && b>=0 && (first!=a || second!=b);
             separated |= a>=0 && b>=0 && a!=b;
         }
-        expect(art ? moved && separated :
-               lw_v51_courtyard_winter_breath_level(0)<0,
-               "only the matched winter artwork has independent jacket breathing");
+        if (art && has_card_file(root,"weather/courtyard-snow-idle-day.lwy")) {
+            unsigned seen=0;
+            for (unsigned i=0;i<125;++i) {
+                wait_for_asset_worker(3);
+                v5_host_test_advance(40);
+                const int frame=lw_v51_courtyard_winter_idle_frame();
+                if (frame>=0) seen |= 1u<<(unsigned)frame;
+            }
+            expect(seen==0xffffu && lw_v51_courtyard_winter_breath_level(0)<0,
+                   "the reviewed Meowa winter idle plays all 16 frames without the fallback layer");
+        } else {
+            expect(art ? moved && separated : lw_v51_courtyard_winter_breath_level(0)<0,
+                   "only the matched winter artwork has independent jacket breathing");
+        }
         if (getenv("LW_YARD_BREATH_CAPTURE")) {
             for (unsigned i=0;i<148;++i) {
                 char name[48];
@@ -1979,6 +2093,26 @@ static void check_snow_and_life(const char *root, const char *out)
         screenshot(out, "snow-courtyard");
         life_preview_frames(out,"snow-yard-clip",165);
         if (getenv("LW_SNOW_CAPTURE") != NULL) motion_capture(out, 240);
+        if (art && has_card_file(root,"weather/courtyard-snow-idle-night.lwy")) {
+            tap(785,60);
+            unsigned seen=0;
+            for (unsigned i=0;i<145;++i) {
+                wait_for_asset_worker(3);
+                v5_host_test_advance(45);
+                const int frame=lw_v51_courtyard_winter_idle_frame();
+                if (frame>=0 && lw_v52_effects_sample().night) seen |= 1u<<(unsigned)frame;
+            }
+            expect(seen==0xffffu,"the night Meowa idle plays a full cycle with the actual night plate");
+            if (getenv("LW_YARD_BREATH_CAPTURE")) {
+                for (unsigned i=0;i<78;++i) {
+                    char name[48];
+                    snprintf(name,sizeof(name),"yard-breath-night-%04u",i);
+                    v5_host_test_advance(40);
+                    screenshot(out,name);
+                }
+            }
+            tap(785,60);
+        }
     }
     if (wardrobe) {
         lw_v5_show(LW_V5_SETTINGS);
@@ -2291,6 +2425,7 @@ int v52_host_weather_test(const char *root, const char *out)
            has_label(lw_v5_root(), "未开启") &&
            lw_v5_control(LW_V5_CANCEL) == NULL, "settings switch disables backup directly");
     check_moving_lamps(root, out);
+    check_cat_bed_state(root, out);
     check_room_weather_replacement(root, out);
     check_snow_and_life(root, out);
     check_plain_room_lighting(out);

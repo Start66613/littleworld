@@ -36,7 +36,7 @@ KINDS = {
     ".lwr": "scene-plate", ".lwfa": "animation", ".lwn": "sprite-normals",
     ".wav": "audio", ".lwcx": "device-content", ".lwph": "photo", ".lwp": "animation",
     ".ttf": "font", ".bin": "binary", ".txt": "text", ".lww": "wardrobe-clip",
-    ".lwb": "wardrobe-eyes",
+    ".lwb": "wardrobe-eyes", ".lwy": "winter-idle",
 }
 SCENE = re.compile(r"(?:weather/)?(room|courtyard)-(?:(clear|cloudy|overcast|rain|storm|snow)-)?(day|night)(?:-(.*))?\.(lwr|lwfa)")
 # Geometry for authored assets added after the source-production manifest.
@@ -288,6 +288,20 @@ def compose(target, winter=None, wardrobe=None, blink=None):
                     raise ValueError(f"invalid winter asset: {rel}")
                 (target / rel).write_bytes(payload)
                 provenance[rel] = "winter-art-overlay"
+        for phase in ("day", "night"):
+            rel = f"weather/courtyard-snow-idle-{phase}.lwy"
+            src = winter / rel
+            if not src.is_file():
+                continue
+            if src.stat().st_size != 16 + 240*180*3*16:
+                raise ValueError(f"unexpected winter idle size: {rel}")
+            payload = src.read_bytes()
+            if struct.unpack_from("<4s6H", payload) != (b"LWY1",240,180,406,146,16,125):
+                raise ValueError(f"invalid winter idle geometry: {rel}")
+            (target / rel).write_bytes(payload)
+            author_metadata[rel] = {"dimensions": [240,180], "position": [406,146],
+                                   "frames": 16, "frame_interval_ms": 125}
+            provenance[rel] = "meowa-winter-idle-overlay"
         if wardrobe is None and (winter / WINTER_KNITS).is_file():
             wardrobe = winter / WINTER_KNITS
             if blink is None and (winter / WINTER_BLINK).is_file():
