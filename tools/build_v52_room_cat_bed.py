@@ -10,10 +10,21 @@ from tempfile import TemporaryDirectory
 
 import numpy as np
 from PIL import Image
-from scipy.ndimage import binary_closing, binary_fill_holes, gaussian_filter, label
+from scipy.ndimage import binary_closing, binary_dilation, binary_opening, binary_fill_holes, gaussian_filter, label
 
 ENTRY_X = [44,44,48,54,66,75,87,91,96,100,103,105,105,105,105,105]
 ENTRY_Y = [83,83,81,79,77,74,73,73,73,72,72,73,73,73,73,73]
+# The original ellipse crossed the ears when the head rose. These are
+# reviewed per-frame search windows in the raw 164x136 animation, not masks.
+ENTRY_WINDOWS = [
+    (10,32,78,106), (5,30,79,106), (8,25,84,106), (9,22,90,107),
+    (12,21,101,104), (17,19,109,101), (19,18,116,92), (28,18,122,86),
+    (51,19,125,85), (61,28,131,85), (62,29,131,85), (62,29,132,85),
+    (61,29,132,85), (61,30,132,85), (61,30,132,85), (61,30,132,85),
+]
+# Inside-ear landmarks reviewed against the untouched source, one per cel.
+ENTRY_EAR = [(61,33),(63,33),(70,28),(77,25),(89,23),(80,21),(85,23),(91,25),
+             (95,29),(99,35),(100,36),(100,36),(100,36),(100,36),(100,36),(100,36)]
 
 def extract(clip_path, base, origin, shape, idle):
     clip = Image.open(clip_path)
@@ -32,21 +43,38 @@ def extract(clip_path, base, origin, shape, idle):
         dx,dy=X-cx,Y-cy
         loose=(dx/(43 if idle else 42))**2+(dy/(34 if idle else 26 if i>=9 else 38))**2<1
         strict=(dx/(35 if idle else 34))**2+(dy/(29 if idle else 22 if i>=9 else 34))**2<1
-        strong=binary_closing((delta>36)&loose,iterations=2)&loose
+        if not idle:
+            left,top,right,bottom=ENTRY_WINDOWS[i]
+            loose=(X>=left)&(X<right)&(Y>=top)&(Y<bottom)
+        strong=binary_closing((delta>(36 if idle else 33))&loose,iterations=2)&loose
         field,n=label(strong)
         score=np.bincount(field[strict].ravel(),minlength=n+1);score[0]=0
         if not np.any(score):
             raise ValueError(f"no cat found in frame {i+1}")
         core=binary_fill_holes(field==np.argmax(score))
+        if not idle:
+            # Isolated bedding remnants are more pink than the orange fur.
+            # Preserve the closed body, removing only thin protrusions.
+            interior=binary_opening(core,iterations=2)
+            reachable=binary_dilation(interior,iterations=2)
+            head = (X > ENTRY_X[i]+(2 if i < 7 else -2)) & (Y < (67 if i < 9 else 63))
+            core=binary_fill_holes(core & (reachable | head))
         if not 450 <= int(core.sum()) <= 3500:
             raise ValueError(f"unexpected cat mask area at frame {i+1}")
         alpha=np.rint(np.clip(gaussian_filter(core.astype(float),.57)*1.20,0,1)*255).astype(np.uint8)
+        if not idle:
+            ear_x,ear_y=ENTRY_EAR[i]
+            if np.max(alpha[ear_y-1:ear_y+2,ear_x-1:ear_x+2]) < 192:
+                raise ValueError(f"entry frame {i+1} clips the reviewed ear landmark")
         out=np.dstack((rgb.astype(np.uint8),alpha))
         out[alpha==0]=0
         rgba.append(out)
     active=np.any(np.stack([f[:,:,3] > 6 for f in rgba]),axis=0)
     ys,xs=np.where(active)
-    x0=max(0,int(xs.min())-2);x1=min(width,int(xs.max())+3)
+    # One transparent column per side is sufficient for the entry patch;
+    # keep the established format limit so replacement cards need no reflash.
+    pad=2 if idle else 1
+    x0=max(0,int(xs.min())-pad);x1=min(width,int(xs.max())+pad+1)
     y0=max(0,int(ys.min())-2);y1=min(height,int(ys.max())+3)
     if (x1-x0)%2:
         if x1<width: x1+=1
