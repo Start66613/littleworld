@@ -41,7 +41,7 @@ static struct {
 static void render(view_t view);
 static void command(lv_event_t *event);
 static void dismiss(void);
-static lv_obj_t *s_retiring;
+static lv_obj_t *s_retiring, *s_retiring_heading;
 static const lv_point_t control_origin = {.x = 22, .y = -27};
 
 static lv_obj_t *box(lv_obj_t *parent, int x, int y, int w, int h, uint32_t color, int radius)
@@ -540,7 +540,14 @@ static void swipe_close(lv_event_t *event)
 void lw_v51_controls_open(lv_obj_t *parent, lw_system_t *system, const lw_v51_control_hooks_t *hooks)
 {
     if (!parent || c.overlay || !system || !hooks || !hooks->action) return;
-    if (s_retiring) lv_obj_delete(s_retiring);
+    lv_point_t from = control_origin;
+    if (s_retiring) {
+        if (s_retiring_heading) {
+            from.x = lv_obj_get_style_translate_x(s_retiring_heading, 0);
+            from.y = lv_obj_get_style_translate_y(s_retiring_heading, 0);
+        }
+        lv_obj_delete(s_retiring);
+    }
     c.system = system;
     c.hooks = hooks;
     c.overlay = box(parent, 0, 0, 1024, 600, INK, 0);
@@ -554,7 +561,7 @@ void lw_v51_controls_open(lv_obj_t *parent, lw_system_t *system, const lw_v51_co
     /* The live room shares the display bus. The scrim and frame land once;
      * carry the entry spring on the header instead of repainting 561×508
      * foreground pixels and the room underneath on each step. */
-    lw_v51_motion_sheet_open(c.heading, control_origin);
+    lw_v51_motion_sheet_open(c.heading, from);
 }
 
 void lw_v51_controls_refresh(void)
@@ -577,7 +584,7 @@ void lw_v51_controls_refresh(void)
 
 static void retiring_deleted(lv_event_t *event)
 {
-    if (lv_event_get_target_obj(event) == s_retiring) s_retiring = NULL;
+    if (lv_event_get_target_obj(event) == s_retiring) s_retiring = s_retiring_heading = NULL;
 }
 
 static void dismiss(void)
@@ -589,6 +596,7 @@ static void dismiss(void)
         lv_obj_add_flag(c.password, LV_OBJ_FLAG_HIDDEN);
     }
     s_retiring = c.overlay;
+    s_retiring_heading = c.heading;
     lv_obj_add_event_cb(s_retiring, retiring_deleted, LV_EVENT_DELETE, NULL);
     lw_v51_motion_sheet_close(s_retiring, c.heading, control_origin);
     memset(&c, 0, sizeof(c));

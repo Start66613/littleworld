@@ -3,12 +3,38 @@
 
 static void move_x(void *object, int32_t offset)
 {
-    lv_obj_set_style_translate_x(object, offset, 0);
+    if (lv_obj_get_style_translate_x(object, 0) != offset) lv_obj_set_style_translate_x(object, offset, 0);
 }
 
 static void move_y(void *object, int32_t offset)
 {
-    lv_obj_set_style_translate_y(object, offset, 0);
+    if (lv_obj_get_style_translate_y(object, 0) != offset) lv_obj_set_style_translate_y(object, offset, 0);
+}
+
+/* Time-normalized profiles sampled at equal fractions. Integer interpolation
+ * keeps the endpoint deterministic at any LVGL refresh rate. The press has
+ * one visible pixel of overtravel; large sheets get a much smaller ratio. */
+static int32_t settle_value(const lv_anim_t *anim, const uint16_t *samples, unsigned count)
+{
+    if (anim->act_time <= 0) return anim->start_value;
+    if (anim->act_time >= anim->duration) return anim->end_value;
+    const uint32_t step = (uint32_t)anim->act_time * (count - 1u) * 256u / (uint32_t)anim->duration;
+    const unsigned i = step / 256u, f = step % 256u;
+    const int32_t weight = (int32_t)((samples[i] * (256u - f) + samples[i + 1] * f + 128u) / 256u);
+    const int32_t p = (anim->end_value - anim->start_value) * weight;
+    return anim->start_value + (p + (p < 0 ? -512 : 512)) / 1024;
+}
+
+static int32_t sheet_settle(const lv_anim_t *anim)
+{
+    static const uint16_t samples[] = {0, 375, 672, 872, 1011, 1075, 1070, 1048, 1032, 1024};
+    return settle_value(anim, samples, sizeof(samples) / sizeof(samples[0]));
+}
+
+static int32_t tap_settle(const lv_anim_t *anim)
+{
+    static const uint16_t samples[] = {0, 500, 920, 1220, 1270, 1160, 1040, 1024};
+    return settle_value(anim, samples, sizeof(samples) / sizeof(samples[0]));
 }
 
 static void slide(lv_obj_t *object, lv_anim_exec_xcb_t apply, int32_t from, int32_t to,
@@ -82,7 +108,7 @@ static void press_offset(void *object, int32_t value)
 {
     for (uint32_t i = 0; i < lv_obj_get_child_count(object); ++i) {
         lv_obj_t *child = lv_obj_get_child(object, (int32_t)i);
-        if (tactile_child(child)) lv_obj_set_style_translate_y(child, value, 0);
+        if (tactile_child(child)) move_y(child, value);
     }
 }
 
@@ -96,7 +122,7 @@ static void tactile_event(lv_event_t *event)
         if (!tactile_child(child)) continue;
         /* The label and icon dip, the real control and its hit box don't move. */
         slide(button, press_offset, lv_obj_get_style_translate_y(child, 0), down ? 3 : 0,
-              down ? 48 : 135, down ? lv_anim_path_ease_out : lv_anim_path_overshoot, NULL);
+              down ? 42 : 148, down ? lv_anim_path_ease_out : tap_settle, NULL);
         break;
     }
 }
@@ -139,8 +165,8 @@ void lw_v51_motion_sheet_open(lv_obj_t *panel, lv_point_t from)
     if (!panel) return;
     /* Translate native pixels. No scaling, opacity layer, blur or recapture
      * of the scene under the panel. Keep the scrim fixed while it travels. */
-    slide(panel, move_x, from.x, 0, 205, lv_anim_path_overshoot, NULL);
-    slide(panel, move_y, from.y, 0, 205, lv_anim_path_overshoot, NULL);
+    slide(panel, move_x, from.x, 0, 188, sheet_settle, NULL);
+    slide(panel, move_y, from.y, 0, 188, sheet_settle, NULL);
 }
 
 static void block_hit_tree(lv_obj_t *object)
@@ -186,9 +212,17 @@ void lw_v51_motion_strip(lv_obj_t *strip, bool open, int32_t offset)
         const bool hidden = lv_obj_has_flag(strip, LV_OBJ_FLAG_HIDDEN);
         lv_obj_remove_flag(strip, LV_OBJ_FLAG_HIDDEN);
         slide(strip, move_y, hidden ? offset : lv_obj_get_style_translate_y(strip, 0), 0,
-              180, lv_anim_path_overshoot, NULL);
+              172, sheet_settle, NULL);
     } else {
         slide(strip, move_y, lv_obj_get_style_translate_y(strip, 0), offset,
               118, lv_anim_path_ease_in, hide_strip);
     }
+}
+
+void lw_v51_motion_strip_track(lv_obj_t *strip, int32_t offset)
+{
+    if (!strip) return;
+    lv_anim_delete(strip, move_y);
+    move_y(strip, offset);
+    lv_obj_remove_flag(strip, LV_OBJ_FLAG_HIDDEN);
 }

@@ -46,6 +46,7 @@ enum {
     FRAME_X = 423, FRAME_Y = 63, FRAME_W = 87, FRAME_H = 75,
     TODO_X = 749, TODO_Y = 442, TODO_W = 257, TODO_ROW_H = 31, TODO_LIMIT = 3,
     DOCK_X = 268, DOCK_Y = 506, DOCK_W = 474, DOCK_H = 57, DOCK_ITEM_W = 92,
+    DOCK_PREVIEW_TRAVEL = 66, DOCK_DRAG_DEADZONE = 8, DOCK_DRAG_COMMIT = 37,
     ROOM_MOTES = 3, ROOM_IDLE_TICK_MS = 25, ROOM_REACTION_TICK_MS = 16,
     MOTE_TICK_MS = 25, PAIR_CACHE_FRAMES = 8,
     REACTION_START_LIMIT_MS = 700, SCENE_POLL_MS = 100, SCENE_RETRY_MS = 3000,
@@ -145,6 +146,9 @@ static struct {
     const lw_clip_t *active_clip, *target_clip;
     unsigned next_reaction;
     bool phase_set, tracking, glass, dock_open, using_full_scene, motion_suspended, pause;
+    bool dock_dragging, dock_drag_candidate, dock_drag_from_open;
+    uint32_t dock_sample_at;
+    int dock_sample_y, dock_velocity;
     bool scene_pending, lamp_warm;
 } room;
 
@@ -576,6 +580,45 @@ static void tap_at(lv_point_t at)
     }
 }
 
+static void settle_dock(bool show, int32_t travel)
+{
+    room.dock_open = show;
+    if (show) room.dock_opened = lv_tick_get();
+    lw_v51_motion_strip(room.dock, show, travel);
+}
+
+static void track_dock(lv_point_t point)
+{
+    if (!room.tracking || !room.dock_drag_candidate) return;
+    const int dx = point.x - room.pressed_at.x;
+    const int dy = point.y - room.pressed_at.y;
+    if (point.y != room.dock_sample_y) {
+        const uint32_t now = lv_tick_get();
+        const uint32_t elapsed = now - room.dock_sample_at;
+        if (elapsed != 0) {
+            room.dock_velocity = elapsed <= 85 ?
+                (point.y - room.dock_sample_y) * 1000 / (int)elapsed : 0;
+            room.dock_sample_at = now;
+            room.dock_sample_y = point.y;
+        }
+    }
+    if (!room.dock_dragging) {
+        if (abs(dx) > 14 && abs(dx) > abs(dy) + 4) {
+            room.dock_drag_candidate = false;
+            return;
+        }
+        const int intent = room.dock_drag_from_open ? dy : -dy;
+        if (intent < DOCK_DRAG_DEADZONE || intent <= abs(dx)) return;
+        room.dock_dragging = true;
+    }
+    /* Follow pixels, not time. Reversing the finger retracts the preview;
+     * the dock doesn't receive taps until the gesture settles. */
+    int offset = room.dock_drag_from_open ? dy : DOCK_PREVIEW_TRAVEL + dy;
+    if (offset < 0) offset = 0;
+    if (offset > DOCK_PREVIEW_TRAVEL) offset = DOCK_PREVIEW_TRAVEL;
+    lw_v51_motion_strip_track(room.dock, offset);
+}
+
 static void input(lv_event_t *event)
 {
     lv_point_t point;
@@ -586,17 +629,40 @@ static void input(lv_event_t *event)
     case LV_EVENT_PRESSED:
         room.pressed_at = point;
         room.tracking = true;
+        room.dock_dragging = false;
+        room.dock_drag_from_open = room.dock_open;
+        room.dock_sample_at = lv_tick_get();
+        room.dock_sample_y = point.y;
+        room.dock_velocity = 0;
+        room.dock_drag_candidate = point.y >= 552 ||
+            (room.dock_open && inside(point, DOCK_X, DOCK_Y, DOCK_W, DOCK_H));
+        break;
+    case LV_EVENT_PRESSING:
+        track_dock(point);
         break;
     case LV_EVENT_PRESS_LOST:
         room.tracking = false;
+        if (room.dock_dragging) settle_dock(room.dock_drag_from_open, DOCK_PREVIEW_TRAVEL);
+        room.dock_dragging = room.dock_drag_candidate = false;
         break;
     case LV_EVENT_RELEASED: {
         if (!room.tracking) break;
+        track_dock(point);
         room.tracking = false;
         const int dx = point.x - room.pressed_at.x;
         const int dy = point.y - room.pressed_at.y;
-        if (room.pressed_at.y >= 552 && dy < -48 && -dy > abs(dx)) {
-            lw_v51_room_set_dock(true);
+        if (room.dock_dragging) {
+            /* Project only fresh motion; a held finger does not fling.
+             * Limit the projection to less than the commit distance, so
+             * changing one's mind near the origin still cancels the gesture. */
+            int coast = lv_tick_elaps(room.dock_sample_at) <= 85 ? room.dock_velocity * 85 / 1000 : 0;
+            if (coast > 26) coast = 26;
+            if (coast < -26) coast = -26;
+            const int projected = dy + coast;
+            const bool show = room.dock_drag_from_open ?
+                projected < DOCK_DRAG_COMMIT : projected <= -DOCK_DRAG_COMMIT;
+            room.dock_dragging = room.dock_drag_candidate = false;
+            settle_dock(show, DOCK_PREVIEW_TRAVEL);
         } else if ((room.pressed_at.x > 872 && room.pressed_at.y < 38 && dy > 48 && dy > abs(dx)) ||
                    (room.pressed_at.x >= 994 && dx < -48 && -dx > abs(dy))) {
             lw_v51_room_set_dock(false);
@@ -1032,6 +1098,7 @@ bool lw_v51_room_mount(lv_obj_t *parent, const char *root, bool courtyard_availa
     room.container = panel(parent, 0, 0, ROOM_W, ROOM_H, 0x805742, LV_OPA_COVER, 0);
     lv_obj_add_flag(room.container, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_PRESS_LOCK);
     lv_obj_add_event_cb(room.container, input, LV_EVENT_PRESSED, NULL);
+    lv_obj_add_event_cb(room.container, input, LV_EVENT_PRESSING, NULL);
     lv_obj_add_event_cb(room.container, input, LV_EVENT_PRESS_LOST, NULL);
     lv_obj_add_event_cb(room.container, input, LV_EVENT_RELEASED, NULL);
     room.background = image(room.container, 0, 0, NULL);
@@ -1215,11 +1282,16 @@ void lw_v51_room_set_dock(bool show)
     if (room.dock == NULL) return;
     if (show) room.dock_opened = lv_tick_get();
     if (room.dock_open == show) return;
-    room.dock_open = show;
-    lw_v51_motion_strip(room.dock, show, 28);
+    settle_dock(show, DOCK_PREVIEW_TRAVEL);
 }
 
 bool lw_v51_room_dock_visible(void) { return room.dock_open; }
+bool lw_v51_room_dock_position(int *translate_y)
+{
+    if (!room.dock || lv_obj_has_flag(room.dock, LV_OBJ_FLAG_HIDDEN)) return false;
+    if (translate_y) *translate_y = lv_obj_get_style_translate_y(room.dock, 0);
+    return true;
+}
 bool lw_v51_room_has_pair(void) { return room.active_clip != NULL || room.pair_image != NULL; }
 bool lw_v51_room_has_full_scene(void) { return room.using_full_scene; }
 const char *lw_v51_room_reaction_asset(void)

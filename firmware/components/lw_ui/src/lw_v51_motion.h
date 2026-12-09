@@ -29,3 +29,6 @@ lv_point_t lw_v51_motion_origin(lv_obj_t *panel, lv_obj_t *trigger, lv_point_t f
 /* Toggle a non-interactive strip such as the room dock. Reopening a
  * closing strip continues from its current position. */
 void lw_v51_motion_strip(lv_obj_t *strip, bool open, int32_t offset);
+
+/* Set the strip to the current finger position, taking over any settle. */
+void lw_v51_motion_strip_track(lv_obj_t *strip, int32_t offset);

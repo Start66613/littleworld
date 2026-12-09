@@ -49,7 +49,9 @@ typedef enum { EDIT_TIME, EDIT_ANNIVERSARY, EDIT_INTERVAL, EDIT_NIGHT } edit_kin
 
 static struct {
     lv_obj_t *root, *page, *overlay, *blank, *letter_music, *controls[LW_V5_CONTROL_COUNT];
-    lv_obj_t *sheet, *retiring_sheet;
+    lv_obj_t *sheet, *sheet_trigger, *retiring_sheet, *retiring_surface, *retiring_trigger;
+    lv_obj_t *viewer_info;
+    bool viewer_bar_open;
     lv_point_t sheet_origin;
     lv_obj_t *weather_summary, *weather_detail;
     lv_obj_t *clock_summary, *backup_detail, *backup_report;
@@ -579,14 +581,27 @@ static void gesture_event(lv_event_t *event)
 
 static void viewer_visibility(bool show)
 {
-    if (show) lv_obj_remove_flag(ui.viewer_bar, LV_OBJ_FLAG_HIDDEN);
-    else lv_obj_add_flag(ui.viewer_bar, LV_OBJ_FLAG_HIDDEN);
     if (ui.home_mode) {
-        /* The bar overlays the photo, so opening it never rescales the image
-         * or invalidates its entire region on every step of the animation. */
-        lw_v51_motion_enter(ui.viewer_bar, LW_V51_MOTION_Y, show ? 14 : 0, 110);
+        if (ui.viewer_bar_open == show) return;
+        ui.viewer_bar_open = show;
+        const lw_v5_control_t ids[] = {LW_V5_BACK, LW_V5_PREVIOUS, LW_V5_PAUSE, LW_V5_NEXT};
+        for (unsigned i = 0; i < ARRAY_COUNT(ids); ++i) {
+            lv_obj_t *control = ui.controls[ids[i]];
+            if (control) {
+                if (show) lv_obj_add_flag(control, LV_OBJ_FLAG_CLICKABLE);
+                else lv_obj_remove_flag(control, LV_OBJ_FLAG_CLICKABLE);
+            }
+        }
+        if (ui.viewer_info) {
+            if (show) lv_obj_add_flag(ui.viewer_info, LV_OBJ_FLAG_CLICKABLE);
+            else lv_obj_remove_flag(ui.viewer_info, LV_OBJ_FLAG_CLICKABLE);
+        }
+        /* Reversing the strip doesn't rebuild, rescale or reread the photo. */
+        lw_v51_motion_strip(ui.viewer_bar, show, 34);
         return;
     }
+    if (show) lv_obj_remove_flag(ui.viewer_bar, LV_OBJ_FLAG_HIDDEN);
+    else lv_obj_add_flag(ui.viewer_bar, LV_OBJ_FLAG_HIDDEN);
     lv_obj_set_height(ui.photo, show ? HEIGHT - 68 : HEIGHT);
     lv_obj_clean(ui.photo);
     paint_photo();
@@ -595,29 +610,42 @@ static void viewer_visibility(bool show)
 static void viewer_tap(lv_event_t *event)
 {
     (void)event;
-    viewer_visibility(lv_obj_has_flag(ui.viewer_bar, LV_OBJ_FLAG_HIDDEN));
+    viewer_visibility(ui.home_mode ? !ui.viewer_bar_open : lv_obj_has_flag(ui.viewer_bar, LV_OBJ_FLAG_HIDDEN));
 }
 
 static void retired_sheet_deleted(lv_event_t *event)
 {
-    if (lv_event_get_target_obj(event) == ui.retiring_sheet) ui.retiring_sheet = NULL;
+    if (lv_event_get_target_obj(event) == ui.retiring_sheet)
+        ui.retiring_sheet = ui.retiring_surface = ui.retiring_trigger = NULL;
 }
 
 static void enter_sheet(lv_obj_t *sheet, lv_event_t *event)
 {
     ui.sheet = sheet;
     if (!ui.home_mode) return;
-    if (ui.retiring_sheet) lv_obj_delete(ui.retiring_sheet);
-    ui.sheet_origin = lw_v51_motion_origin(sheet, event ? lv_event_get_target_obj(event) : NULL,
-                                           (lv_point_t){.x = 0, .y = 20});
-    lw_v51_motion_sheet_open(sheet, ui.sheet_origin);
+    lv_obj_t *trigger = event ? lv_event_get_target_obj(event) : NULL;
+    ui.sheet_trigger = trigger;
+    ui.sheet_origin = lw_v51_motion_origin(sheet, trigger, (lv_point_t){.x = 0, .y = 21});
+    /* Detail forms present above their source; preserve the source's left
+     * or right hint, but let vertical travel read as a temporary sheet. */
+    if (ui.sheet_origin.y < 16) ui.sheet_origin.y = 16;
+    lv_point_t from = ui.sheet_origin;
+    if (ui.retiring_sheet) {
+        if (trigger && trigger == ui.retiring_trigger && ui.retiring_surface) {
+            from.x = lv_obj_get_style_translate_x(ui.retiring_surface, 0);
+            from.y = lv_obj_get_style_translate_y(ui.retiring_surface, 0);
+        }
+        lv_obj_delete(ui.retiring_sheet);
+    }
+    lw_v51_motion_sheet_open(sheet, from);
 }
 
 static void dismiss_sheet(void)
 {
     lv_obj_t *overlay = ui.overlay;
     lv_obj_t *sheet = ui.sheet;
-    ui.overlay = ui.sheet = NULL;
+    lv_obj_t *trigger = ui.sheet_trigger;
+    ui.overlay = ui.sheet = ui.sheet_trigger = NULL;
     if (!overlay) return;
     if (!ui.home_mode || !sheet) {
         lv_obj_delete(overlay);
@@ -625,6 +653,8 @@ static void dismiss_sheet(void)
     }
     if (ui.retiring_sheet) lv_obj_delete(ui.retiring_sheet);
     ui.retiring_sheet = overlay;
+    ui.retiring_surface = sheet;
+    ui.retiring_trigger = trigger;
     lv_obj_add_event_cb(overlay, retired_sheet_deleted, LV_EVENT_DELETE, NULL);
     lw_v51_motion_sheet_close(overlay, sheet, ui.sheet_origin);
 }
@@ -763,9 +793,9 @@ static void paint_fullscreen(void)
         lv_label_set_long_mode(ui.photo_detail, LV_LABEL_LONG_MODE_DOTS);
         lv_obj_set_height(ui.photo_detail, 24);
         if (lw_v5_photos_count() > 0) {
-            lv_obj_t *info = box(ui.viewer_bar, 130, 0, 460, 68, DARK_PANEL, 0);
-            lv_obj_set_style_bg_opa(info, LV_OPA_TRANSP, 0);
-            button_press(info, open_photo_details, 0);
+            ui.viewer_info = box(ui.viewer_bar, 130, 0, 460, 68, DARK_PANEL, 0);
+            lv_obj_set_style_bg_opa(ui.viewer_info, LV_OPA_TRANSP, 0);
+            button_press(ui.viewer_info, open_photo_details, 0);
         }
     }
     if (lw_v5_photos_count() > 0) {
@@ -775,8 +805,10 @@ static void paint_fullscreen(void)
         ui.controls[LW_V5_NEXT] = button(ui.viewer_bar, "下一张", 874, 8, 121, 52, DARK_PANEL, SHEET, step_event, 1);
         (void)lw_v5_photos_load();
     }
-    if (ui.home_mode) paint_photo();
-    viewer_visibility(false);
+    if (ui.home_mode) {
+        paint_photo();
+        lv_obj_add_flag(ui.viewer_bar, LV_OBJ_FLAG_HIDDEN);
+    } else viewer_visibility(false);
 }
 
 static void letter_music_event(lv_event_t *event)
@@ -1117,7 +1149,9 @@ static void paint_page(lw_v5_page_t page)
     }
     ui.photo = ui.caption = ui.photo_detail = ui.album_list = ui.letter_scroll = ui.viewer_bar = NULL;
     ui.time = ui.date = ui.status = ui.anniversary = ui.next = ui.overlay = ui.letter_music = NULL;
-    ui.sheet = ui.retiring_sheet = NULL;
+    ui.sheet = ui.sheet_trigger = ui.retiring_sheet = ui.retiring_surface = ui.retiring_trigger = NULL;
+    ui.viewer_info = NULL;
+    ui.viewer_bar_open = false;
     memset(ui.controls, 0, sizeof(ui.controls));
     ui.weather_summary = ui.weather_detail = NULL;
     ui.clock_summary = ui.backup_detail = ui.backup_report = NULL;

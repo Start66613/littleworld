@@ -1049,6 +1049,70 @@ static void motion_capture_gesture(const char *out)
     motion_capture(out, 19);
 }
 
+static void dock_pointer(const char *out, int x, int y, bool pressed)
+{
+    lw_host_pointer_t *pointer = lw_host_pointer();
+    pointer->x = x;
+    pointer->y = y;
+    pointer->pressed = pressed;
+    if (getenv("LW_UI_MOTION_CAPTURE")) motion_capture(out, 2);
+    else v5_host_test_advance(40);
+}
+
+static void dock_track_test(const char *out)
+{
+    int first = 0, second = 0, reversed = 0;
+    dock_pointer(out, 510, 586, true);
+    dock_pointer(out, 509, 566, true);
+    expect(lw_v51_room_dock_position(&first) && !lw_v51_room_dock_visible(),
+           "the dock previews while the finger is still down");
+    dock_pointer(out, 509, 538, true);
+    expect(lw_v51_room_dock_position(&second) && second < first,
+           "dragging farther changes the dock position before release");
+    dock_pointer(out, 509, 573, true);
+    expect(lw_v51_room_dock_position(&reversed) && reversed > second,
+           "reversing the finger pulls the same dock back down");
+    dock_pointer(out, 509, 573, false);
+    motion_capture(out, 10);
+    v5_host_test_advance(180);
+    expect(!lw_v51_room_dock_position(NULL) && !lw_v51_room_dock_visible(),
+           "reversing short of the threshold cancels the open");
+
+    dock_pointer(out, 510, 586, true);
+    dock_pointer(out, 510, 570, true);
+    dock_pointer(out, 510, 551, true);
+    dock_pointer(out, 509, 534, true);
+    dock_pointer(out, 509, 534, false);
+    motion_capture(out, 20);
+    v5_host_test_advance(220);
+    expect(lw_v51_room_dock_visible() && lw_v51_room_dock_position(&first) && first == 0,
+           "an accepted swipe settles at the exact dock resting position");
+    dock_pointer(out, 510, 527, true);
+    dock_pointer(out, 510, 547, true);
+    dock_pointer(out, 510, 579, true);
+    expect(lw_v51_room_dock_position(&first) && first > 20,
+           "the open dock follows a downward drag");
+    dock_pointer(out, 510, 579, false);
+    motion_capture(out, 15);
+    v5_host_test_advance(180);
+    expect(!lw_v51_room_dock_visible() && !lw_v51_room_dock_position(NULL),
+           "a downward swipe hides the dock without blocking the room");
+    /* Same final coordinate, different recent velocity. */
+    dock_pointer(out, 510, 586, true);
+    dock_pointer(out, 510, 564, true);
+    v5_host_test_advance(105);
+    dock_pointer(out, 510, 564, false);
+    v5_host_test_advance(180);
+    expect(!lw_v51_room_dock_visible(), "a short drag held at rest does not fling the dock open");
+    dock_pointer(out, 510, 586, true);
+    dock_pointer(out, 510, 564, true);
+    dock_pointer(out, 510, 564, false);
+    v5_host_test_advance(200);
+    expect(lw_v51_room_dock_visible(), "a short quick flick uses recent velocity to open the dock");
+    lw_v51_room_set_dock(false);
+    v5_host_test_advance(150);
+}
+
 static void settings_motion_test(const char *out)
 {
     const lw_v5_page_t page = lw_v5_page();
@@ -1071,9 +1135,20 @@ static void settings_motion_test(const char *out)
            !lv_obj_has_flag(old_overlay, LV_OBJ_FLAG_CLICKABLE) &&
            !lv_obj_has_flag(cancel, LV_OBJ_FLAG_CLICKABLE),
            "the exiting sheet remains visible briefly but accepts no clicks");
-    motion_capture(out, 18);
-    control(LW_V5_SET_WEATHER);
-    expect(lw_v5_control(LW_V5_CANCEL) != NULL, "settings sheet can reopen immediately while exiting");
+    const int32_t before_x = sheet ? lv_obj_get_style_translate_x(sheet, 0) : 0;
+    const int32_t before_y = sheet ? lv_obj_get_style_translate_y(sheet, 0) : 0;
+    lv_obj_t *trigger = lw_v5_control(LW_V5_SET_WEATHER);
+    if (trigger) (void)lv_obj_send_event(trigger, LV_EVENT_CLICKED, NULL);
+    lv_obj_t *next = lw_v5_control(LW_V5_CANCEL);
+    lv_obj_t *new_sheet = next ? lv_obj_get_parent(next) : NULL;
+    expect(new_sheet && lv_obj_get_style_translate_x(new_sheet, 0) == before_x &&
+           lv_obj_get_style_translate_y(new_sheet, 0) == before_y,
+           "reopening the same settings sheet during exit starts from its visible position");
+    motion_capture(out, 12);
+    if (getenv("LW_UI_MOTION_CAPTURE")) {
+        control(LW_V5_CANCEL);
+        motion_capture(out, 18);
+    }
     lw_v5_show(page == LW_V5_SETTINGS ? LW_V5_HOME : page);
     v5_host_test_advance(225);
     expect(lw_v5_control(LW_V5_CANCEL) == NULL, "navigation cancels sheet callbacks safely");
@@ -1201,6 +1276,7 @@ int v51_host_test(const char *root, const char *out, lw_system_t *system)
     tap(501, 338);
     expect(!lw_v51_controls_active() && lw_v5_page() == LW_V5_HOME, "blank screen wakes to the room");
     motion_capture_gesture(out);
+    dock_track_test(out);
     settings_motion_test(out);
 
     if (root != NULL && data->photo_count > 0) {
@@ -1216,6 +1292,21 @@ int v51_host_test(const char *root, const char *out, lw_system_t *system)
         control(LW_V5_PHOTO);
         expect(photo != NULL && image != NULL && lv_obj_get_child(photo, 0) == image &&
                lv_obj_get_height(photo) == LW_HOST_HEIGHT, "viewer controls keep the full-size photo in place");
+        lv_obj_t *back = lw_v5_control(LW_V5_BACK);
+        lv_obj_t *bar = back ? lv_obj_get_parent(back) : NULL;
+        if (photo && bar) {
+            (void)lv_obj_send_event(photo, LV_EVENT_CLICKED, NULL);
+            v5_host_test_advance(65);
+            const int32_t reverse_y = lv_obj_get_style_translate_y(bar, 0);
+            expect(reverse_y > 0 && !lv_obj_has_flag(back, LV_OBJ_FLAG_CLICKABLE),
+                   "the picture toolbar slides out but cannot be clicked while closing");
+            (void)lv_obj_send_event(photo, LV_EVENT_CLICKED, NULL);
+            expect(lv_obj_get_style_translate_y(bar, 0) == reverse_y,
+                   "a rapid photo tap reverses the toolbar from its current position");
+            v5_host_test_advance(200);
+            expect(lv_obj_get_child(photo, 0) == image && lv_obj_get_style_translate_y(bar, 0) == 0,
+                   "reversing the toolbar neither replaces the photo nor leaves a displaced control");
+        }
         tap(260, 560);
         expect(has_label(lw_v5_root(), data->photos[lw_v5_photo_index()].description),
                "full-screen caption opens the complete photo note");

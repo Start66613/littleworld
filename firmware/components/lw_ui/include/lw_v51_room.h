@@ -30,6 +30,8 @@ void lw_v51_room_photo(const lv_image_dsc_t *photo);
 void lw_v51_room_clock_style(lw_v51_glass_style_t style);
 void lw_v51_room_set_dock(bool visible);
 bool lw_v51_room_dock_visible(void);
+/* A separating observation: visible preview does not imply a committed open. */
+bool lw_v51_room_dock_position(int *translate_y);
 bool lw_v51_room_has_pair(void);
 bool lw_v51_room_has_full_scene(void);
 const char *lw_v51_room_reaction_asset(void);
