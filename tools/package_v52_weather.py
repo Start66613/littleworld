@@ -205,11 +205,13 @@ def wardrobe_geometry(data):
     if len(data) < 16:
         raise ValueError("truncated wardrobe header")
     magic, w, h, x, y, frames, flags = struct.unpack_from("<4s6H", data)
-    if (magic != b"LWW1" or not 0 < w <= 256 or w % 2 or not 0 < h <= 240 or
-            x + w > 1024 or y + h > 600 or frames != 3 or flags or len(data) != 16 + w*h*9):
+    if ((magic, frames) not in ((b"LWW1", 3), (b"LWW8", 8)) or
+            not 0 < w <= 256 or w % 2 or not 0 < h <= 240 or
+            x + w > 1024 or y + h > 600 or flags or
+            len(data) != 16 + w*h*frames*3 or len(data) - 16 > 1280*1024):
         raise ValueError("invalid wardrobe dimensions or payload length")
     area = w*h
-    for i in range(3):
+    for i in range(frames):
         start = 16 + i*area*3 + area*2
         if not any(data[start:start + area]):
             raise ValueError("wardrobe frame has no visible pixels")
@@ -297,8 +299,8 @@ def compose(target, winter=None, wardrobe=None, blink=None):
         out.write_bytes(payload)
         provenance[WINTER_KNITS] = "winter-knits-overlay"
     if blink is not None:
-        if wardrobe is None:
-            raise ValueError("eye animation requires the corresponding winter wardrobe")
+        if wardrobe is None or author_metadata[WINTER_KNITS]["frames"] != 3:
+            raise ValueError("eye patches only accompany the legacy three-frame winter wardrobe")
         payload = blink.read_bytes()
         author_metadata[WINTER_BLINK] = wardrobe_blink_geometry(payload, author_metadata[WINTER_KNITS]["dimensions"])
         (target / WINTER_BLINK).write_bytes(payload)

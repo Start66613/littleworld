@@ -23,7 +23,8 @@ EYE_WIDTH, EYE_HEIGHT = 60, 28
 
 
 def render(source):
-    donor = Image.open(source).convert("RGB").resize(DONOR_SIZE, Image.Resampling.NEAREST)
+    donor = (source if isinstance(source, Image.Image) else Image.open(source))
+    donor = donor.convert("RGB").resize(DONOR_SIZE, Image.Resampling.NEAREST)
     pixels = np.asarray(donor.crop(POSE_BOX), dtype=np.int32)
     # The matte is a unique cool cyan; no cool cyan is used in the outfit.
     matte = ((np.abs(pixels - MATTE).max(axis=2) < 46) &
@@ -97,6 +98,18 @@ def blink_sidecar(base, half, closed):
                             for role in range(2) for frame in (half, closed))
 
 
+def authored_frames(sheets):
+    """Slice two exactly registered GPT sheets. Do not synthesize in-betweens."""
+    for path in sheets:
+        guide = Image.open(path).convert("RGB")
+        if not 1.08 < guide.width / guide.height < 1.16:
+            raise ValueError("expected the matching 2x2 animation sheet")
+        guide = guide.resize((1040, 928), Image.Resampling.NEAREST)
+        for y in (5, 469):
+            for x in (5, 525):
+                yield render(guide.crop((x, y, x+510, y+454)))
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("source", type=Path)
@@ -106,12 +119,17 @@ def main():
     p.add_argument("--half", type=Path)
     p.add_argument("--closed", type=Path)
     p.add_argument("--blink-out", type=Path)
+    p.add_argument("--sheets", nargs=2, type=Path, help="use two complete GPT 2x2 sheets, in playback order")
     args = p.parse_args()
     if any((args.half, args.closed, args.blink_out)) and not all((args.half, args.closed, args.blink_out)):
         p.error("--half, --closed and --blink-out must be supplied together")
     base = render(args.source)
-    rendered = list(frames(base, render(args.inhale) if args.inhale else None))
-    args.clip.write_bytes(struct.pack("<4s6H", b"LWW1", WIDTH, HEIGHT, SCENE_X, SCENE_Y, 3, 0)
+    if args.sheets and any((args.inhale, args.half, args.closed, args.blink_out)):
+        p.error("--sheets uses only individually drawn complete frames")
+    rendered = (list(authored_frames(args.sheets)) if args.sheets else
+                list(frames(base, render(args.inhale) if args.inhale else None)))
+    magic = b"LWW8" if args.sheets else b"LWW1"
+    args.clip.write_bytes(struct.pack("<4s6H", magic, WIDTH, HEIGHT, SCENE_X, SCENE_Y, len(rendered), 0)
                           + b"".join(map(packed, rendered)))
     if args.preview:
         Image.fromarray(rendered[0], mode="RGBA").save(args.preview)

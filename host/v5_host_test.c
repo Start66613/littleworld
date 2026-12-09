@@ -1836,16 +1836,19 @@ static void check_snow_and_life(const char *root, const char *out)
     expect(lw_v51_room_winter_visible() == wardrobe,
            "manual snow loads optional knits or cleanly keeps the original actors");
     if (wardrobe) {
+        const unsigned count = lw_v51_room_winter_frame_count();
+        expect(count == 3u || count == 8u, "valid winter wardrobe has a bounded frame count");
         unsigned seen = 0;
-        for (unsigned i = 0; i < 38; ++i) {
-            v5_host_test_advance(100);
+        for (unsigned i = 0; i < 170; ++i) {
+            v5_host_test_advance(25);
             seen |= 1u << lw_v51_room_winter_frame();
         }
-        expect(seen == 7u && lw_v51_room_has_pair(), "the visible winter actors use all breathing frames");
+        expect(seen == ((1u << count) - 1u) && lw_v51_room_has_pair(),
+               "the visible winter actors play the complete authored sequence");
         lw_v51_room_life_react();
         v5_host_test_advance(1000);
         expect(lw_v51_room_winter_visible(), "offline reactions preserve the active wardrobe");
-        const bool eye_card = has_card_file(root, "weather/room-wardrobe-blink.lwb");
+        const bool eye_card = count == 3u && has_card_file(root, "weather/room-wardrobe-blink.lwb");
         unsigned lids[2] = {0};
         bool independent = false;
         for (unsigned i = 0; i < 295; ++i) {

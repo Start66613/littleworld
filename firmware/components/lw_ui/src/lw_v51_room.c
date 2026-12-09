@@ -55,7 +55,8 @@ enum {
     ROOM_MOTES = 3, ROOM_IDLE_TICK_MS = 25, ROOM_REACTION_TICK_MS = 16,
     MOTE_TICK_MS = 25, PAIR_CACHE_FRAMES = 8,
     REACTION_START_LIMIT_MS = 700, SCENE_POLL_MS = 100, SCENE_RETRY_MS = 3000,
-    ROOM_WINTER_HEADER = 16, ROOM_WINTER_FRAMES = 3, ROOM_WINTER_POLL_MS = 100,
+    ROOM_WINTER_HEADER = 16, ROOM_WINTER_FRAMES = 8, ROOM_WINTER_POLL_MS = 100,
+    ROOM_WINTER_PAYLOAD_MAX = 1280 * 1024,
     ROOM_PET_CAP = 96 * 1024,
     ROOM_PET_POLL_MS = 85, ROOM_PET_TICK_MS = 48, ROOM_PET_DELAY_MS = 650
 };
@@ -99,7 +100,7 @@ typedef struct {
     lv_image_dsc_t frames[ROOM_WINTER_FRAMES];
     const uint8_t *pin;
     uint32_t asked, polled, started;
-    unsigned attempts, w, h, x, y, frame;
+    unsigned attempts, w, h, x, y, frame, count;
     bool unavailable;
     room_winter_blink_t blink;
 } room_winter_t;
@@ -896,7 +897,7 @@ static const uint8_t *room_queue_read(lw_file_cache_t *cache, const char *name, 
     return pin;
 }
 
-/* LWW1 is a single aligned RGB565+A8 clip. Bounds and an even width
+/* LWW1 and LWW8 are aligned RGB565+A8 clips. Bounds and an even width
  * guarantee each packed frame begins on a 16-bit boundary. The second
  * read never uses an attacker-supplied file length. */
 static unsigned winter_get16(const uint8_t *p)
@@ -908,14 +909,18 @@ static bool room_winter_header(room_winter_t *winter, const uint8_t *header)
 {
     const unsigned w = winter_get16(header + 4), h = winter_get16(header + 6);
     const unsigned x = winter_get16(header + 8), y = winter_get16(header + 10);
-    if (memcmp(header, "LWW1", 4) || !w || w > 256u || (w & 1u) || !h || h > 240u ||
+    const unsigned count = winter_get16(header + 12);
+    const bool format = (memcmp(header, "LWW1", 4) == 0 && count == 3u) ||
+                        (memcmp(header, "LWW8", 4) == 0 && count == ROOM_WINTER_FRAMES);
+    if (!format || !w || w > 256u || (w & 1u) || !h || h > 240u ||
         x + w > ROOM_W || y + h > ROOM_H ||
-        winter_get16(header + 12) != ROOM_WINTER_FRAMES || winter_get16(header + 14) != 0)
+        w * h * count * 3u > ROOM_WINTER_PAYLOAD_MAX || winter_get16(header + 14) != 0)
         return false;
     winter->w = w;
     winter->h = h;
     winter->x = x;
     winter->y = y;
+    winter->count = count;
     return true;
 }
 
@@ -935,7 +940,8 @@ static bool room_winter_wanted(const lw_env_state_t *env)
 static void room_winter_blink_load(room_winter_t *winter)
 {
     room_winter_blink_t *b = &winter->blink;
-    if (b->unavailable || b->pin || !winter->pin || !b->object[0] || !b->object[1]) return;
+    if (b->unavailable || b->pin || !winter->pin || winter->count != 3u ||
+        !b->object[0] || !b->object[1]) return;
     lw_file_cache_t *cache = lw_v52_weather_art_cache();
     if (!cache) return;
     const uint8_t *pin = room_queue_read(cache, "weather/room-wardrobe-blink.lwb", 0,
@@ -1004,7 +1010,7 @@ static void room_winter_release(room_winter_t *winter)
     if (!winter->pin) return;
     lv_image_set_src(winter->object, NULL);
     visible(winter->object, false);
-    for (unsigned i = 0; i < ROOM_WINTER_FRAMES; ++i) {
+    for (unsigned i = 0; i < winter->count; ++i) {
         lv_image_cache_drop(&winter->frames[i]);
         winter->frames[i] = (lv_image_dsc_t){0};
     }
@@ -1021,7 +1027,7 @@ static void room_winter_load(room_winter_t *winter)
     const unsigned pixels = winter->w * winter->h;
     const size_t frame_bytes = 3u * pixels;
     const uint8_t *pin = room_queue_read(cache, name, pixels ? ROOM_WINTER_HEADER : 0,
-        pixels ? ROOM_WINTER_FRAMES * frame_bytes : ROOM_WINTER_HEADER,
+        pixels ? winter->count * frame_bytes : ROOM_WINTER_HEADER,
         &winter->attempts, &winter->asked);
     if (!pin) {
         if (winter->attempts >= 2u && lv_tick_elaps(winter->asked) >= 1200u)
@@ -1034,7 +1040,7 @@ static void room_winter_load(room_winter_t *winter)
         lw_file_cache_unborrow(cache, pin);
         return;
     }
-    for (unsigned i = 0; i < ROOM_WINTER_FRAMES; ++i) {
+    for (unsigned i = 0; i < winter->count; ++i) {
         const uint8_t *alpha = pin + frame_bytes * i + 2u * pixels;
         unsigned j = 0;
         while (j < pixels && !alpha[j]) ++j;
@@ -1045,7 +1051,7 @@ static void room_winter_load(room_winter_t *winter)
             return;
         }
     }
-    for (unsigned i = 0; i < ROOM_WINTER_FRAMES; ++i)
+    for (unsigned i = 0; i < winter->count; ++i)
         winter->frames[i] = lw_pixel_rgb565_image(pin + frame_bytes * i, winter->w, winter->h, true);
     winter->frame = 0;
     winter->started = lv_tick_get() - room.motion_clock_offset;
@@ -1082,7 +1088,15 @@ static void room_winter_tick(const lw_env_state_t *env)
     const uint32_t elapsed = now - room.motion_clock_offset - winter->started;
     const bool animate = env && env->quality == LW_ENV_QUALITY_FULL;
     const unsigned phase = (elapsed / 740u) % 4u;
-    const unsigned frame = animate ? breathing[phase] : 0;
+    unsigned frame = animate ? breathing[phase] : 0;
+    if (animate && winter->count == ROOM_WINTER_FRAMES) {
+        /* Read each of eight authored sprites, not derived eye patches.
+         * A natural blink is much shorter than the breathing holds. */
+        static const uint16_t end_ms[] = {1420, 1500, 1610, 1690, 3450, 3530, 3650, 3730};
+        const uint32_t within = elapsed % end_ms[ROOM_WINTER_FRAMES - 1];
+        frame = 0;
+        while (within >= end_ms[frame]) ++frame;
+    }
     if (frame != winter->frame) {
         winter->frame = frame;
         lv_image_set_src(winter->object, &winter->frames[frame]);
@@ -1176,18 +1190,23 @@ static lw_light_scene_t room_pet_lights(bool snow)
     /* The fixtures follow the art: the bulb inside the table shade at
      * (789, 158) and the window at (161, 111). Depth is projected towards the
      * camera so the bulb catches front-facing fur, not just top-facing fur. */
+    /* The sofa, rug and warm floor fill the shadows across the full room.
+     * This diffuse bounce is separate from the point lights: the belly and
+     * back of the cat keep their fur color even outside the lamp's range.
+     * Lower the lamp peak accordingly so the same fill cannot clip the fur
+     * highlights when the cat reaches the orange light pool. */
     const lw_light_scene_t scene = {
-        .ambient_r = dark ? 108 : dusk ? 158 : gray_sky ? 172 : 186,
-        .ambient_g = dark ? 120 : dusk ? 151 : gray_sky ? 182 : 191,
-        .ambient_b = dark ? 152 : dusk ? 170 : gray_sky ? 198 : 198,
+        .ambient_r = dark ? 164 : dusk ? 191 : snow ? 208 : gray_sky ? 200 : 214,
+        .ambient_g = dark ? 164 : dusk ? 185 : snow ? 210 : gray_sky ? 202 : 213,
+        .ambient_b = dark ? 175 : dusk ? 191 : snow ? 216 : 211,
         .lamp = {
             {.x = 789, .y = 158, .depth = 265, .radius = 460,
-             .intensity = room.lamp_warm ? 890 : dark ? 755 : dusk ? 550 : 210,
+             .intensity = room.lamp_warm ? 590 : dark ? 490 : dusk ? 365 : 130,
              .r = 255, .g = 183, .b = 115},
             /* Low-intensity floor bounce warms the paws inside the lamp's
              * pool without flattening the normals on the back and the ears. */
             {.x = 793, .y = 471, .depth = 115, .radius = 190,
-             .intensity = room.lamp_warm ? 84 : dark ? 73 : dusk ? 57 : 20,
+             .intensity = room.lamp_warm ? 69 : dark ? 54 : dusk ? 46 : 16,
              .r = 242, .g = 151, .b = 89},
             {.x = 161, .y = 111, .depth = 240, .radius = 690,
              .intensity = dark ? (snow ? 155 : gray_sky ? 55 : 115) :
@@ -1629,6 +1648,7 @@ bool lw_v51_room_has_pair(void)
 
 bool lw_v51_room_winter_visible(void) { return room.winter.pin != NULL; }
 unsigned lw_v51_room_winter_frame(void) { return room.winter.pin ? room.winter.frame : 0u; }
+unsigned lw_v51_room_winter_frame_count(void) { return room.winter.pin ? room.winter.count : 0u; }
 unsigned lw_v51_room_winter_blink(unsigned role)
 {
     return role < 2u ? room.winter.blink.shown[role] : 0u;
