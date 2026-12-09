@@ -1278,13 +1278,6 @@ static void show_heart(void)
     motion_period(true);
 }
 
-/* The weather model already decides what the yard looks like; it decides what it
- * sounds like too, so both can never disagree. */
-static void audio_tick(const lw_env_state_t *env)
-{
-    lw_v52_scene_audio_tick(env, court.night, lv_tick_get());
-}
-
 static void loading_failure(void)
 {
     lv_label_set_text(court.message, "资源无法读取");
@@ -1351,12 +1344,14 @@ static void tick(lv_timer_t *timer)
         return;
     }
     {
-        const lw_env_state_t *env = lw_v52_environment();
-        const lw_env_art_t art = env != NULL ? env->art : LW_ENV_ART_CLEAR;
         refresh_backdrop(court.night);
         if (!lw_v52_effects_mounted()) lw_v52_effects_mount(court.scene, true);
-        lw_v52_effects_update(art, court.night, true);
-        audio_tick(env);
+        /* The shelter approach may anticipate the requested rain, but
+         * moving weather overlays and sound only follow the committed plate. */
+        const lw_env_state_t presented = lw_v52_effects_present_weather(lw_v52_environment(), court.shown_art,
+                                                                        court.shown_night);
+        lw_v52_effects_update(&presented, true);
+        lw_v52_scene_audio_tick(&presented, presented.night, lv_tick_get());
     }
     poll_rain_assets();
     animate_flight();

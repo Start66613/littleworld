@@ -138,7 +138,9 @@ static struct {
     uint32_t pair_holds;
     room_pet_t pet;
     room_variant_t variant;
-    lw_env_art_t weather;            /* what the sky is doing right now */
+    lw_env_art_t weather;            /* requested by the shared model */
+    lw_env_art_t visible_weather;    /* committed to the background object */
+    uint32_t suspended_at, motion_clock_offset;
     lw_v51_glass_style_t glass_style;
     const lw_clip_t *active_clip, *target_clip;
     unsigned next_reaction;
@@ -689,6 +691,7 @@ static void paint_scene(room_variant_t variant)
     if (revised_phase || room.scene_image != scene) room.painted[0] = '\0';
     const lv_image_dsc_t *previous = room.scene_image;
     room.scene_image = scene;
+    room.visible_weather = weather_scene != NULL ? weather : LW_ENV_ART_CLEAR;
     room.using_full_scene = scene != NULL;
     lv_image_set_src(room.background, scene);
     visible(room.background, scene != NULL);
@@ -762,7 +765,7 @@ static void breathe_pair(void)
     /* Reaction poses already carry their own movement. Keep their source
      * anchor fixed, including when holding a pose beside the sofa. */
     const bool reacting = room.active_clip != NULL && room.active_clip != assets.idle_clip;
-    const int8_t offset = reacting ? 0 : offsets[(lv_tick_get() % 3200u) / 800u];
+    const int8_t offset = reacting ? 0 : offsets[((lv_tick_get() - room.motion_clock_offset) % 3200u) / 800u];
     /* Even assigning the same local style invalidates the sprite in LVGL. */
     if (drawable == room.breathing_pair && offset == room.breathing_offset) return;
     room.breathing_pair = drawable;
@@ -946,34 +949,18 @@ static void room_pet_tick(void)
 
 static void motion_tick(lv_timer_t *timer)
 {
-    /* The loops run on their own clocks; this only tells them what the sky is
-     * doing and whether the painted backdrop is up yet. */
-    {
-        const lw_env_state_t *env = lw_v52_environment();
-        if (!lw_v52_effects_mounted()) lw_v52_effects_mount(room.container, false);
-        lw_v52_effects_room_wet_plate(env != NULL && env->art >= LW_ENV_ART_RAIN &&
-                                      lw_v52_weather_art_is_loaded(room.scene_image));
-        lw_v52_effects_update(env != NULL ? env->art : LW_ENV_ART_CLEAR,
-                              room.variant == ROOM_DARK,
-                              room.scene_image != NULL);
-    }
     (void)timer;
+    if (room.pause) return;
     if (room.dock_open && lv_tick_elaps(room.dock_opened) >= 6500) lw_v51_room_set_dock(false);
-    /* Only the blank screen may stop the room. Guessing "am I covered?" from the
-     * page stack and the top layer was wrong twice: a hidden sheet counted as an
-     * overlay, and after a clock change set the room to night the guess stuck on
-     * true - the display kept flushing forty frames a second of twelve pixels
-     * while the room sat still. Animating underneath an overlay costs the room's
-     * own rectangle and is what makes the house feel alive behind a panel. */
-    if (room.pause) {
-        room.pet.updated = lv_tick_get();
-        room.motion_suspended = true;
-        return;
-    }
     if (room.scene_pending && lv_tick_elaps(room.scene_polled) >= SCENE_POLL_MS) {
         room.scene_polled = lv_tick_get();
         paint_scene(room.variant);
     }
+    if (!lw_v52_effects_mounted()) lw_v52_effects_mount(room.container, false);
+    const lw_env_state_t presented = lw_v52_effects_present_weather(lw_v52_environment(), room.visible_weather,
+                                                                    room.variant == ROOM_DARK);
+    lw_v52_effects_room_wet_plate(room.visible_weather >= LW_ENV_ART_RAIN);
+    lw_v52_effects_update(&presented, room.scene_image != NULL);
     if (room.motion_suspended) {
         room.motion_suspended = false;
         /* The scene keeps the same waking pose after dark. This is a desk
@@ -1101,7 +1088,7 @@ bool lw_v51_room_mount(lv_obj_t *parent, const char *root, bool courtyard_availa
 
 void lw_v51_room_tick(const lw_ui_clock_t *clock, bool night)
 {
-    if (room.container == NULL) return;
+    if (room.container == NULL || room.pause) return;
     paint_scene(variant_for(clock, night));
     char time[6] = "--:--";
     char date[96] = "请设置时间";
@@ -1139,7 +1126,27 @@ void lw_v51_room_tick(const lw_ui_clock_t *clock, bool night)
 
 void lw_v51_room_pause(bool pause)
 {
-    if (room.container != NULL) room.pause = pause;
+    /* Pause only on the real screen-blank path (not under translucent UI).
+     * Existing worker requests can finish; no new polls/reads or invalidations
+     * are driven by this room timer until the screen wakes. */
+    if (room.container == NULL || room.pause == pause) return;
+    room.pause = pause;
+    const uint32_t now = lv_tick_get();
+    if (pause) {
+        room.motion_suspended = true;
+        room.suspended_at = now;
+        if (room.motion != NULL) lv_timer_pause(room.motion);
+    } else {
+        const uint32_t suspended = now - room.suspended_at;
+        lw_v52_effects_rebase(suspended);
+        room.motion_clock_offset += suspended;
+        room.pet.created += suspended;
+        room.pet.updated = room.mote_updated = room.pose_updated = now;
+        if (room.motion != NULL) {
+            lv_timer_reset(room.motion);
+            lv_timer_resume(room.motion);
+        }
+    }
 }
 
 void lw_v51_room_set_lamp_warm(bool warm)

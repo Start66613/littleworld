@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MIT */
 #include "lw_v52_effects.h"
+#include "lw_v52_loop_clock.h"
 #include "lw_pixel_utils.h"
 #include "lw_v52_weather_art.h"
 #include "src/misc/cache/instance/lv_image_cache.h"
@@ -16,7 +17,7 @@ typedef struct {
     lv_image_dsc_t image;
     const uint8_t *pin;
     char file[96];
-    uint32_t requested, motion_ms, waiting_since, frame_requested;
+    uint32_t requested, motion, waiting_since, frame_requested;
     unsigned w, h, frames, frame_ms, shown, requests, queued_frame;
     int x, y;
     bool header_ready, waiting, glass;
@@ -29,7 +30,7 @@ typedef struct {
     int last_bend;
 } plant_t;
 static struct {
-    bool courtyard, active, mounted, night, wet_room_plate;
+    bool courtyard, active, mounted, night, wet_room_plate, loops_enabled;
     lw_env_art_t weather;
     lw_env_quality_t quality;
     uint32_t updated, particle_updated, random;
@@ -174,11 +175,12 @@ static void update_loop(loop_t *loop, unsigned index, uint32_t elapsed, const lw
 {
     lw_file_cache_t *cache = lw_v52_weather_art_cache();
     if (!cache || !loop->file[0] || (!loop->header_ready && !load_header(loop, cache))) return;
-    const float speed = loop->glass ? 1.0f : 0.65f + env->wind_speed * 0.00075f;
+    /* 1.0× for authored glass; wind loops use 0.65 + wind * .00075.
+     * Keep sub-ms fractions instead of rounding down at every UI tick. */
+    const uint32_t speed = loop->glass ? LW_V52_LOOP_ONE : 13000u + 15u * env->wind_speed;
     const bool reverse = !loop->glass && env->wind_dir_deg != LW_ENV_DIR_UNKNOWN && env->wind_dir_deg > 180u;
-    const uint32_t delta = (uint32_t)((float)elapsed * speed);
-    loop->motion_ms += delta;
-    if (loop->motion_ms > loop->frame_ms) loop->motion_ms = loop->frame_ms;
+    const uint32_t period = loop->frame_ms * LW_V52_LOOP_ONE;
+    loop->motion = lw_v52_loop_advance(loop->motion, period, elapsed, speed);
     const size_t bytes = (size_t)loop->w * loop->h * 3u;
     unsigned frame = loop->shown == UINT32_MAX ? index % loop->frames : loop->shown;
     if (loop->shown != UINT32_MAX)
@@ -186,7 +188,7 @@ static void update_loop(loop_t *loop, unsigned index, uint32_t elapsed, const lw
     const uint32_t offset = HEADER_BYTES + (uint32_t)(bytes * frame);
     /* Do not advance a clock-derived frame index past pending reads. The
      * next request remains the same until it can actually be presented. */
-    if (loop->shown == UINT32_MAX || loop->motion_ms >= loop->frame_ms) {
+    if (loop->shown == UINT32_MAX || loop->motion >= period) {
         const uint8_t *pixels = lw_file_cache_borrow_ready(cache, loop->file, offset, bytes);
         if (pixels != NULL) {
             const uint8_t *previous = loop->pin;
@@ -197,7 +199,7 @@ static void update_loop(loop_t *loop, unsigned index, uint32_t elapsed, const lw
             lv_obj_remove_flag(loop->object, LV_OBJ_FLAG_HIDDEN);
             lv_obj_invalidate(loop->object);
             loop->shown = frame;
-            loop->motion_ms = 0;
+            loop->motion = previous == NULL || loop->waiting ? 0u : loop->motion - period;
             if (previous != NULL) {
                 ++loop->steps;
                 lw_file_cache_unborrow(cache, previous);
@@ -205,7 +207,10 @@ static void update_loop(loop_t *loop, unsigned index, uint32_t elapsed, const lw
         }
     }
     if (loop->shown != frame &&
-        (loop->shown == UINT32_MAX || loop->motion_ms >= loop->frame_ms)) {
+        (loop->shown == UINT32_MAX || loop->motion >= period)) {
+        /* Keep the due sequential page on an I/O miss and discard wall
+         * time spent waiting for it; the next frame gets its own duration. */
+        loop->motion = period;
         if (!loop->waiting) {
             loop->waiting_since = lv_tick_get();
             loop->waiting = true;
@@ -364,21 +369,64 @@ unsigned lw_v52_effects_glass_steps(void)
     return !view.courtyard && view.wet_room_plate && view.loop[2].glass ? view.loop[2].steps : 0;
 }
 
-void lw_v52_effects_update(lw_env_art_t weather, bool night, bool background_ready)
+lw_env_state_t lw_v52_effects_present_weather(const lw_env_state_t *intent, lw_env_art_t art, bool night)
+{
+    lw_env_state_t out = *intent;
+    if (art != intent->art) {
+        /* Retaining a visible rain plate during a slow rain/storm swap
+         * retains rain, but not a strike from a different plate. */
+        const bool wet = art >= LW_ENV_ART_RAIN;
+        out.rain = wet ? 450u : 0u;
+        if (!wet) {
+            out.wetness = 0;
+            out.puddles = 0;
+        }
+        out.thunder = false;
+        out.thunder_level = 0;
+    }
+    /* On the same model tick as a change to clear, continuous values can
+     * still be from the previous weather. Never use stale rain or thunder. */
+    if (art < LW_ENV_ART_RAIN) out.rain = 0;
+    if (art != LW_ENV_ART_STORM) {
+        out.thunder = false;
+        out.thunder_level = 0;
+    }
+    out.art = art;
+    out.night = night;
+    return out;
+}
+
+void lw_v52_effects_rebase(uint32_t suspended_ms)
 {
     if (!view.parent) return;
-    const lw_env_state_t *env = lw_v52_environment();
+    view.updated = view.particle_updated = view.plant_updated = lv_tick_get();
+    for (unsigned i = 0; i < LOOP_COUNT; ++i) {
+        loop_t *loop = &view.loop[i];
+        loop->requested += suspended_ms;
+        loop->frame_requested += suspended_ms;
+        if (loop->waiting) loop->waiting_since += suspended_ms;
+    }
+}
+
+void lw_v52_effects_update(const lw_env_state_t *env, bool background_ready)
+{
+    if (!view.parent) return;
+    const lw_env_art_t weather = env->art;
+    const bool night = env->night;
     const uint32_t now = lv_tick_get();
     uint32_t elapsed = now - view.updated;
     if (elapsed > 250) elapsed = 250;
     view.updated = now;
     const bool active = background_ready;
-    if (view.courtyard) weather = view.plate_art;
     const bool environmental = active && env->quality != LW_ENV_QUALITY_OFF;
-    if (view.active != active || view.weather != weather || view.night != night || view.quality != env->quality) {
+    /* Tinted fallback plates must not retain old, untinted authored patches. */
+    const bool loops_enabled = environmental && (!view.courtyard || view.tint_opa == LV_OPA_TRANSP);
+    if (view.active != active || view.weather != weather || view.night != night ||
+        view.quality != env->quality || view.loops_enabled != loops_enabled) {
         view.active = active; view.weather = weather; view.night = night; view.quality = env->quality;
+        view.loops_enabled = loops_enabled;
         for (unsigned i = 0; i < LOOP_COUNT; ++i) reset_loop(&view.loop[i]);
-        if (environmental) {
+        if (loops_enabled) {
             if (view.courtyard) {
                 configure_loop(&view.loop[0], "vine", 248, 0, weather, night);
                 if (env->quality == LW_ENV_QUALITY_FULL) configure_loop(&view.loop[1], "flowers", 703, 173, weather, night);
@@ -400,20 +448,33 @@ void lw_v52_effects_update(lw_env_art_t weather, bool night, bool background_rea
     /* Old whole-couple weather patches painted over both heads. Faces come
      * from the current backdrop instead; only independent wind/water layers
      * remain, using the art that's actually visible, not what is loading. */
-    if (active && (!view.courtyard || view.tint_opa == LV_OPA_TRANSP)) {
+    if (loops_enabled) {
         for (unsigned i = 0; i < LOOP_COUNT; ++i) {
             if (view.loop[i].glass && !view.wet_room_plate) continue;
             update_loop(&view.loop[i], i, elapsed, env);
         }
     }
     update_plants(env, environmental, now);
-    if (now - view.particle_updated >= 80) {
+    if (!environmental || env->rain < 100u) {
+        for (unsigned i = 0; i < DROPS; ++i) lv_obj_add_flag(view.drop[i], LV_OBJ_FLAG_HIDDEN);
         view.particle_updated = now;
-        if (background_ready) update_particles(env);
-        else for (unsigned i = 0; i < DROPS; ++i) lv_obj_add_flag(view.drop[i], LV_OBJ_FLAG_HIDDEN);
+    } else if (now - view.particle_updated >= 80) {
+        view.particle_updated = now - (now - view.particle_updated) % 80u;
+        update_particles(env);
     }
     if (environmental && env->thunder_level > 0) lv_obj_remove_flag(view.flash, LV_OBJ_FLAG_HIDDEN);
     else lv_obj_add_flag(view.flash, LV_OBJ_FLAG_HIDDEN);
+}
+
+lw_v52_effects_sample_t lw_v52_effects_sample(void)
+{
+    lw_v52_effects_sample_t out = {.art = view.weather, .active = view.active,
+                                  .night = view.night, .updated = view.updated};
+    if (!view.parent) return out;
+    out.flash = !lv_obj_has_flag(view.flash, LV_OBJ_FLAG_HIDDEN);
+    for (unsigned i = 0; i < DROPS; ++i)
+        out.drops += !lv_obj_has_flag(view.drop[i], LV_OBJ_FLAG_HIDDEN);
+    return out;
 }
 
 void lw_v52_effects_unmount(void)

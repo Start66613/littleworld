@@ -21,6 +21,8 @@
 #include "lw_v51_courtyard.h"
 #include "lw_sfx.h"
 #include "lw_v52_effects.h"
+#include "lw_v52_loop_clock.h"
+#include "lw_v52_weather_art.h"
 #include "lw_v52_scene_nav.h"
 #include "lw_v51_gift.h"
 #include "lw_v51_motion.h"
@@ -1268,8 +1270,60 @@ static bool glyphs_available(const lv_font_t *font, const char *text)
     return true;
 }
 
+static void check_weather_effect_clock(void)
+{
+    static const unsigned cadences[][5] = {
+        {16, 16, 16, 16, 16}, {32, 32, 32, 32, 32},
+        {48, 48, 48, 48, 48}, {48, 11, 29, 23, 44},
+    };
+    const uint32_t period = 120u * LW_V52_LOOP_ONE;
+    for (unsigned i = 0; i < sizeof(cadences) / sizeof(cadences[0]); ++i) {
+        const uint32_t speed = LW_V52_LOOP_ONE;
+        uint32_t phase = 0;
+        unsigned frames = 0, total = 0;
+        for (unsigned j = 0; total < 12000; ++j) {
+            unsigned dt = cadences[i][j % 5u];
+            if (dt > 12000u - total) dt = 12000u - total;
+            total += dt;
+            phase = lw_v52_loop_advance(phase, period, dt, speed);
+            if (phase >= period) {
+                phase -= period;
+                ++frames;
+            }
+        }
+        expect(frames == 100 && phase == 0, "authored 120 ms animation keeps time at fixed and jittered UI cadences");
+    }
+    expect(lw_v52_loop_advance(period, period, 250u, LW_V52_LOOP_ONE) == 130u * LW_V52_LOOP_ONE,
+           "one long tick coalesces overdue steps without skipping the pending cache page");
+}
+
+static void check_blank_weather(void)
+{
+    swipe(980, 10, 0, 115);
+    expect(lw_v51_controls_active(), "storm room opens controls without covering its motion timer");
+    const uint32_t active_tick = lw_v52_effects_sample().updated;
+    v5_host_test_advance(550);
+    expect(lw_v52_effects_sample().updated != active_tick,
+           "weather still animates beneath translucent controls");
+    tap(870, 397);
+    const uint32_t blank_tick = lw_v52_effects_sample().updated;
+    const unsigned blank_steps = lw_v52_effects_glass_steps();
+    const uint32_t blank_requests = lw_v52_weather_art_stats().prefetched;
+    v5_host_test_advance(4200);
+    expect(lw_v52_effects_sample().updated == blank_tick && lw_v52_effects_glass_steps() == blank_steps,
+           "actual screen blank stops the storm room effect timer and authored frames");
+    expect(lw_v52_weather_art_stats().prefetched == blank_requests,
+           "the blank storm room queues no new weather asset reads");
+    tap(501, 338);
+    expect(lw_v52_effects_sample().updated != blank_tick &&
+           (!blank_steps || (lw_v52_effects_glass_steps() >= blank_steps &&
+                             lw_v52_effects_glass_steps() <= blank_steps + 1)),
+           "room resumes without replaying the time spent blank");
+}
+
 int v52_host_weather_test(const char *root, const char *out)
 {
+    check_weather_effect_clock();
     expect(glyphs_available(&lw_font_device_22, "天气设置：晴天多云阴天雨天雷雨，TF 卡 Wi-Fi 备份") &&
            glyphs_available(&lw_font_device_18, "自动模式会使用公网 IP 确定大致位置，获取 Open-Meteo 天气。"),
            "device fonts cover CJK labels and ASCII via base font fallback");
@@ -1314,14 +1368,14 @@ int v52_host_weather_test(const char *root, const char *out)
     if (root != NULL) {
         set_home_time(10, 30);
         if (has_card_file(root, "weather/room-storm-day.lwr")) {
-            for (unsigned i = 0; i < 20 && !lw_v51_room_has_weather_scene(); ++i) {
+            for (unsigned i = 0; i < 40 && lw_v52_effects_sample().art != LW_ENV_ART_STORM; ++i) {
                 v5_host_test_advance(300);
                 wait_for_asset_worker(15);
             }
             expect(lw_v5_page() == LW_V5_HOME && lw_v51_room_has_weather_scene(),
                    "room replaces the daylight fallback with an asynchronously loaded storm plate");
             if (has_card_file(root, "weather/room-glass-rain.lwfa")) {
-                for (unsigned i = 0; i < 26 && lw_v52_effects_glass_steps() < 2; ++i) {
+                for (unsigned i = 0; i < 50 && lw_v52_effects_glass_steps() < 2; ++i) {
                     v5_host_test_advance(120);
                     wait_for_asset_worker(20);
                 }
@@ -1330,14 +1384,28 @@ int v52_host_weather_test(const char *root, const char *out)
             }
             screenshot(out, "weather-room-storm");
         }
+    }
+    const bool full_storm = has_card_file(root, "weather/room-storm-day.lwr");
+    const lw_v52_effects_sample_t room_fx = lw_v52_effects_sample();
+    expect((!full_storm || room_fx.active) && room_fx.art == (full_storm ? LW_ENV_ART_STORM : LW_ENV_ART_CLEAR),
+           "room effects name the committed storm or legacy clear plate, not the requested artwork");
+    if (!full_storm)
+        expect(room_fx.drops == 0 && !room_fx.flash, "a legacy clear room does not render phantom storm effects");
+    check_blank_weather();
+    if (root != NULL && has_card_file(root, "courtyard-day.lwr")) {
+        const bool yard_has_storm = has_card_file(root, "weather/courtyard-storm-day.lwr");
         lw_v5_show(LW_V5_COURTYARD);
-        for (unsigned i = 0; i < 20 && !lw_v51_courtyard_sheltered(); ++i) {
+        for (unsigned i = 0; i < (yard_has_storm ? 55u : 20u) && !lw_v51_courtyard_sheltered(); ++i) {
             v5_host_test_advance(160);
             wait_for_asset_worker(15);
         }
-        expect(lw_v5_page() == LW_V5_COURTYARD && lw_v51_courtyard_sheltered(),
-               "wet courtyard finishes the asynchronous backdrop swap and avoids duplicate pets");
-        if (has_card_file(root, "weather/rain.lwfa")) {
+        expect(lw_v5_page() == LW_V5_COURTYARD && lw_v51_courtyard_sheltered() == yard_has_storm,
+               "the yard shelters pets only on the loaded wet painting");
+        const lw_v52_effects_sample_t yard_fx = lw_v52_effects_sample();
+        expect(yard_fx.active && yard_fx.art == (yard_has_storm ? LW_ENV_ART_STORM : LW_ENV_ART_CLEAR) &&
+               (yard_has_storm || (yard_fx.drops == 0 && !yard_fx.flash)),
+               "the displayed yard, rain particles and flash agree even on a legacy card");
+        if (yard_has_storm && has_card_file(root, "weather/rain.lwfa")) {
             unsigned head_mask = 0;
             for (unsigned i = 0; i < 100 && head_mask != 3u; ++i) {
                 v5_host_test_advance(100);
