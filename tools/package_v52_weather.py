@@ -18,6 +18,7 @@ ROOT = Path(__file__).resolve().parents[1]
 MANIFEST = "card-assets.json"
 WET_INDEX = "weather/wet-layout.bin"
 WINTER_KNITS = "weather/room-wardrobe-winter.lww"
+WINTER_BLINK = "weather/room-wardrobe-blink.lwb"
 WET_MODES = {"unknown": 0, "baked": 1, "live": 2, "live-aligned": 3}
 WET_PLATES = tuple(f"weather/courtyard-{sky}-{part}.lwr"
                    for sky in ("rain", "storm") for part in ("day", "night"))
@@ -35,6 +36,7 @@ KINDS = {
     ".lwr": "scene-plate", ".lwfa": "animation", ".lwn": "sprite-normals",
     ".wav": "audio", ".lwcx": "device-content", ".lwph": "photo", ".lwp": "animation",
     ".ttf": "font", ".bin": "binary", ".txt": "text", ".lww": "wardrobe-clip",
+    ".lwb": "wardrobe-eyes",
 }
 SCENE = re.compile(r"(?:weather/)?(room|courtyard)-(?:(clear|cloudy|overcast|rain|storm|snow)-)?(day|night)(?:-(.*))?\.(lwr|lwfa)")
 # Geometry for authored assets added after the source-production manifest.
@@ -214,7 +216,22 @@ def wardrobe_geometry(data):
     return {"position": [x, y], "dimensions": [w, h], "frames": frames}
 
 
-def compose(target, winter=None, wardrobe=None):
+def wardrobe_blink_geometry(data, dimensions):
+    area = 60 * 28
+    if len(data) != 24 + 12*area or data[:4] != b"LWB1" or list(struct.unpack_from("<2H", data, 4)) != dimensions:
+        raise ValueError("wrong eye-animation header, size or host wardrobe")
+    for i in range(2):
+        x, y, w, h = struct.unpack_from("<4H", data, 8 + i*8)
+        if (w, h) != (60, 28) or x+w > dimensions[0] or not y or y+h > dimensions[1]:
+            raise ValueError("eye-animation patch outside the wardrobe")
+    for i in range(4):
+        start = 24 + i*area*3 + area*2
+        if not any(data[start:start + area]):
+            raise ValueError("eye-animation frame has no visible pixels")
+    return {"dimensions": [60, 28], "frames": 4}
+
+
+def compose(target, winter=None, wardrobe=None, blink=None):
     base = ROOT / "dist" / "littleworld-v51-sd" / "littleworld"
     weather = ROOT / "dist" / "littleworld-v52-weather" / "littleworld"
     if not (base / "content.lwcx").is_file() or not (weather / "weather").is_dir():
@@ -270,6 +287,8 @@ def compose(target, winter=None, wardrobe=None):
                 provenance[rel] = "winter-art-overlay"
         if wardrobe is None and (winter / WINTER_KNITS).is_file():
             wardrobe = winter / WINTER_KNITS
+            if blink is None and (winter / WINTER_BLINK).is_file():
+                blink = winter / WINTER_BLINK
     if wardrobe is not None:
         payload = wardrobe.read_bytes()
         author_metadata[WINTER_KNITS] = wardrobe_geometry(payload)
@@ -277,6 +296,13 @@ def compose(target, winter=None, wardrobe=None):
         out.parent.mkdir(parents=True, exist_ok=True)
         out.write_bytes(payload)
         provenance[WINTER_KNITS] = "winter-knits-overlay"
+    if blink is not None:
+        if wardrobe is None:
+            raise ValueError("eye animation requires the corresponding winter wardrobe")
+        payload = blink.read_bytes()
+        author_metadata[WINTER_BLINK] = wardrobe_blink_geometry(payload, author_metadata[WINTER_KNITS]["dimensions"])
+        (target / WINTER_BLINK).write_bytes(payload)
+        provenance[WINTER_BLINK] = "gpt-winter-blink-overlay"
     write_manifests(target, provenance, layouts, author_metadata)
 
 
@@ -287,6 +313,7 @@ def main():
     command.add_argument("--verify", type=Path, metavar="LITTLEWORLD", help="read-only check of an already composed littleworld directory")
     parser.add_argument("--winter", type=Path, help="add optional winter art from the extracted public TF add-on")
     parser.add_argument("--wardrobe", type=Path, help="add the optional cold-weather LWW1 clip")
+    parser.add_argument("--blink", type=Path, help="add the matching optional LWB1 eye-animation frames")
     args = parser.parse_args()
     try:
         if args.verify is not None:
@@ -303,7 +330,7 @@ def main():
         out.parent.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix=".weather-card-", dir=out.parent) as scratch:
             tmp = Path(scratch) / "card"
-            compose(tmp / "littleworld", args.winter, args.wardrobe)
+            compose(tmp / "littleworld", args.winter, args.wardrobe, args.blink)
             tmp.rename(out)
         print(out / "littleworld")
         return 0

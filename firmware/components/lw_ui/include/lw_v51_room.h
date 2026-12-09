@@ -55,3 +55,4 @@ bool lw_v51_room_pet_has_normal_map(void);
 /* Native diagnostics for the optional seated winter clip. */
 bool lw_v51_room_winter_visible(void);
 unsigned lw_v51_room_winter_frame(void);
+unsigned lw_v51_room_winter_blink(unsigned role);

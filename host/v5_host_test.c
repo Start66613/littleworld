@@ -1845,9 +1845,22 @@ static void check_snow_and_life(const char *root, const char *out)
         lw_v51_room_life_react();
         v5_host_test_advance(1000);
         expect(lw_v51_room_winter_visible(), "offline reactions preserve the active wardrobe");
+        const bool eye_card = has_card_file(root, "weather/room-wardrobe-blink.lwb");
+        unsigned lids[2] = {0};
+        bool independent = false;
+        for (unsigned i = 0; i < 295; ++i) {
+            v5_host_test_advance(25);
+            const unsigned left = lw_v51_room_winter_blink(0), right = lw_v51_room_winter_blink(1);
+            lids[0] |= 1u << left;
+            lids[1] |= 1u << right;
+            independent |= (left == 2u) != (right == 2u);
+        }
+        expect(eye_card ? (lids[0] == 7u && lids[1] == 7u && independent) :
+                          (lids[0] == 1u && lids[1] == 1u),
+               "both eyelids use a distinct half and closed pose, with no broken legacy fallback");
     }
     screenshot(out, "snow-room");
-    life_preview_frames(out,"snow-room-clip",wardrobe ? 135 : 54);
+    life_preview_frames(out,"snow-room-clip",wardrobe ? 195 : 54);
     control(LW_V5_LIFE_DIARY);
     expect(has_label(lw_v5_root(), "角色日记") &&
            (has_label(lw_v5_root(), "在窗边看见了雪花。") ||

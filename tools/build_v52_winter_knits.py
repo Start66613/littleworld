@@ -18,6 +18,8 @@ POSE_BOX = (12, 0, 244, 226)
 WIDTH, HEIGHT = 232, 232
 SCENE_X, SCENE_Y = 400, 144
 MATTE = np.array([108, 164, 189], dtype=np.int32)
+EYE_PATCHES = ((35, 51), (132, 51))
+EYE_WIDTH, EYE_HEIGHT = 60, 28
 
 
 def render(source):
@@ -36,17 +38,29 @@ def render(source):
     return rgba
 
 
-def frames(rgba):
+def frames(rgba, inhale=None):
     y, x = np.indices((HEIGHT, WIDTH))
     # Quiet shoulder/chest rise. Neck, hands in laps and feet stay rooted;
     # the two torsos are intentionally a frame apart.
     centers = [(68, 112), (167, 113)]
-    for a, b in ((0, 0), (2, 1), (1, 2)):
+    for a, b in ((0, 0), (2, 0), (0, 2)):
         dy = np.zeros_like(y)
         for (cx, cy), amplitude in zip(centers, (a, b)):
-            lens = np.clip(1.18 - ((x - cx) / 42)**2 - ((y - cy) / 30)**2, 0, 1)
-            dy = np.maximum(dy, np.rint(lens * amplitude).astype(int))
-        yield rgba[np.minimum(y + dy, HEIGHT - 1), x]
+            lens = np.clip(1.17 - ((x - cx) / 52)**2 - ((y - cy + 4) / 45)**2, 0, 1)
+            actor = (x < 110) if cx < 110 else (x >= 110)
+            dy = np.maximum(dy, np.where(actor & (y < 85), amplitude // 2,
+                                          np.rint(lens * amplitude).astype(int)))
+        result = rgba[np.minimum(y + dy, HEIGHT - 1), x].copy()
+        if inhale is not None:
+            # The generated fabric folds can contribute a little texture; only
+            # in the sweater interior, outside hair, hands and the silhouette.
+            for (cx, cy), amplitude in zip(centers, (a, b)):
+                soft = np.clip(1.0 - ((x-cx) / 26)**2 - ((y-cy) / 22)**2, 0, 1)
+                mix = (soft * (0.30 if amplitude else 0) *
+                       (inhale[:, :, 3] == 255) * (result[:, :, 3] == 255))[:, :, None]
+                result[:, :, :3] = np.rint(result[:, :, :3] * (1-mix) +
+                                            inhale[:, :, :3] * mix).astype(np.uint8)
+        yield result
 
 
 def packed(frame):
@@ -55,17 +69,54 @@ def packed(frame):
     return rgb.astype("<u2").tobytes() + frame[:, :, 3].tobytes()
 
 
+def eye_patch(base, donor, role):
+    # The GPT frames are registered to one seated pose; copy the eyelid
+    # pixels only. Preserve the open frame's hair, expression and silhouette.
+    x0, y0 = EYE_PATCHES[role]
+    box = np.s_[y0:y0 + EYE_HEIGHT, x0:x0 + EYE_WIDTH]
+    y, x = np.indices((EYE_HEIGHT, EYE_WIDTH))
+    x, y = x+x0, y+y0
+    centers = (((49, 63), (81, 60)), ((146, 65), (180, 61)))
+    coverage = np.zeros(x.shape, dtype=float)
+    for cx, cy in centers[role]:
+        oval = ((x-cx)/12.5)**2 + ((y-cy)/12.8)**2
+        coverage = np.maximum(coverage, np.clip((1.13 - oval) / 0.27, 0, 1))
+    under = base[box]
+    value = donor[box].copy()
+    coverage *= (value[:, :, 3] == 255) & (under[:, :, 3] == 255)
+    value[:, :, 3] = np.rint(coverage*255).astype(np.uint8)
+    value[value[:, :, 3] == 0] = 0
+    return value
+
+
+def blink_sidecar(base, half, closed):
+    header = struct.pack("<4s2H", b"LWB1", WIDTH, HEIGHT)
+    for x, y in EYE_PATCHES:
+        header += struct.pack("<4H", x, y, EYE_WIDTH, EYE_HEIGHT)
+    return header + b"".join(packed(eye_patch(base, frame, role))
+                            for role in range(2) for frame in (half, closed))
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("source", type=Path)
     p.add_argument("clip", type=Path)
     p.add_argument("--preview", type=Path)
+    p.add_argument("--inhale", type=Path)
+    p.add_argument("--half", type=Path)
+    p.add_argument("--closed", type=Path)
+    p.add_argument("--blink-out", type=Path)
     args = p.parse_args()
-    rendered = list(frames(render(args.source)))
+    if any((args.half, args.closed, args.blink_out)) and not all((args.half, args.closed, args.blink_out)):
+        p.error("--half, --closed and --blink-out must be supplied together")
+    base = render(args.source)
+    rendered = list(frames(base, render(args.inhale) if args.inhale else None))
     args.clip.write_bytes(struct.pack("<4s6H", b"LWW1", WIDTH, HEIGHT, SCENE_X, SCENE_Y, 3, 0)
                           + b"".join(map(packed, rendered)))
     if args.preview:
         Image.fromarray(rendered[0], mode="RGBA").save(args.preview)
+    if args.blink_out:
+        args.blink_out.write_bytes(blink_sidecar(base, render(args.half), render(args.closed)))
 
 
 if __name__ == "__main__":
