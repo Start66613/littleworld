@@ -18,7 +18,9 @@ unsigned lw_v52_effects_glass_steps(void);
  * (or is absent), keep ambient wind but never announce an unpainted storm.
  * Shelter approach is deliberately separate from this visible state. */
 lw_env_state_t lw_v52_effects_present_weather(const lw_env_state_t *intent, lw_env_art_t art, bool night);
-void lw_v52_effects_update(const lw_env_state_t *presented, bool background_ready);
+/* With stream_frames disabled, keep the current images and effects clock,
+ * but do not let decorative card reads displace an enqueued room backdrop. */
+void lw_v52_effects_update(const lw_env_state_t *presented, bool background_ready, bool stream_frames);
 void lw_v52_effects_rebase(uint32_t suspended_ms);
 
 /* Native display diagnostics: report the state of actual effect objects. */

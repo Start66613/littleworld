@@ -16,6 +16,8 @@ void lw_v52_weather_art_clear(void);
 /* NULL means either an optional asset is not ready yet or it is unavailable.
  * The worker does all card reads; the previous background can stay visible. */
 const lv_image_dsc_t *lw_v52_weather_art_get(bool courtyard, lw_env_art_t weather, bool night);
+/* While a room plate is queued/retrying, its cache must not be churned by old effects. */
+const lv_image_dsc_t *lw_v52_weather_art_room(lw_env_art_t weather, bool night, bool *loading);
 bool lw_v52_weather_art_is_loaded(const lv_image_dsc_t *image);
 lw_file_cache_t *lw_v52_weather_art_cache(void);
 lw_file_cache_stats_t lw_v52_weather_art_stats(void);

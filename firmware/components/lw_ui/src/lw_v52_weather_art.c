@@ -133,8 +133,10 @@ bool lw_v52_weather_art_wet_layout(const lv_image_dsc_t *image, lw_v52_wet_layou
     return false;
 }
 
-const lv_image_dsc_t *lw_v52_weather_art_get(bool courtyard, lw_env_art_t weather, bool night)
+static const lv_image_dsc_t *get_weather_art(bool courtyard, lw_env_art_t weather, bool night,
+                                             bool *loading)
 {
+    if (loading != NULL) *loading = false;
     static const char *const names[] = {"clear", "cloudy", "overcast", "rain", "storm"};
     if (!art.attached || !art.cache || weather <= LW_ENV_ART_CLEAR || weather > LW_ENV_ART_STORM) return NULL;
     const bool wet_yard = courtyard && weather >= LW_ENV_ART_RAIN;
@@ -176,5 +178,17 @@ const lv_image_dsc_t *lw_v52_weather_art_get(bool courtyard, lw_env_art_t weathe
             ++art.attempts;
         }
     }
+    if (loading != NULL)
+        *loading = art.attempts < 2 || lv_tick_elaps(art.requested) < 3000;
     return NULL;
+}
+
+const lv_image_dsc_t *lw_v52_weather_art_get(bool courtyard, lw_env_art_t weather, bool night)
+{
+    return get_weather_art(courtyard, weather, night, NULL);
+}
+
+const lv_image_dsc_t *lw_v52_weather_art_room(lw_env_art_t weather, bool night, bool *loading)
+{
+    return get_weather_art(false, weather, night, loading);
 }

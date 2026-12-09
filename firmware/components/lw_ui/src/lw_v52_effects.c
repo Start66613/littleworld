@@ -407,7 +407,7 @@ void lw_v52_effects_rebase(uint32_t suspended_ms)
     }
 }
 
-void lw_v52_effects_update(const lw_env_state_t *env, bool background_ready)
+void lw_v52_effects_update(const lw_env_state_t *env, bool background_ready, bool stream_frames)
 {
     if (!view.parent) return;
     const lw_env_art_t weather = env->art;
@@ -450,7 +450,8 @@ void lw_v52_effects_update(const lw_env_state_t *env, bool background_ready)
     if (loops_enabled) {
         for (unsigned i = 0; i < LOOP_COUNT; ++i) {
             if (view.loop[i].glass && !view.wet_room_plate) continue;
-            update_loop(&view.loop[i], i, elapsed, env);
+            if (stream_frames) update_loop(&view.loop[i], i, elapsed, env);
+            else view.loop[i].waiting = false;
         }
     }
     update_plants(env, environmental, now);

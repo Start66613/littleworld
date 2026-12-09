@@ -1586,6 +1586,45 @@ static void check_live_courtyard_weather(const char *root, const char *out)
     tap_scene_nav();
 }
 
+static void check_room_weather_replacement(const char *root, const char *out)
+{
+    if (!has_card_file(root, "weather/room-storm-night.lwr") ||
+        !has_card_file(root, "weather/room-rain-night.lwr") ||
+        !has_card_file(root, "weather/room-clear-night-curtain.lwfa")) return;
+    set_home_time(22, 30);
+    const struct { lw_v5_control_t control; lw_env_art_t art; } cases[] = {
+        {LW_V5_WEATHER_CLEAR, LW_ENV_ART_CLEAR},
+        {LW_V5_WEATHER_RAIN, LW_ENV_ART_RAIN},
+        {LW_V5_WEATHER_CLEAR, LW_ENV_ART_CLEAR},
+        {LW_V5_WEATHER_STORM, LW_ENV_ART_STORM},
+    };
+    for (unsigned i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        lw_v5_show(LW_V5_SETTINGS);
+        control(LW_V5_SET_WEATHER);
+        control(cases[i].control);
+        control(LW_V5_CANCEL);
+        lw_v5_show(LW_V5_NIGHT);
+        bool settled = false;
+        for (unsigned poll = 0; poll < 260; ++poll) {
+            wait_for_asset_worker(5);
+            v5_host_test_advance(35);
+            const lw_v52_effects_sample_t sample = lw_v52_effects_sample();
+            if (sample.active && sample.night && sample.art == cases[i].art &&
+                (cases[i].art == LW_ENV_ART_CLEAR || lw_v52_effects_glass_steps() >= 2)) {
+                settled = true;
+                break;
+            }
+        }
+        expect(settled, "night room switches plates and resumes wet glass without restarting");
+        /* Let the clear curtain/vine actively stream before the next switch. */
+        for (unsigned warm = 0; warm < 40; ++warm) {
+            wait_for_asset_worker(4);
+            v5_host_test_advance(35);
+        }
+    }
+    screenshot(out, "weather-room-storm-night-replacement");
+}
+
 int v52_host_weather_test(const char *root, const char *out)
 {
     check_weather_effect_clock();
@@ -1854,6 +1893,7 @@ int v52_host_weather_test(const char *root, const char *out)
            has_label(lw_v5_root(), "未开启") &&
            lw_v5_control(LW_V5_CANCEL) == NULL, "settings switch disables backup directly");
     check_moving_lamps(root, out);
+    check_room_weather_replacement(root, out);
     printf("V5.2 native weather: %u checks, %u failures\n", s_checks, s_failures);
     return s_failures ? 1 : 0;
 }

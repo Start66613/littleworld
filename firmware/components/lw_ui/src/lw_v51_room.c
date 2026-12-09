@@ -149,7 +149,7 @@ static struct {
     bool dock_dragging, dock_drag_candidate, dock_drag_from_open;
     uint32_t dock_sample_at;
     int dock_sample_y, dock_velocity;
-    bool scene_pending, lamp_warm;
+    bool scene_pending, weather_pending, lamp_warm;
 } room;
 
 static bool valid_room(const uint8_t header[16])
@@ -734,7 +734,8 @@ static void paint_scene(room_variant_t variant)
 
     /* Weather first: the worker swaps the painted sky in when the pack is
      * ready, and this falls back to the shipped room art until then. */
-    const lv_image_dsc_t *weather_scene = lw_v52_weather_art_get(false, weather, variant == ROOM_DARK);
+    const lv_image_dsc_t *weather_scene = lw_v52_weather_art_room(weather, variant == ROOM_DARK,
+                                                                  &room.weather_pending);
     const lv_image_dsc_t *scene = weather_scene != NULL ? weather_scene : find_room(variant);
     const bool exact = scene != NULL;
 #ifdef ESP_PLATFORM
@@ -959,7 +960,7 @@ static void room_pet_tick(void)
         }
         return;
     }
-    if (now - pet->polled >= ROOM_PET_POLL_MS) {
+    if (!room.weather_pending && now - pet->polled >= ROOM_PET_POLL_MS) {
         pet->polled = now;
         lw_file_cache_t *cache = lw_v52_weather_art_cache();
         room_pet_load(pet, cache);
@@ -1018,15 +1019,19 @@ static void motion_tick(lv_timer_t *timer)
     (void)timer;
     if (room.pause) return;
     if (room.dock_open && lv_tick_elaps(room.dock_opened) >= 6500) lw_v51_room_set_dock(false);
-    if (room.scene_pending && lv_tick_elaps(room.scene_polled) >= SCENE_POLL_MS) {
+    if ((room.scene_pending || room.weather_pending) &&
+        lv_tick_elaps(room.scene_polled) >= SCENE_POLL_MS) {
         room.scene_polled = lv_tick_get();
         paint_scene(room.variant);
     }
+    /* Keep the visible plate and effect frames, but don't enqueue more frames
+     * of the old weather until the new 1.17 MiB plate can be borrowed. A
+     * completed prefetch is otherwise evictable before the next UI tick. */
     if (!lw_v52_effects_mounted()) lw_v52_effects_mount(room.container, false);
     const lw_env_state_t presented = lw_v52_effects_present_weather(lw_v52_environment(), room.visible_weather,
                                                                     room.variant == ROOM_DARK);
     lw_v52_effects_room_wet_plate(room.visible_weather >= LW_ENV_ART_RAIN);
-    lw_v52_effects_update(&presented, room.scene_image != NULL);
+    lw_v52_effects_update(&presented, room.scene_image != NULL, !room.weather_pending);
     if (room.motion_suspended) {
         room.motion_suspended = false;
         /* The scene keeps the same waking pose after dark. This is a desk
