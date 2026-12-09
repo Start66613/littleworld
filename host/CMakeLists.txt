@@ -52,8 +52,11 @@ add_executable(LittleWorldAnniversary
     ${LW_COMPONENTS}/lw_ui/src/lw_v51_perf.c
     ${LW_COMPONENTS}/lw_ui/src/lw_v51_ime.c
     ${LW_COMPONENTS}/lw_ui/src/lw_v51_pinyin_dict.c
+    ${LW_COMPONENTS}/lw_ui/src/lw_v52_lighting.c
     ${LW_COMPONENTS}/lw_ui/src/lw_v51_room.c
     ${LW_COMPONENTS}/lw_ui/src/lw_v52_effects.c
+    ${LW_COMPONENTS}/lw_ui/src/lw_v52_scene_audio.c
+    ${LW_COMPONENTS}/lw_ui/src/lw_v52_wardrobe.c
     ${LW_COMPONENTS}/lw_backend/src/lw_sfx.c
     ${LW_COMPONENTS}/lw_ui/src/lw_v52_weather_art.c
     ${LW_COMPONENTS}/lw_ui/src/lw_v51_courtyard.c
@@ -81,7 +84,8 @@ target_include_directories(LittleWorldAnniversary PRIVATE
     ${LW_COMPONENTS}/lw_storage/include ${LW_COMPONENTS}/lw_system/include
     ${LW_COMPONENTS}/lw_engine/include
     ${LW_COMPONENTS}/lw_environment/include
-    ${LW_COMPONENTS}/lw_weather/include ${LW_COMPONENTS}/lw_backend/include)
+    ${LW_COMPONENTS}/lw_weather/include ${LW_COMPONENTS}/lw_backend/include
+    ${LW_COMPONENTS}/lw_net/include)
 target_compile_definitions(LittleWorldAnniversary PRIVATE LV_CONF_INCLUDE_SIMPLE LV_LVGL_H_INCLUDE_SIMPLE
     LW_PUBLIC_ROOM_ROOT="${CMAKE_CURRENT_LIST_DIR}/../dist/littleworld-v4-sd/littleworld")
 target_link_libraries(LittleWorldAnniversary PRIVATE lvgl HostRuntime Threads::Threads)
@@ -205,7 +209,55 @@ endif()
 set(LW_V5_SAMPLE_ROOT "${CMAKE_CURRENT_LIST_DIR}/../dist/littleworld-v5-sd/littleworld" CACHE PATH "Public sample card directory")
 set(LW_V51_SAMPLE_ROOT "${CMAKE_CURRENT_LIST_DIR}/../dist/littleworld-v51-sd/littleworld" CACHE PATH "Our Little Home public sample card directory")
 if(BUILD_TESTING)
+    add_executable(V52LightingTests "../tests/host/test_lw_v52_lighting.c"
+        ${LW_COMPONENTS}/lw_ui/src/lw_v52_lighting.c)
+    target_include_directories(V52LightingTests PRIVATE ${LW_COMPONENTS}/lw_ui/src)
+    add_test(NAME sprite-lighting-model COMMAND V52LightingTests)
+    add_executable(V52SceneAudioTests "../tests/host/test_lw_v52_scene_audio.c"
+        ${LW_COMPONENTS}/lw_ui/src/lw_v52_scene_audio.c)
+    target_include_directories(V52SceneAudioTests PRIVATE ${LW_COMPONENTS}/lw_ui/src
+        ${LW_COMPONENTS}/lw_backend/include ${LW_COMPONENTS}/lw_environment/include)
+    add_test(NAME weather-scene-audio COMMAND V52SceneAudioTests)
     add_test(NAME anniversary-reminders COMMAND AnniversaryReminderTests)
+    add_executable(V52DuoLifeTests ../tests/host/test_lw_v52_duo_life.c
+        ${LW_COMPONENTS}/lw_core/src/lw_platform.c ${LW_COMPONENTS}/lw_core/src/lw_state.c
+        ${LW_COMPONENTS}/lw_core/src/lw_pet.c ${LW_COMPONENTS}/lw_core/src/lw_time.c)
+    target_include_directories(V52DuoLifeTests PRIVATE
+        ${LW_COMPONENTS}/lw_core/include ${LW_COMPONENTS}/lw_ui/src)
+    if(MSVC)
+        target_compile_options(V52DuoLifeTests PRIVATE /W4 /utf-8)
+    endif()
+    add_test(NAME offline-duo-life COMMAND V52DuoLifeTests)
+    add_executable(V52DuoAiTests ../tests/host/test_lw_v52_duo_ai.c)
+    target_include_directories(V52DuoAiTests PRIVATE ${LW_COMPONENTS}/lw_ui/src)
+    if(MSVC)
+        target_compile_options(V52DuoAiTests PRIVATE /W4 /utf-8)
+    endif()
+    add_test(NAME resident-ai-bridge-mock COMMAND V52DuoAiTests)
+    add_executable(V52WardrobeTests ../tests/host/test_lw_v52_wardrobe.c
+        ${LW_COMPONENTS}/lw_ui/src/lw_v52_wardrobe.c
+        ${LW_COMPONENTS}/lw_environment/src/lw_environment.c)
+    target_include_directories(V52WardrobeTests PRIVATE
+        ${LW_COMPONENTS}/lw_ui/include ${LW_COMPONENTS}/lw_environment/include)
+    if(MSVC)
+        target_compile_options(V52WardrobeTests PRIVATE /W4 /utf-8)
+    endif()
+    add_test(NAME weather-wardrobe-chooser COMMAND V52WardrobeTests)
+    add_executable(V52ResidentMotionTests ../tests/host/test_lw_v52_resident_motion.c
+        ${LW_COMPONENTS}/lw_ui/src/lw_v52_resident_motion.c)
+    target_include_directories(V52ResidentMotionTests PRIVATE ${LW_COMPONENTS}/lw_ui/src)
+    if(MSVC)
+        target_compile_options(V52ResidentMotionTests PRIVATE /W4 /utf-8)
+    endif()
+    add_test(NAME resident-motion-planner COMMAND V52ResidentMotionTests)
+    add_executable(V52ResidentInteractionTests ../tests/host/test_lw_v52_resident_interaction.c
+        ${LW_COMPONENTS}/lw_ui/src/lw_v52_resident_interaction.c
+        ${LW_COMPONENTS}/lw_ui/src/lw_v52_resident_motion.c)
+    target_include_directories(V52ResidentInteractionTests PRIVATE ${LW_COMPONENTS}/lw_ui/src)
+    if(MSVC)
+        target_compile_options(V52ResidentInteractionTests PRIVATE /W4 /utf-8)
+    endif()
+    add_test(NAME resident-book-interaction COMMAND V52ResidentInteractionTests)
     add_test(NAME storage COMMAND StorageTests "${CMAKE_CURRENT_BINARY_DIR}/storage-fixtures")
     add_test(NAME rpg COMMAND RPGModelTests)
     add_test(NAME duo COMMAND PixelDuoModelTests)
@@ -216,11 +268,28 @@ if(BUILD_TESTING)
         "${CMAKE_CURRENT_BINARY_DIR}/anniversary-empty")
     add_test(NAME our-little-home-empty COMMAND LittleWorldAnniversary --home-test -
         "${CMAKE_CURRENT_BINARY_DIR}/home-empty")
+    add_test(NAME live-weather-empty COMMAND LittleWorldAnniversary --weather-test -
+        "${CMAKE_CURRENT_BINARY_DIR}/weather-empty")
     if(EXISTS "${LW_V51_SAMPLE_ROOT}/content.lwcx")
+        add_test(NAME live-weather-courtyard COMMAND LittleWorldAnniversary --weather-test
+            "${LW_V51_SAMPLE_ROOT}" "${CMAKE_CURRENT_BINARY_DIR}/weather-courtyard")
         add_test(NAME our-little-home-performance COMMAND LittleWorldAnniversary --home-perf
             "${LW_V51_SAMPLE_ROOT}" "${CMAKE_CURRENT_BINARY_DIR}/home-performance")
         add_test(NAME our-little-home-gift COMMAND LittleWorldAnniversary --home-test "${LW_V51_SAMPLE_ROOT}"
             "${CMAKE_CURRENT_BINARY_DIR}/home-gift")
+        find_package(Python3 QUIET COMPONENTS Interpreter)
+        if(Python3_Interpreter_FOUND AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND
+           CMAKE_GENERATOR STREQUAL "Unix Makefiles" AND
+           EXISTS "${CMAKE_CURRENT_LIST_DIR}/../dist/littleworld-v51-sd/littleworld/courtyard-night.lwr")
+            add_test(NAME courtyard-scene-io-cancel COMMAND "${Python3_EXECUTABLE}"
+                "${CMAKE_CURRENT_LIST_DIR}/../tools/run_courtyard_io_probe.py"
+                "${CMAKE_CURRENT_BINARY_DIR}")
+        endif()
+        if(Python3_Interpreter_FOUND AND EXISTS "${CMAKE_CURRENT_LIST_DIR}/../dist/littleworld-v52-weather/littleworld/weather/courtyard-clear-day-vine.lwfa")
+            add_test(NAME our-little-home-weather-card COMMAND "${Python3_EXECUTABLE}"
+                "${CMAKE_CURRENT_LIST_DIR}/../tools/run_v52_yard_card_test.py"
+                "$<TARGET_FILE:LittleWorldAnniversary>" "${CMAKE_CURRENT_BINARY_DIR}/weather-card")
+        endif()
     endif()
     if(EXISTS "${LW_V5_SAMPLE_ROOT}/content.lwcx")
         add_test(NAME anniversary-content COMMAND LittleWorldAnniversary --test "${LW_V5_SAMPLE_ROOT}"

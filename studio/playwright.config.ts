@@ -8,7 +8,11 @@ export default defineConfig({
   reporter: [["list"]],
   use: {
     baseURL: "http://127.0.0.1:4317",
-    channel: "msedge",
+    // CI installs Playwright's lockfile-matched Chromium; keep the existing
+    // Microsoft Edge launcher for local runs unless Chromium is requested.
+    ...(process.env.LW_STUDIO_TEST_BROWSER === "chromium"
+      ? { browserName: "chromium" as const }
+      : { channel: "msedge" }),
     headless: true,
     viewport: { width: 1600, height: 1000 },
     acceptDownloads: true,

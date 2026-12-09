@@ -35,6 +35,8 @@ run_suite core test_lw_core.c "${state[@]}" "$components/lw_core/src/lw_memories
 run_suite almanac test_lw_almanac.c "${state[@]}" "$components/lw_core/src/lw_almanac.c"
 run_suite app_state test_lw_app_state.c "${state[@]}" "$components/lw_ui/src/lw_app_state.c"
 run_suite engine test_lw_engine.c "$components"/lw_engine/src/{lw_day,lw_stage,lw_ui9,lw_ui_asset}.c "$components/lw_core/src/lw_time.c"
+run_suite lwfa test_lw_lwfa.c
+run_suite audio_delivery test_lw_audio_delivery.c "-I$components/lw_backend/src"
 run_suite duo test_lw_duo.c "$components/lw_duo/src/lw_duo.c"
 run_suite rpg test_rpg.c rpg/src/{lw_rpg,lw_rpg_save}.c rpg/data/lw_rpg_home.c
 
@@ -47,7 +49,7 @@ backend=(
     "$components/lw_content/src/lw_content.c"
     "$components"/lw_storage/src/{lw_storage,lw_resource,lw_resource_mount}.c
     "$components"/lw_system/src/{lw_system,lw_system_wifi_bridge}.c
-    "$components"/lw_net/src/{lw_wifi_model,lw_time_service,lw_audio,lw_services,lw_wifi_store}.c
+    "$components"/lw_net/src/{lw_wifi_model,lw_time_service,lw_audio,lw_services,lw_wifi_store,lw_device_persist}.c
     tests/host/lw_net_esp_stub.c
 )
 # The backend uses S_IFDIR and has legacy static helpers unused in host builds.

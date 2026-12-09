@@ -1,6 +1,13 @@
 /* Little World 5.1 living-room desktop. SPDX-License-Identifier: MIT */
 #include "lw_v51_room.h"
+#include "lw_lwfa.h"
+#include "lw_v52_pet_habits.h"
+#include "lw_v52_cat_life.h"
+#include "lw_v52_cat_nap.inc"
+#include "lw_v52_pet_shadow.h"
 #include "lw_pixel_utils.h"
+#include "lw_v51_window.h"
+#include "lw_sfx.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -16,16 +23,24 @@
 #include "lw_v51_glass.h"
 #include "lw_v51_motion.h"
 #include "lw_v52_weather_art.h"
+#include "lw_v52_scene_nav.h"
 #include "lw_v52_effects.h"
+#include "lw_v52_lighting.h"
+#include "lw_v52_winter_blink.h"
+#include "lw_weather.h"
+#include "lw_v52_wardrobe.h"
 
 #include "lw_path.h"
 #include "src/misc/cache/instance/lv_image_cache.h"
+#include "lw_v52_room_actor_light.h"
+#include "lw_v52_room_bed.h"
 
 #ifdef ESP_PLATFORM
 #include <sys/stat.h>
 #endif
 
 LV_FONT_DECLARE(lw_font_18);
+LV_FONT_DECLARE(lw_font_device_18);
 LV_FONT_DECLARE(lw_font_22);
 LV_FONT_DECLARE(lw_font_88);
 
@@ -42,11 +57,17 @@ enum {
     PAIR_ANCHOR_X = 516, PAIR_ANCHOR_Y = 368, PAIR_SOURCE_X = 160, PAIR_SOURCE_Y = 274,
     FRAME_X = 423, FRAME_Y = 63, FRAME_W = 87, FRAME_H = 75,
     TODO_X = 749, TODO_Y = 442, TODO_W = 257, TODO_ROW_H = 31, TODO_LIMIT = 3,
-    DOCK_X = 268, DOCK_Y = 506, DOCK_W = 474, DOCK_H = 57, DOCK_ITEM_W = 92,
-    WINDOW_X = 34, WINDOW_Y = 12, WINDOW_W = 196, WINDOW_H = 175,
+    DOCK_X = 268, DOCK_Y = 506, DOCK_W = 474, DOCK_H = 57, DOCK_ITEM_W = 77, DOCK_INSET = 6,
+    DOCK_PREVIEW_TRAVEL = 66, DOCK_DRAG_DEADZONE = 8, DOCK_DRAG_COMMIT = 37,
     ROOM_MOTES = 3, ROOM_IDLE_TICK_MS = 25, ROOM_REACTION_TICK_MS = 16,
     MOTE_TICK_MS = 25, PAIR_CACHE_FRAMES = 8,
-    REACTION_START_LIMIT_MS = 700, SCENE_POLL_MS = 100, SCENE_RETRY_MS = 3000
+    REACTION_START_LIMIT_MS = 700, SCENE_POLL_MS = 100, SCENE_RETRY_MS = 3000,
+    ROOM_WINTER_HEADER = 16, ROOM_WINTER_FRAMES = 8, ROOM_WINTER_POLL_MS = 100,
+    ROOM_WINTER_PAYLOAD_MAX = 1280 * 1024, ROOM_WINTER_STREAM_FRAMES = 16,
+    ROOM_WINTER_STREAM_MIN = 15,
+    ROOM_WINTER_STREAM_MS = 125,
+    ROOM_PET_CAP = 96 * 1024,
+    ROOM_PET_POLL_MS = 85, ROOM_PET_TICK_MS = 48, ROOM_PET_DELAY_MS = 650
 };
 
 typedef enum { ROOM_DAY, ROOM_DUSK, ROOM_DARK, ROOM_VARIANTS } room_variant_t;
@@ -63,12 +84,48 @@ typedef struct {
     bool attempted;
 } room_asset_t;
 
+lw_cat_life_t lw_v52_cat_life;
+
+typedef struct {
+    lv_obj_t *object;
+    lv_image_dsc_t image;
+    const uint8_t *clip, *normal_pin, *normals;
+    lw_pet_shadow_t shadow;
+    uint8_t *lit;
+    uint32_t created, polled, asked, normal_asked, updated;
+    uint32_t file_length, offset;
+    unsigned records, frames, width, height, anchor_x, anchor_y, frame_ms, attempts, normal_attempts;
+    size_t frame_bytes, clip_bytes;
+    int x, y, light_x, light_y;
+    unsigned lit_frame, light_key;
+    bool present, unavailable, normals_done;
+} room_pet_t;
+
+typedef struct {
+    uint32_t asked;
+    unsigned attempts, w, h, x, y, count;
+    bool checked, unavailable;
+} room_wardrobe_info_t;
+
+typedef struct {
+    lv_obj_t *object;
+    lv_image_dsc_t frames[ROOM_WINTER_FRAMES];
+    const uint8_t *pin;
+    uint32_t polled, started, stream_at, stream_wait;
+    unsigned w, h, x, y, frame, count, stream_slot;
+    lw_outfit_t outfit;
+    bool stream_pending;
+    room_wardrobe_info_t candidate[2];
+    room_winter_blink_t blink;
+} room_winter_t;
+
 static const char *const room_files[] = {"daily-room-day.lwr", "daily-room.lwr", "daily-room-night.lwr"};
 static const char *const weekdays[] = {"周日", "周一", "周二", "周三", "周四", "周五", "周六"};
 static const char *const reaction_names[] = {
     "couple.wave", "couple.look", "couple.fistbump", "couple.lean",
 };
 
+static bool session_window_open;
 static const uint8_t *embedded_room;
 static size_t embedded_room_size;
 static const uint8_t *embedded_pair;
@@ -100,7 +157,8 @@ static struct {
     uint16_t *thumbnail_pixels;
     lv_timer_t *motion;
     lw_sprite_t *pair;
-    lv_obj_t *proxy[LW_V51_ROOM_COURTYARD + 1];
+    lv_obj_t *proxy[LW_V51_ROOM_DIARY + 1];
+    lv_obj_t *courtyard_entry;
     /* A few motes drifting through the window light. Three 3 px dots cost a
      * handful of dirty pixels per tick, but they are what tells the eye the
      * room is alive even when the two of them are sitting still. */
@@ -117,13 +175,24 @@ static struct {
     uint8_t mote_index;
     int8_t breathing_offset;
     uint32_t pair_holds;
+    room_pet_t pet;
+    room_bed_t bed;
+    room_winter_t winter;
+    room_actor_light_t pair_light, eye_light[2];
+    room_actor_contact_t seat_contact;
     room_variant_t variant;
-    lw_env_art_t weather;            /* what the sky is doing right now */
+    lw_env_art_t weather;            /* requested by the shared model */
+    lw_env_art_t visible_weather;    /* committed to the background object */
+    uint32_t suspended_at, motion_clock_offset;
     lw_v51_glass_style_t glass_style;
     const lw_clip_t *active_clip, *target_clip;
     unsigned next_reaction;
     bool phase_set, tracking, glass, dock_open, using_full_scene, motion_suspended, pause;
-    bool scene_pending, courtyard_available;
+    bool dock_dragging, dock_drag_candidate, dock_drag_from_open;
+    uint32_t dock_sample_at;
+    int dock_sample_y, dock_velocity;
+    bool scene_pending, weather_pending, lamp_warm;
+    lw_v51_window_t window;
 } room;
 
 static bool valid_room(const uint8_t header[16])
@@ -455,9 +524,13 @@ static const struct {
     const char *label;
     lw_v51_room_action_t action;
 } dock_items[] = {
-    {"相册", LW_V51_ROOM_ALBUM}, {"回忆录", LW_V51_ROOM_MEMOIR}, {"情书", LW_V51_ROOM_LETTER},
+    {"相册", LW_V51_ROOM_ALBUM}, {"日记", LW_V51_ROOM_DIARY},
+    {"回忆录", LW_V51_ROOM_MEMOIR}, {"情书", LW_V51_ROOM_LETTER},
     {"待办", LW_V51_ROOM_REMINDERS}, {"设置", LW_V51_ROOM_SETTINGS},
 };
+
+#define DOCK_COUNT (sizeof(dock_items) / sizeof(dock_items[0]))
+_Static_assert(DOCK_INSET * 2 + DOCK_COUNT * DOCK_ITEM_W == DOCK_W, "room dock cells must fit");
 
 static void build_dock(void)
 {
@@ -467,11 +540,21 @@ static void build_dock(void)
     lv_obj_set_style_border_width(room.dock, 1, 0);
     lv_obj_set_style_border_color(room.dock, lv_color_hex(0xffe6d9), 0);
     lv_obj_set_style_border_opa(room.dock, LV_OPA_50, 0);
-    for (unsigned i = 0; i < sizeof(dock_items) / sizeof(dock_items[0]); ++i) {
-        const int x = 7 + (int)i * DOCK_ITEM_W;
-        lv_obj_t *entry = text(room.dock, dock_items[i].label, &lw_font_18,
-                               x, 15, DOCK_ITEM_W, 0xfff1de);
+    for (unsigned i = 0; i < DOCK_COUNT; ++i) {
+        const int x = DOCK_INSET + (int)i * DOCK_ITEM_W;
+        const bool diary = dock_items[i].action == LW_V51_ROOM_DIARY;
+        const int icon_space = diary ? 16 : 0;
+        lv_obj_t *entry = text(room.dock, dock_items[i].label,
+                               diary ? &lw_font_device_18 : &lw_font_18,
+                               x + icon_space, 15, DOCK_ITEM_W - icon_space, 0xfff1de);
         lv_obj_set_style_text_align(entry, LV_TEXT_ALIGN_CENTER, 0);
+        if (diary) {
+            lv_obj_t *book = panel(room.dock, x + 9, 18, 13, 16, 0x92707b, LV_OPA_30, 3);
+            lv_obj_set_style_border_width(book, 1, 0);
+            lv_obj_set_style_border_color(book, lv_color_hex(0xffd3b3), 0);
+            panel(book, 3, 4, 6, 1, 0xffd3b3, LV_OPA_80, 0);
+            panel(book, 3, 8, 6, 1, 0xffd3b3, LV_OPA_60, 0);
+        }
         if (i > 0) panel(room.dock, x, 16, 1, 23, 0xffd3b3, LV_OPA_30, 0);
     }
     visible(room.dock, false);
@@ -480,6 +563,13 @@ static void build_dock(void)
 static void dispatch(lw_v51_room_action_t action)
 {
     if (room.action != NULL) room.action(action);
+}
+
+static void open_courtyard(lv_event_t *event)
+{
+    (void)event;
+    if (room.dock_open) lw_v51_room_set_dock(false);
+    dispatch(LW_V51_ROOM_COURTYARD);
 }
 
 static bool inside(lv_point_t point, int x, int y, int w, int h)
@@ -492,7 +582,7 @@ static void breathe_pair(void);
 
 static void let_pair_react(void)
 {
-    if (room.pair != NULL && assets.reaction_count != 0 &&
+    if (!room.winter.pin && room.pair != NULL && assets.reaction_count != 0 &&
         room.target_clip == assets.idle_clip &&
         (room.active_clip == NULL || room.active_clip == assets.idle_clip)) {
         request_pose(assets.reactions[room.next_reaction]);
@@ -504,8 +594,8 @@ static void tap_at(lv_point_t at)
 {
     if (room.dock_open) {
         lw_v51_room_set_dock(false);
-        if (inside(at, DOCK_X + 7, DOCK_Y, 5 * DOCK_ITEM_W, DOCK_H)) {
-            dispatch(dock_items[(at.x - DOCK_X - 7) / DOCK_ITEM_W].action);
+        if (inside(at, DOCK_X + DOCK_INSET, DOCK_Y, DOCK_COUNT * DOCK_ITEM_W, DOCK_H)) {
+            dispatch(dock_items[(at.x - DOCK_X - DOCK_INSET) / DOCK_ITEM_W].action);
         }
         return;
     }
@@ -532,9 +622,16 @@ static void tap_at(lv_point_t at)
             return;
         }
     }
-    if (room.courtyard_available && inside(at, WINDOW_X, WINDOW_Y, WINDOW_W, WINDOW_H)) {
-        dispatch(LW_V51_ROOM_COURTYARD);
-    } else if (inside(at, 401, 126, 130, 30) || inside(at, 969, 61, 51, 78)) {
+    if (inside(at, 76, 20, 145, 198)) {
+        lw_win_toggle(&room.window, lv_tick_get());
+        session_window_open = room.window.target;
+        lw_sfx_play("click");
+        return;
+    }
+    /* The wall thumbnail is decoration, not a hidden second album entry. */
+    if (inside(at, FRAME_X, FRAME_Y, FRAME_W, FRAME_H) || inside(at, 401, 126, 130, 30))
+        return;
+    if (inside(at, 969, 61, 51, 78)) {
         dispatch(LW_V51_ROOM_ALBUM);
     } else if (inside(at, 745, 108, 94, 254)) {
         dispatch(LW_V51_ROOM_NIGHT);
@@ -549,6 +646,45 @@ static void tap_at(lv_point_t at)
     }
 }
 
+static void settle_dock(bool show, int32_t travel)
+{
+    room.dock_open = show;
+    if (show) room.dock_opened = lv_tick_get();
+    lw_v51_motion_strip(room.dock, show, travel);
+}
+
+static void track_dock(lv_point_t point)
+{
+    if (!room.tracking || !room.dock_drag_candidate) return;
+    const int dx = point.x - room.pressed_at.x;
+    const int dy = point.y - room.pressed_at.y;
+    if (point.y != room.dock_sample_y) {
+        const uint32_t now = lv_tick_get();
+        const uint32_t elapsed = now - room.dock_sample_at;
+        if (elapsed != 0) {
+            room.dock_velocity = elapsed <= 85 ?
+                (point.y - room.dock_sample_y) * 1000 / (int)elapsed : 0;
+            room.dock_sample_at = now;
+            room.dock_sample_y = point.y;
+        }
+    }
+    if (!room.dock_dragging) {
+        if (abs(dx) > 14 && abs(dx) > abs(dy) + 4) {
+            room.dock_drag_candidate = false;
+            return;
+        }
+        const int intent = room.dock_drag_from_open ? dy : -dy;
+        if (intent < DOCK_DRAG_DEADZONE || intent <= abs(dx)) return;
+        room.dock_dragging = true;
+    }
+    /* Follow pixels, not time. Reversing the finger retracts the preview;
+     * the dock doesn't receive taps until the gesture settles. */
+    int offset = room.dock_drag_from_open ? dy : DOCK_PREVIEW_TRAVEL + dy;
+    if (offset < 0) offset = 0;
+    if (offset > DOCK_PREVIEW_TRAVEL) offset = DOCK_PREVIEW_TRAVEL;
+    lw_v51_motion_strip_track(room.dock, offset);
+}
+
 static void input(lv_event_t *event)
 {
     lv_point_t point;
@@ -559,17 +695,40 @@ static void input(lv_event_t *event)
     case LV_EVENT_PRESSED:
         room.pressed_at = point;
         room.tracking = true;
+        room.dock_dragging = false;
+        room.dock_drag_from_open = room.dock_open;
+        room.dock_sample_at = lv_tick_get();
+        room.dock_sample_y = point.y;
+        room.dock_velocity = 0;
+        room.dock_drag_candidate = point.y >= 552 ||
+            (room.dock_open && inside(point, DOCK_X, DOCK_Y, DOCK_W, DOCK_H));
+        break;
+    case LV_EVENT_PRESSING:
+        track_dock(point);
         break;
     case LV_EVENT_PRESS_LOST:
         room.tracking = false;
+        if (room.dock_dragging) settle_dock(room.dock_drag_from_open, DOCK_PREVIEW_TRAVEL);
+        room.dock_dragging = room.dock_drag_candidate = false;
         break;
     case LV_EVENT_RELEASED: {
         if (!room.tracking) break;
+        track_dock(point);
         room.tracking = false;
         const int dx = point.x - room.pressed_at.x;
         const int dy = point.y - room.pressed_at.y;
-        if (room.pressed_at.y >= 552 && dy < -48 && -dy > abs(dx)) {
-            lw_v51_room_set_dock(true);
+        if (room.dock_dragging) {
+            /* Project only fresh motion; a held finger does not fling.
+             * Limit the projection to less than the commit distance, so
+             * changing one's mind near the origin still cancels the gesture. */
+            int coast = lv_tick_elaps(room.dock_sample_at) <= 85 ? room.dock_velocity * 85 / 1000 : 0;
+            if (coast > 26) coast = 26;
+            if (coast < -26) coast = -26;
+            const int projected = dy + coast;
+            const bool show = room.dock_drag_from_open ?
+                projected < DOCK_DRAG_COMMIT : projected <= -DOCK_DRAG_COMMIT;
+            room.dock_dragging = room.dock_drag_candidate = false;
+            settle_dock(show, DOCK_PREVIEW_TRAVEL);
         } else if ((room.pressed_at.x > 872 && room.pressed_at.y < 38 && dy > 48 && dy > abs(dx)) ||
                    (room.pressed_at.x >= 994 && dx < -48 && -dx > abs(dy))) {
             lw_v51_room_set_dock(false);
@@ -599,7 +758,7 @@ static void advance_reaction(void)
 
 static void paint_pose(void)
 {
-    if (room.pair == NULL || room.active_clip == room.target_clip) return;
+    if (room.winter.pin || room.pair == NULL || room.active_clip == room.target_clip) return;
     if (!lw_sprite_play(room.pair, room.target_clip)) {
         ++room.pair_holds;
         return;
@@ -635,12 +794,15 @@ static void paint_scene(room_variant_t variant)
     const bool revised_phase = !room.phase_set || room.variant != variant;
     const lw_env_state_t *env = lw_v52_environment();
     const lw_env_art_t weather = env != NULL ? env->art : LW_ENV_ART_CLEAR;
-    if (!revised_phase && !room.scene_pending && room.weather == weather) return;
+    if (!revised_phase && !room.scene_pending && room.weather == weather &&
+        weather == LW_ENV_ART_CLEAR) return;
     room.weather = weather;
 
     /* Weather first: the worker swaps the painted sky in when the pack is
      * ready, and this falls back to the shipped room art until then. */
-    const lv_image_dsc_t *weather_scene = lw_v52_weather_art_get(false, weather, variant == ROOM_DARK);
+    const lv_image_dsc_t *weather_scene = env && env->sky == LW_ENV_SKY_SNOW ?
+        lw_v52_weather_art_snow(false, variant == ROOM_DARK, &room.weather_pending) :
+        lw_v52_weather_art_room(weather, variant == ROOM_DARK, &room.weather_pending);
     const lv_image_dsc_t *scene = weather_scene != NULL ? weather_scene : find_room(variant);
     const bool exact = scene != NULL;
 #ifdef ESP_PLATFORM
@@ -660,17 +822,21 @@ static void paint_scene(room_variant_t variant)
     if (!revised_phase && room.scene_image == scene) return;
     room.phase_set = true;
     room.variant = variant;
-    if (revised_phase) room.painted[0] = '\0';
-#ifdef ESP_PLATFORM
+    if (revised_phase || room.scene_image != scene) room.painted[0] = '\0';
     const lv_image_dsc_t *previous = room.scene_image;
-#endif
     room.scene_image = scene;
+    room.window.background = scene;
+    room.window.dirty = true;
+    room.visible_weather = weather_scene != NULL ? weather : LW_ENV_ART_CLEAR;
     room.using_full_scene = scene != NULL;
     lv_image_set_src(room.background, scene);
     visible(room.background, scene != NULL);
+    if (previous != scene) {
+        lw_v52_weather_art_release(previous);
 #ifdef ESP_PLATFORM
-    if (previous != scene) release_scene(previous);
+        release_scene(previous);
 #endif
+    }
     const bool dark = variant == ROOM_DARK;
     const lw_content_room_theme_t theme = lw_content_get()->home.theme;
     uint32_t tint = dark ? 0x231932 : 0xc77359;
@@ -683,7 +849,13 @@ static void paint_scene(room_variant_t variant)
     }
     lv_obj_set_style_image_recolor(room.background, lv_color_hex(tint), 0);
     lv_obj_set_style_image_recolor_opa(room.background, amount, 0);
-    lv_obj_t *pair_images[] = {lw_sprite_object(room.pair), room.pair_image};
+    if (room.window.object) {
+        lv_obj_set_style_image_recolor(room.window.object, lv_color_hex(tint), 0);
+        lv_obj_set_style_image_recolor_opa(room.window.object, amount, 0);
+        lw_win_tick(&room.window, lv_tick_get());
+    }
+    lv_obj_t *pair_images[] = {lw_sprite_object(room.pair), room.pair_image, room.winter.object,
+                               room.winter.blink.object[0], room.winter.blink.object[1]};
     for (unsigned i = 0; i < sizeof(pair_images) / sizeof(pair_images[0]); ++i) {
         lv_obj_t *pair = pair_images[i];
         if (pair == NULL) continue;
@@ -728,6 +900,7 @@ static void drift_mote(void)
 
 static void breathe_pair(void)
 {
+    if (room.winter.pin) return;
     lv_obj_t *drawable = room.active_clip != NULL ? lw_sprite_object(room.pair) : room.pair_image;
     if (drawable == NULL) return;
 
@@ -735,7 +908,7 @@ static void breathe_pair(void)
     /* Reaction poses already carry their own movement. Keep their source
      * anchor fixed, including when holding a pose beside the sofa. */
     const bool reacting = room.active_clip != NULL && room.active_clip != assets.idle_clip;
-    const int8_t offset = reacting ? 0 : offsets[(lv_tick_get() % 3200u) / 800u];
+    const int8_t offset = reacting ? 0 : offsets[((lv_tick_get() - room.motion_clock_offset) % 3200u) / 800u];
     /* Even assigning the same local style invalidates the sprite in LVGL. */
     if (drawable == room.breathing_pair && offset == room.breathing_offset) return;
     room.breathing_pair = drawable;
@@ -743,33 +916,730 @@ static void breathe_pair(void)
     lv_obj_set_style_translate_y(drawable, offset, 0);
 }
 
-static void motion_tick(lv_timer_t *timer)
+static const uint8_t *room_queue_read(lw_file_cache_t *cache, const char *name, uint32_t offset,
+                                   size_t bytes, unsigned *attempts, uint32_t *asked)
 {
-    /* The loops run on their own clocks; this only tells them what the sky is
-     * doing and whether the painted backdrop is up yet. */
-    {
-        const lw_env_state_t *env = lw_v52_environment();
-        if (!lw_v52_effects_mounted()) lw_v52_effects_mount(room.container, false);
-        lw_v52_effects_update(env != NULL ? env->art : LW_ENV_ART_CLEAR,
-                              room.variant == ROOM_DARK,
-                              room.scene_image != NULL);
+    const uint8_t *pin = lw_file_cache_borrow_ready(cache, name, offset, bytes);
+    if (!pin && *attempts < 2 && (!*attempts || lv_tick_elaps(*asked) >= 1200u) &&
+        lw_file_cache_prefetch(cache, name, offset, bytes)) {
+        *asked = lv_tick_get();
+        ++*attempts;
     }
-    (void)timer;
-    if (room.dock_open && lv_tick_elaps(room.dock_opened) >= 6500) lw_v51_room_set_dock(false);
-    /* Only the blank screen may stop the room. Guessing "am I covered?" from the
-     * page stack and the top layer was wrong twice: a hidden sheet counted as an
-     * overlay, and after a clock change set the room to night the guess stuck on
-     * true - the display kept flushing forty frames a second of twelve pixels
-     * while the room sat still. Animating underneath an overlay costs the room's
-     * own rectangle and is what makes the house feel alive behind a panel. */
-    if (room.pause) {
-        room.motion_suspended = true;
+    return pin;
+}
+
+/* LWW1 and LWW8 are aligned RGB565+A8 clips. Bounds and an even width
+ * guarantee each packed frame begins on a 16-bit boundary. The second
+ * read never uses an attacker-supplied file length. */
+static unsigned winter_get16(const uint8_t *p)
+{
+    return p[0] | ((unsigned)p[1] << 8);
+}
+
+static const struct { lw_outfit_t id; const char *file; } room_wardrobe[] = {
+    {LW_OUTFIT_KNITS, "weather/room-wardrobe-winter.lww"},
+    {LW_OUTFIT_LOUNGE, "weather/room-wardrobe-lounge.lww"}
+};
+static const char *room_wardrobe_file(lw_outfit_t outfit)
+{
+    return room_wardrobe[outfit == LW_OUTFIT_LOUNGE].file;
+}
+
+static bool room_winter_header(room_wardrobe_info_t *winter, const uint8_t *header, bool lounge)
+{
+    const unsigned w = winter_get16(header + 4), h = winter_get16(header + 6);
+    const unsigned x = winter_get16(header + 8), y = winter_get16(header + 10);
+    const unsigned count = winter_get16(header + 12);
+    const bool streamed = memcmp(header, "LW16", 4) == 0 &&
+                          count >= ROOM_WINTER_STREAM_MIN && count <= ROOM_WINTER_STREAM_FRAMES;
+    const bool format = (memcmp(header, "LWW1", 4) == 0 && count == 3u) ||
+                        (memcmp(header, "LWW8", 4) == 0 && count == ROOM_WINTER_FRAMES) || streamed;
+    if (!format || (lounge && !streamed) || !w || w > 256u || (w & 1u) || !h || h > 240u ||
+        x + w > ROOM_W || y + h > ROOM_H ||
+        (!streamed && w * h * count * 3u > ROOM_WINTER_PAYLOAD_MAX) ||
+        winter_get16(header + 14) != 0)
+        return false;
+    winter->w = w;
+    winter->h = h;
+    winter->x = x;
+    winter->y = y;
+    winter->count = count;
+    return true;
+}
+
+static lw_wardrobe_context_t room_wardrobe_context(const lw_env_state_t *env)
+{
+    lw_weather_snapshot_t snapshot = {0};
+    if (lw_weather_is_enabled()) lw_weather_get(&snapshot);
+    return lw_wardrobe_context(env, false, snapshot.valid && !snapshot.stale, snapshot.temperature_c);
+}
+
+/* Do not expose a candidate to the chooser until at least its first frame
+ * and geometry are usable. Checks read into the existing bounded cache. */
+static bool room_wardrobe_frame(const uint8_t *frame, unsigned w, unsigned h, bool paired)
+{
+    const uint8_t *alpha = frame + 2u * w * h;
+    if (!paired) {
+        for (unsigned i = 0; i < w * h; ++i) if (alpha[i]) return true;
+        return false;
+    }
+    unsigned left = 0, right = 0;
+    for (unsigned y = 0; y < h; ++y)
+        for (unsigned x = 0; x < w; ++x)
+            if (alpha[y*w+x] > 127) {
+                if (x < w/2) ++left;
+                else ++right;
+                if (left >= 32u && right >= 32u) return true;
+            }
+    return false;
+}
+
+static void room_wardrobe_probe(room_wardrobe_info_t *info, lw_outfit_t outfit, lw_file_cache_t *cache)
+{
+    if (info->unavailable || info->checked || !cache) return;
+    const unsigned pixels = info->w * info->h;
+    const unsigned reads = info->count >= ROOM_WINTER_STREAM_MIN ? 1u : info->count;
+    const uint8_t *pin = room_queue_read(cache, room_wardrobe_file(outfit),
+        pixels ? ROOM_WINTER_HEADER : 0, pixels ? 3u * pixels * reads : ROOM_WINTER_HEADER,
+        &info->attempts, &info->asked);
+    if (!pin) {
+        if (info->attempts >= 2u && lv_tick_elaps(info->asked) >= 1200u) info->unavailable = true;
         return;
     }
-    if (room.scene_pending && lv_tick_elaps(room.scene_polled) >= SCENE_POLL_MS) {
+    info->attempts = 0;
+    if (!pixels) info->unavailable = !room_winter_header(info, pin, outfit == LW_OUTFIT_LOUNGE);
+    else {
+        info->checked = true;
+        for (unsigned i = 0; i < reads; ++i)
+            if (!room_wardrobe_frame(pin + i*3u*pixels, info->w, info->h, outfit == LW_OUTFIT_LOUNGE)) {
+                info->checked = false;
+                info->unavailable = true;
+                break;
+            }
+    }
+    lw_file_cache_unborrow(cache, pin);
+}
+
+static void room_winter_blink_load(room_winter_t *winter)
+{
+    room_winter_blink_t *b = &winter->blink;
+    if (b->unavailable || b->pin || !winter->pin || winter->outfit != LW_OUTFIT_KNITS ||
+        winter->count != 3u ||
+        !b->object[0] || !b->object[1]) return;
+    lw_file_cache_t *cache = lw_v52_weather_art_cache();
+    if (!cache) return;
+    const uint8_t *pin = room_queue_read(cache, "weather/room-wardrobe-blink.lwb", 0,
+                                        WINTER_EYE_FILE_BYTES, &b->attempts, &b->asked);
+    if (!pin) {
+        if (b->attempts >= 2u && lv_tick_elaps(b->asked) >= 1200u) b->unavailable = true;
+        return;
+    }
+    bool valid = memcmp(pin, "LWB1", 4) == 0 &&
+                 winter_get16(pin + 4) == winter->w && winter_get16(pin + 6) == winter->h;
+    for (unsigned i = 0; valid && i < 2; ++i) {
+        const uint8_t *r = pin + 8 + i * WINTER_EYE_RECORD;
+        b->x[i] = winter_get16(r);
+        b->y[i] = winter_get16(r + 2);
+        valid = winter_get16(r + 4) == WINTER_EYE_W && winter_get16(r + 6) == WINTER_EYE_H &&
+                b->x[i] + WINTER_EYE_W <= winter->w && b->y[i] > 0 &&
+                b->y[i] + WINTER_EYE_H <= winter->h;
+    }
+    if (!valid) {
+        b->unavailable = true;
+        lw_file_cache_unborrow(cache, pin);
+        return;
+    }
+    for (unsigned i = 0; i < 2; ++i)
+        for (unsigned j = 0; j < 2; ++j)
+            b->image[i][j] = lw_pixel_rgb565_image(
+                pin + WINTER_EYE_HEADER + (i * 2 + j) * WINTER_EYE_FRAME_BYTES,
+                WINTER_EYE_W, WINTER_EYE_H, true);
+    b->attempts = 0;
+    b->pin = pin;
+}
+
+static void room_winter_blink_tick(room_winter_t *winter, uint32_t elapsed, bool animate)
+{
+    room_winter_blink_t *b = &winter->blink;
+    if (!b->pin) return;
+    for (unsigned i = 0; i < 2; ++i) {
+        const unsigned frame = animate ? winter_blink_phase(elapsed, i) : 0;
+        if (frame && (frame != b->shown[i] || winter->frame != b->body_frame)) {
+            lv_obj_set_pos(b->object[i], winter->x + b->x[i],
+                           winter->y + b->y[i] - (winter->frame == i + 1u ? 1u : 0u));
+            lv_image_set_src(b->object[i], &b->image[i][frame - 1u]);
+        }
+        if ((frame == 0) != (b->shown[i] == 0)) visible(b->object[i], frame != 0);
+        b->shown[i] = frame;
+    }
+    b->body_frame = winter->frame;
+}
+
+static void room_winter_blink_release(room_winter_blink_t *b)
+{
+    if (!b->pin) return;
+    for (unsigned i = 0; i < 2; ++i) {
+        lv_image_set_src(b->object[i], NULL);
+        visible(b->object[i], false);
+        b->shown[i] = 0;
+        for (unsigned j = 0; j < 2; ++j) lv_image_cache_drop(&b->image[i][j]);
+    }
+    lw_file_cache_unborrow(lw_v52_weather_art_cache(), b->pin);
+    b->pin = NULL;
+}
+
+static void room_winter_release(room_winter_t *winter)
+{
+    room_winter_blink_release(&winter->blink);
+    if (!winter->pin) return;
+    lv_image_set_src(winter->object, NULL);
+    visible(winter->object, false);
+    const unsigned descriptors = winter->count >= ROOM_WINTER_STREAM_MIN ? 2u : winter->count;
+    for (unsigned i = 0; i < descriptors; ++i) {
+        lv_image_cache_drop(&winter->frames[i]);
+        winter->frames[i] = (lv_image_dsc_t){0};
+    }
+    lw_file_cache_unborrow(lw_v52_weather_art_cache(), winter->pin);
+    winter->pin = NULL;
+}
+
+static void room_winter_load(room_winter_t *winter, lw_outfit_t outfit,
+                             room_wardrobe_info_t *info, lw_file_cache_t *cache)
+{
+    if (!info->checked || info->unavailable || !cache || !winter->object ||
+        (winter->pin && winter->outfit == outfit)) return;
+    const unsigned pixels = info->w * info->h;
+    const size_t frame_bytes = 3u * pixels;
+    const unsigned reads = info->count >= ROOM_WINTER_STREAM_MIN ? 1u : info->count;
+    const uint8_t *pin = room_queue_read(cache, room_wardrobe_file(outfit), ROOM_WINTER_HEADER,
+        reads * frame_bytes, &info->attempts, &info->asked);
+    if (!pin) {
+        if (info->attempts >= 2u && lv_tick_elaps(info->asked) >= 1200u) info->unavailable = true;
+        return; /* Hold the previous pair until the replacement frame is ready. */
+    }
+    info->attempts = 0;
+    if (!room_wardrobe_frame(pin, info->w, info->h, outfit == LW_OUTFIT_LOUNGE)) {
+        info->unavailable = true;
+        lw_file_cache_unborrow(cache, pin);
+        return;
+    }
+    room_winter_release(winter);
+    winter->w = info->w; winter->h = info->h;
+    winter->x = info->x; winter->y = info->y; winter->count = info->count;
+    winter->outfit = outfit;
+    for (unsigned i = 0; i < reads; ++i)
+        winter->frames[i] = lw_pixel_rgb565_image(pin + frame_bytes * i, winter->w, winter->h, true);
+    winter->frame = 0;
+    winter->stream_at = 0;
+    winter->stream_pending = false;
+    winter->stream_slot = 0;
+    winter->started = lv_tick_get() - room.motion_clock_offset;
+    lv_obj_set_pos(winter->object, (int32_t)winter->x, (int32_t)winter->y);
+    lv_image_set_src(winter->object, &winter->frames[0]);
+    winter->pin = pin;
+    visible(winter->object, true);
+    lv_obj_t *base = lw_sprite_object(room.pair);
+    if (base) visible(base, false);
+    if (room.pair_image) visible(room.pair_image, false);
+    request_pose(assets.idle_clip); /* Hold the seasonal pose, not a summer reaction. */
+}
+
+static void room_winter_stream(room_winter_t *winter, uint32_t elapsed, bool animate)
+{
+    if (!animate && winter->frame == 0u) return;
+    lw_file_cache_t *cache = lw_v52_weather_art_cache();
+    if (!cache) return;
+    const char *file = room_wardrobe_file(winter->outfit);
+    const unsigned next = animate ? (winter->frame + 1u) % winter->count : 0u;
+    const size_t pixels = winter->w * winter->h, bytes = pixels * 3u;
+    const size_t offset = ROOM_WINTER_HEADER + next * bytes;
+    if (animate && elapsed - winter->stream_at < ROOM_WINTER_STREAM_MS) {
+        (void)lw_file_cache_prefetch(cache, file, offset, bytes);
+        return;
+    }
+    const uint8_t *pin = lw_file_cache_borrow_ready(cache, file, offset, bytes);
+    if (!pin) {
+        (void)lw_file_cache_prefetch(cache, file, offset, bytes);
+        if (winter->outfit == LW_OUTFIT_LOUNGE) {
+            if (!winter->stream_pending) {
+                winter->stream_wait = elapsed;
+                winter->stream_pending = true;
+            } else if (elapsed - winter->stream_wait >= 2400u) {
+                winter->candidate[1].unavailable = true;
+            }
+        }
+        return; /* Never skip a painted frame to catch up with slow I/O. */
+    }
+    winter->stream_pending = false;
+    if (!room_wardrobe_frame(pin, winter->w, winter->h, winter->outfit == LW_OUTFIT_LOUNGE)) {
+        lw_file_cache_unborrow(cache, pin);
+        if (winter->outfit == LW_OUTFIT_LOUNGE) winter->candidate[1].unavailable = true;
+        return;
+    }
+    lv_image_dsc_t *old = &winter->frames[winter->stream_slot];
+    const unsigned next_slot = winter->stream_slot ^ 1u;
+    lv_image_dsc_t *image = &winter->frames[next_slot];
+    if (image->data) lv_image_cache_drop(image);
+    *image = lw_pixel_rgb565_image(pin, winter->w, winter->h, true);
+    lv_image_set_src(winter->object, image);
+    lv_image_cache_drop(old);
+    *old = (lv_image_dsc_t){0};
+    lw_file_cache_unborrow(cache, winter->pin);
+    winter->pin = pin;
+    winter->frame = next;
+    winter->stream_slot = next_slot;
+    winter->stream_at = elapsed;
+    if (animate) {
+        const unsigned following = (next + 1u) % winter->count;
+        (void)lw_file_cache_prefetch(cache, file, ROOM_WINTER_HEADER + following * bytes, bytes);
+    }
+}
+
+static void room_winter_tick(const lw_env_state_t *env)
+{
+    room_winter_t *winter = &room.winter;
+    const uint32_t now = lv_tick_get();
+    if (now - winter->polled >= ROOM_WINTER_POLL_MS) {
+        winter->polled = now;
+        const lw_wardrobe_context_t ctx = room_wardrobe_context(env);
+        lw_file_cache_t *cache = lw_v52_weather_art_cache();
+        unsigned available = LW_OUTFIT_BIT(LW_OUTFIT_BASE);
+        bool pending = false;
+        for (unsigned i = 0; i < sizeof(room_wardrobe)/sizeof(*room_wardrobe); ++i) {
+            const lw_outfit_t id = room_wardrobe[i].id;
+            room_wardrobe_info_t *info = &winter->candidate[i];
+            const unsigned bit = LW_OUTFIT_BIT(id);
+            if (lw_wardrobe_local(ctx, bit) == LW_OUTFIT_BASE) continue;
+            room_wardrobe_probe(info, id, cache);
+            if (info->checked && !info->unavailable) available |= bit;
+            pending |= !info->checked && !info->unavailable;
+        }
+        const lw_outfit_t local = lw_wardrobe_local(ctx, available);
+        const lw_outfit_t a = pending ? local : lw_v52_wardrobe_pick(0, false, available, now);
+        const lw_outfit_t b = pending ? local : lw_v52_wardrobe_pick(1, false, available, now);
+        /* Seated clips are painted in pairs. A disagreement cannot create
+         * half an outfit, so use the locally suitable pair instead. */
+        const lw_outfit_t wanted = a == b ? a : local;
+        if (wanted == LW_OUTFIT_LOUNGE || wanted == LW_OUTFIT_KNITS) {
+            room_winter_load(winter, wanted, &winter->candidate[wanted == LW_OUTFIT_LOUNGE], cache);
+            room_winter_blink_load(winter);
+        } else if (winter->pin) {
+            room_winter_release(winter);
+            request_pose(assets.idle_clip);
+            if (room.active_clip) visible(lw_sprite_object(room.pair), true);
+            else if (room.pair_image) visible(room.pair_image, true);
+        }
+    }
+    if (!winter->pin) return;
+    static const uint8_t breathing[] = {0, 1, 0, 2};
+    const uint32_t elapsed = now - room.motion_clock_offset - winter->started;
+    const bool animate = env && env->quality == LW_ENV_QUALITY_FULL;
+    if (winter->count >= ROOM_WINTER_STREAM_MIN) {
+        room_winter_stream(winter, elapsed, animate);
+        return;
+    }
+    const unsigned phase = (elapsed / 740u) % 4u;
+    unsigned frame = animate ? breathing[phase] : 0;
+    if (animate && winter->count == ROOM_WINTER_FRAMES) {
+        /* Read each of eight authored sprites, not derived eye patches.
+         * A natural blink is much shorter than the breathing holds. */
+        static const uint16_t end_ms[] = {1420, 1500, 1610, 1690, 3450, 3530, 3650, 3730};
+        const uint32_t within = elapsed % end_ms[ROOM_WINTER_FRAMES - 1];
+        frame = 0;
+        while (within >= end_ms[frame]) ++frame;
+    }
+    if (frame != winter->frame) {
+        winter->frame = frame;
+        lv_image_set_src(winter->object, &winter->frames[frame]);
+    }
+    room_winter_blink_tick(winter, elapsed, animate);
+}
+
+static void room_pet_load(room_pet_t *pet, lw_file_cache_t *cache)
+{
+    static const char filename[] = "courtyard.lwfa";
+    if (pet->unavailable || pet->clip) return;
+    if (!cache) { pet->unavailable = true; return; }
+    const uint32_t offset = pet->clip_bytes ? pet->offset : pet->records ? LWFA_HEADER_BYTES : 0;
+    const size_t bytes = pet->clip_bytes ? pet->clip_bytes : pet->records ?
+                         LWFA_RECORD_BYTES * pet->records : LWFA_HEADER_BYTES;
+    const uint8_t *pin = room_queue_read(cache, filename, offset, bytes, &pet->attempts, &pet->asked);
+    if (!pin) {
+        if (pet->attempts >= 2 && lv_tick_elaps(pet->asked) >= 1200u) pet->unavailable = true;
+        return;
+    }
+    pet->attempts = 0;
+    if (pet->clip_bytes) {
+        pet->lit = lw_pixel_alloc(pet->frame_bytes);
+        if (pet->lit != NULL) {
+            pet->clip = pin;
+            pet->updated = lv_tick_get() - ROOM_PET_TICK_MS;
+            return;
+        }
+        pet->unavailable = true;
+    } else if (pet->records) {
+        const uint8_t *record = lwfa_record_find(pin, bytes, pet->records, "cat.walk");
+        if (record) {
+            const lwfa_record_t clip = lwfa_record_read(record);
+            const lwfa_header_t header = {pet->records, pet->file_length,
+                                          LWFA_HEADER_BYTES + LWFA_RECORD_BYTES * pet->records};
+            uint32_t frame_bytes;
+            if (clip.frames >= 2 && clip.frames <= 8 &&
+                clip.width > 0 && clip.width <= 120 && clip.height > 0 && clip.height <= 100 &&
+                clip.anchor_x >= 0 && clip.anchor_x < (int)clip.width &&
+                clip.anchor_y >= 0 && clip.anchor_y < (int)clip.height &&
+                clip.duration >= 40 && clip.duration <= 450 &&
+                (clip.width * clip.height & 1u) == 0 && (clip.offset & 1u) == 0 &&
+                lwfa_frame_span(header, clip, &frame_bytes) == LWFA_OK &&
+                frame_bytes * clip.frames <= ROOM_PET_CAP) {
+                pet->frames = clip.frames;
+                pet->width = clip.width;
+                pet->height = clip.height;
+                pet->anchor_x = (unsigned)clip.anchor_x;
+                pet->anchor_y = (unsigned)clip.anchor_y;
+                pet->frame_ms = clip.duration;
+                pet->offset = clip.offset;
+                pet->frame_bytes = frame_bytes;
+                pet->clip_bytes = frame_bytes * clip.frames;
+            }
+        }
+        if (!pet->clip_bytes) pet->unavailable = true;
+    } else {
+        lwfa_header_t header;
+        if (lwfa_header(pin, bytes, 0, 48, &header) == LWFA_OK && header.length <= 8u * 1024u * 1024u) {
+            pet->records = header.records;
+            pet->file_length = header.length;
+        } else pet->unavailable = true;
+    }
+    lw_file_cache_unborrow(cache, pin);
+}
+
+static void room_pet_load_normals(room_pet_t *pet, lw_file_cache_t *cache)
+{
+    if (pet->normals_done || !pet->present || !cache) return;
+    const size_t bytes = lw_lighting_normal_pack_size(pet->width, pet->height, pet->frames);
+    if (!bytes || bytes > ROOM_PET_CAP + 16u) { pet->normals_done = true; return; }
+    const uint8_t *pin = room_queue_read(cache, "lighting/cat.walk.lwn", 0, bytes,
+                                      &pet->normal_attempts, &pet->normal_asked);
+    if (pin) {
+        pet->normals_done = true;
+        pet->normals = lw_lighting_normal_pack(pin, bytes, pet->width, pet->height, pet->frames);
+        if (pet->normals) {
+            pet->normal_pin = pin;
+            pet->light_key = 0;
+        } else lw_file_cache_unborrow(cache, pin);
+    } else if (pet->normal_attempts >= 2 && lv_tick_elaps(pet->normal_asked) >= 1200u) {
+        pet->normals_done = true;
+    }
+}
+
+static lw_light_scene_t room_pet_lights(bool snow)
+{
+    const bool dark = room.variant == ROOM_DARK;
+    const bool dusk = room.variant == ROOM_DUSK;
+    const bool gray_sky = room.visible_weather >= LW_ENV_ART_CLOUDY;
+    /* The fixtures follow the art: the bulb inside the table shade at
+     * (789, 158) and the window at (161, 111). Depth is projected towards the
+     * camera so the bulb catches front-facing fur, not just top-facing fur. */
+    /* The sofa, rug and warm floor fill the shadows across the full room.
+     * This diffuse bounce is separate from the point lights: the belly and
+     * back of the cat keep their fur color even outside the lamp's range.
+     * Lower the lamp peak accordingly so the same fill cannot clip the fur
+     * highlights when the cat reaches the orange light pool. */
+    const lw_light_scene_t scene = {
+        .ambient_r = dark ? 164 : dusk ? 191 : snow ? 208 : gray_sky ? 200 : 214,
+        .ambient_g = dark ? 164 : dusk ? 185 : snow ? 210 : gray_sky ? 202 : 213,
+        .ambient_b = dark ? 175 : dusk ? 191 : snow ? 216 : 211,
+        .lamp = {
+            {.x = 789, .y = 158, .depth = 265, .radius = 460,
+             .intensity = room.lamp_warm ? 590 : dark ? 490 : dusk ? 365 : 130,
+             .r = 255, .g = 183, .b = 115},
+            /* Low-intensity floor bounce warms the paws inside the lamp's
+             * pool without flattening the normals on the back and the ears. */
+            {.x = 793, .y = 471, .depth = 115, .radius = 190,
+             .intensity = room.lamp_warm ? 69 : dark ? 54 : dusk ? 46 : 16,
+             .r = 242, .g = 151, .b = 89},
+            {.x = 161, .y = 111, .depth = 240, .radius = 690,
+             .intensity = dark ? (snow ? 155 : gray_sky ? 55 : 115) :
+                          dusk ? 150 : snow ? 334 : gray_sky ? 254 : 384,
+             .r = dark ? 137 : gray_sky || snow ? 177 : 206,
+             .g = dark ? 177 : 220, .b = 255},
+        },
+        .lamp_count = 3
+    };
+    return scene;
+}
+
+enum { ROOM_CAT_RUG = 381, ROOM_CAT_LAMP = 805, ROOM_CAT_EDGE = -128,
+       ROOM_CAT_BED_X = 923, ROOM_CAT_BED_Y = 405, ROOM_CAT_BED_STEP_MS = 650 };
+
+static void room_cat_stride(lw_cat_life_t *cat, int to, lw_cat_phase_t phase)
+{
+    cat->phase = phase;
+    cat->elapsed = 0;
+    cat->path_to = to;
+    cat->left = to < cat->path_from;
+    cat->duration = (uint32_t)abs(to - cat->path_from) * 18u;
+}
+
+static bool room_pet_route(lw_cat_life_t *cat, uint32_t now, uint32_t step)
+{
+    if (!cat->rng) {
+        cat->rng = lw_pet_seed(now, 0x54b782fu);
+        cat->path_from = ROOM_CAT_RUG;
+        room_cat_stride(cat, ROOM_CAT_LAMP, CAT_WALK);
+        cat->excursion_after = lw_pet_range(&cat->rng, 48000u, 89000u);
+        cat->nap_after = lw_pet_range(&cat->rng, 78000u, 112000u);
+    }
+    if (cat->phase == CAT_NAPPING) {
+        /* The live clock keeps running when the courtyard is visible.
+         * On return, wake in the bed and leave from that exact position. */
+        if (now - cat->nap_started >= cat->duration)
+            room_cat_stride(cat, ROOM_CAT_LAMP, CAT_FROM_BED);
+        return true;
+    }
+    cat->elapsed += step;
+    if (cat->phase < CAT_TO_BED && cat->phase != CAT_AWAY) {
+        cat->nap_age += step;
+        cat->excursion_age += step;
+    }
+    if (cat->elapsed < cat->duration) return cat->phase != CAT_AWAY;
+    cat->elapsed = 0;
+    if (cat->phase == CAT_TO_BED) {
+        cat->path_from = ROOM_CAT_BED_X;
+        cat->phase = CAT_NAPPING;
+        cat->nap_started = now;
+        cat->duration = lw_pet_range(&cat->rng, 28000u, 52000u);
+    } else if (cat->phase == CAT_FROM_BED) {
+        cat->path_from = ROOM_CAT_LAMP;
+        cat->authored_bed_entry = false;
+        cat->nap_age = 0;
+        cat->nap_after = lw_pet_range(&cat->rng, 105000u, 175000u);
+        room_cat_stride(cat, ROOM_CAT_RUG, CAT_WALK);
+    } else if (cat->phase == CAT_WALK) {
+        cat->path_from = cat->path_to;
+        if (cat->path_to == ROOM_CAT_EDGE) {
+            cat->phase = CAT_AWAY;
+            cat->duration = lw_pet_range(&cat->rng, 15000u, 42000u);
+        } else {
+            cat->phase = CAT_REST;
+            cat->duration = cat->path_to == ROOM_CAT_LAMP ?
+                lw_pet_range(&cat->rng, 1500u, 5800u) : lw_pet_range(&cat->rng, 2000u, 7500u);
+        }
+    } else if (cat->phase == CAT_AWAY) {
+        cat->excursion_age = 0;
+        cat->excursion_after = lw_pet_range(&cat->rng, 55000u, 110000u);
+        room_cat_stride(cat, ROOM_CAT_RUG, CAT_WALK);
+    } else if (cat->path_from == ROOM_CAT_LAMP && cat->nap_age >= cat->nap_after) {
+        room_cat_stride(cat, ROOM_CAT_BED_X, CAT_TO_BED);
+        cat->authored_bed_entry = room.bed.clips[0].ready && room.bed.clips[1].ready;
+        if (cat->authored_bed_entry)
+            cat->duration = ROOM_BED_START_MS + ROOM_BED_FRAMES * ROOM_BED_MS;
+    } else {
+        room_cat_stride(cat, cat->path_from == ROOM_CAT_LAMP ? ROOM_CAT_RUG :
+                        cat->excursion_age >= cat->excursion_after ? ROOM_CAT_EDGE : ROOM_CAT_LAMP, CAT_WALK);
+    }
+    return cat->phase != CAT_AWAY;
+}
+
+static void room_pet_tick(void)
+{
+    room_pet_t *pet = &room.pet;
+    const uint32_t now = lv_tick_get();
+    if (!pet->object || pet->unavailable || now - pet->created < ROOM_PET_DELAY_MS) return;
+    if (!room.scene_image) {
+        if (room.bed.shown) room_bed_hide(&room.bed,lw_v52_weather_art_cache());
+        if (pet->present) {
+            visible(pet->object, false);
+            lw_pet_shadow_hide(&pet->shadow);
+            pet->present = false;
+            pet->updated = now;
+        }
+        return;
+    }
+    if (!room.weather_pending && now - pet->polled >= ROOM_PET_POLL_MS) {
+        pet->polled = now;
+        lw_file_cache_t *cache = lw_v52_weather_art_cache();
+        room_pet_load(pet, cache);
+        if (pet->clip) room_pet_load_normals(pet, cache);
+        if (pet->clip) room_bed_warm_headers(&room.bed,cache,now);
+    }
+    const uint32_t delta = now - pet->updated;
+    if (!pet->clip || delta < ROOM_PET_TICK_MS) return;
+    pet->updated = now;
+    lw_cat_life_t *cat = &lw_v52_cat_life;
+    if (!room_pet_route(cat, now, delta < 100u ? delta : ROOM_PET_TICK_MS)) {
+        if (room.bed.shown) room_bed_hide(&room.bed,lw_v52_weather_art_cache());
+        if (pet->present) visible(pet->object, false);
+        lw_pet_shadow_hide(&pet->shadow);
+        pet->present = false;
+        return;
+    }
+    const bool sleeping = cat->phase == CAT_NAPPING;
+    const bool walking = cat->phase == CAT_WALK || cat->phase == CAT_TO_BED || cat->phase == CAT_FROM_BED;
+    const bool left = cat->left;
+    const unsigned frame = sleeping ? ((now - cat->nap_started) / 1500u) % LW_CAT_NAP_FRAMES :
+                           walking ? (cat->elapsed / pet->frame_ms) % pet->frames : 0;
+    int foot_x = walking ? cat->path_from + (cat->path_to - cat->path_from) *
+                 (int)cat->elapsed / (int)cat->duration : cat->path_from;
+    if (cat->phase==CAT_TO_BED && cat->authored_bed_entry) {
+        foot_x=cat->elapsed<ROOM_BED_START_MS ? ROOM_CAT_LAMP+(int)cat->elapsed/18 :
+            ROOM_BED_ENTRY_X+(ROOM_CAT_BED_X-ROOM_BED_ENTRY_X)*
+            (int)(cat->elapsed-ROOM_BED_START_MS)/(ROOM_BED_FRAMES*ROOM_BED_MS);
+    }
+    /* The bed is on the right beside the bookshelf. Stay on the walking
+     * line to the near edge, then step over the front-left lip. */
+    int foot_y = foot_x < ROOM_CAT_RUG ? 497 + (ROOM_CAT_RUG - foot_x) * 37 /
+        (ROOM_CAT_RUG - ROOM_CAT_EDGE) : 497 - (foot_x - ROOM_CAT_RUG) * 65 /
+        (ROOM_CAT_LAMP - ROOM_CAT_RUG);
+    if (foot_x > ROOM_CAT_LAMP) {
+        const int cross_x = ROOM_CAT_BED_X - ROOM_CAT_BED_STEP_MS / 18;
+        const int t = foot_x > cross_x ? foot_x - cross_x : 0;
+        const int step_x = ROOM_CAT_BED_X - cross_x;
+        foot_y = 432 - t * (432 - ROOM_CAT_BED_Y) / step_x;
+        if (walking) foot_y -= 36 * t * (step_x - t) / (step_x * step_x);
+    }
+    const unsigned w = sleeping ? LW_CAT_NAP_WIDTH : pet->width;
+    const unsigned h = sleeping ? LW_CAT_NAP_HEIGHT : pet->height;
+    const unsigned ax = sleeping ? LW_CAT_NAP_ANCHOR_X : pet->anchor_x;
+    const unsigned ay = sleeping ? LW_CAT_NAP_ANCHOR_Y : pet->anchor_y;
+    const int x = foot_x - (int)(left ? w - 1u - ax : ax);
+    const int y = foot_y - (int)ay;
+    /* Quantizing the sample coordinates by a few pixels avoids relighting an
+     * unchanged sprite on every nudge; the exact contact still moves smoothly. */
+    const int light_x = x & ~7, light_y = y & ~3;
+    const lw_env_state_t *env = lw_v52_environment();
+    const bool snow = (env && env->sky == LW_ENV_SKY_SNOW) || lw_v52_weather_art_is_snow(room.scene_image);
+    const lw_light_scene_t scene = room_pet_lights(snow);
+    const unsigned key = 1u + (unsigned)room.variant + (room.lamp_warm ? 4u : 0u) +
+        (left ? 8u : 0u) + (snow ? 16u : 0u) + ((unsigned)room.visible_weather << 5) +
+        (sleeping ? 256u : 0u);
+    lw_file_cache_t *bed_cache=lw_v52_weather_art_cache();
+    if (cat->phase==CAT_TO_BED && cat->authored_bed_entry && cat->elapsed<ROOM_BED_START_MS &&
+        room.bed.clips[0].ready) {
+        const size_t first=6u*room.bed.clips[0].w*room.bed.clips[0].h;
+        (void)lw_file_cache_prefetch(bed_cache,room_bed_names[0],ROOM_BED_HEADER,first);
+    }
+    const bool entry=cat->phase==CAT_TO_BED && cat->authored_bed_entry && cat->elapsed>=ROOM_BED_START_MS;
+    const unsigned bed_frame=sleeping ? (now-cat->nap_started)/ROOM_BED_MS%ROOM_BED_FRAMES :
+                            entry ? (cat->elapsed-ROOM_BED_START_MS)/ROOM_BED_MS : 0u;
+    lw_light_scene_t bed_light=scene;
+    /* The basket is beside the bulb, but the cat sits inside its padded
+     * rim. Preserve bounce and form normals without a direct-hot forehead. */
+    bed_light.lamp[0].intensity=(uint16_t)(bed_light.lamp[0].intensity*3u/4u);
+    const bool bed_drawn=(entry || sleeping) &&
+        room_bed_draw(&room.bed,bed_cache,sleeping,bed_frame,&bed_light,key);
+    /* A pending first sleep frame must not flash the generic fallback pose
+     * between the two authored clips. Keep the final entry pose briefly. */
+    const bool bed_handoff=sleeping && room.bed.shown && room.bed.which==0 &&
+        room.bed.clips[1].ready && now-cat->nap_started<3u*ROOM_BED_MS;
+    if (bed_drawn || bed_handoff) {
+        visible(pet->object,false);
+        lw_pet_shadow_hide(&pet->shadow);
+        pet->present=true;
+        pet->x=foot_x; pet->y=sleeping ? ROOM_CAT_BED_Y : foot_y;
+        return;
+    }
+    if (room.bed.shown) {
+        room_bed_hide(&room.bed,bed_cache);
+        pet->present=false;
+    }
+    if (!pet->present || pet->light_key != key || pet->lit_frame != frame ||
+        pet->light_x != light_x || pet->light_y != light_y) {
+        const size_t span = (size_t)w * h * 3u;
+        if (span > pet->frame_bytes) return;
+        const uint8_t *source = (sleeping ? lw_cat_nap_pixels : pet->clip) + span * frame;
+        const uint8_t *normals = !sleeping && pet->normals ? pet->normals + span * frame : NULL;
+        if (!lw_lighting_rgb565a8(pet->lit, source, normals, w, h,
+                                 light_x, light_y, left, &scene)) return;
+        if (!pet->present || w != pet->image.header.w || h != pet->image.header.h) {
+            if (pet->image.data) lv_image_cache_drop(&pet->image);
+            pet->image = lw_pixel_rgb565_image(pet->lit, w, h, true);
+            lv_image_set_src(pet->object, &pet->image);
+            visible(pet->object, true);
+            pet->present = true;
+        } else {
+            lv_image_cache_drop(&pet->image);
+            lv_obj_invalidate(pet->object);
+        }
+        pet->light_key = key;
+        pet->light_x = light_x;
+        pet->light_y = light_y;
+        pet->lit_frame = frame;
+    }
+    /* The low-energy bounce light does not cast a second silhouette. */
+    if (foot_x > 880) lw_pet_shadow_hide(&pet->shadow);  /* The cushion has its own painted contact shade. */
+    else lw_pet_shadow_update(&pet->shadow, foot_x, foot_y + 1, walking ? 25 : 23, 8, 0,
+                              room.variant == ROOM_DARK ? 70 : 57, &scene, (1u << 0) | (1u << 2));
+    pet->x = foot_x;
+    pet->y = foot_y;
+    if (lv_obj_get_x(pet->object) != x || lv_obj_get_y(pet->object) != y)
+        lv_obj_set_pos(pet->object, x, y);
+}
+
+static void relight_room_actors(void)
+{
+    int x=PAIR_ANCHOR_X-PAIR_SOURCE_X, y=PAIR_ANCHOR_Y-PAIR_SOURCE_Y;
+    lv_obj_t *object=room.pair_image;
+    const lv_image_dsc_t *source=object ? &assets.default_pair : NULL;
+    unsigned frame=0;
+    if (room.winter.pin) {
+        room_winter_t *w=&room.winter;
+        x=(int)w->x; y=(int)w->y;
+        object=w->object;
+        frame=w->frame;
+        source=&w->frames[w->count>=ROOM_WINTER_STREAM_MIN ? w->stream_slot : frame];
+    } else if (room.active_clip) {
+        object=lw_sprite_object(room.pair);
+        frame=lw_sprite_frame(room.pair);
+        source=lw_sprite_frame_source(room.pair,&x,&y);
+    }
+    const lw_env_state_t *env=lw_v52_environment();
+    const unsigned key=room.variant==ROOM_DARK && room.scene_image && source ?
+        1u | (room.lamp_warm ? 2u : 0u) |
+        (env && env->sky==LW_ENV_SKY_SNOW ? 4u : 0u) : 0u;
+    if (key) room_actor_light_apply(&room.pair_light,object,source,x,y,frame,key);
+    else {
+        if (room.pair_light.pixels) room_actor_light_reset(&room.pair_light,object,source);
+        if (object && source && lv_image_get_src(object)!=source) lv_image_set_src(object,source);
+    }
+    room_actor_seat_contact(&room.seat_contact,key &&
+        (room.winter.pin || !room.active_clip || room.active_clip==assets.idle_clip));
+    for (unsigned i=0; i<2; ++i) {
+        room_winter_blink_t *b=&room.winter.blink;
+        const unsigned pose=b->shown[i];
+        const lv_image_dsc_t *eye=pose ? &b->image[i][pose-1u] : NULL;
+        if (key && eye)
+            room_actor_light_apply(&room.eye_light[i],b->object[i],eye,
+                (int)(room.winter.x+b->x[i]),(int)(room.winter.y+b->y[i])-(frame==i+1u),pose,key);
+        else if (!key && room.eye_light[i].pixels)
+            room_actor_light_reset(&room.eye_light[i],b->object[i],eye);
+    }
+}
+
+static void motion_tick(lv_timer_t *timer)
+{
+    (void)timer;
+    if (room.pause) return;
+    if (room.dock_open && lv_tick_elaps(room.dock_opened) >= 6500) lw_v51_room_set_dock(false);
+    if ((room.scene_pending || room.weather_pending) &&
+        lv_tick_elaps(room.scene_polled) >= SCENE_POLL_MS) {
         room.scene_polled = lv_tick_get();
         paint_scene(room.variant);
     }
+    /* Keep the visible plate and effect frames, but don't enqueue more frames
+     * of the old weather until the new 1.17 MiB plate can be borrowed. A
+     * completed prefetch is otherwise evictable before the next UI tick. */
+    if (!lw_v52_effects_mounted()) lw_v52_effects_mount(room.container, false);
+    lw_win_tick(&room.window, lv_tick_get());
+    lw_v52_effects_room_window(room.window.amount > LW_WIN_MAX * 3 / 4);
+    lw_v52_effects_snow_plate(lw_v52_weather_art_is_snow(room.scene_image));
+    const lw_env_state_t presented = lw_v52_effects_present_weather(lw_v52_environment(), room.visible_weather,
+                                                                    room.variant == ROOM_DARK);
+    lw_v52_effects_room_wet_plate(room.scene_image, room.visible_weather >= LW_ENV_ART_RAIN);
+    lw_win_outside_rain(&room.window, presented.rain >= 100u &&
+                        presented.quality != LW_ENV_QUALITY_OFF, lv_tick_get());
+    lw_v52_effects_update(&presented, room.scene_image != NULL, !room.weather_pending);
     if (room.motion_suspended) {
         room.motion_suspended = false;
         /* The scene keeps the same waking pose after dark. This is a desk
@@ -779,7 +1649,8 @@ static void motion_tick(lv_timer_t *timer)
         room.pose_elapsed = 0;
         room.pose_updated = lv_tick_get();
     }
-    if (room.pair != NULL) {
+    room_winter_tick(lw_v52_environment());
+    if (!room.winter.pin && room.pair != NULL) {
         if (room.target_clip != assets.idle_clip && room.active_clip != room.target_clip &&
             lv_tick_elaps(room.pose_requested) >= REACTION_START_LIMIT_MS) {
             /* A missing frame must not block the next available reaction. */
@@ -811,9 +1682,11 @@ static void motion_tick(lv_timer_t *timer)
         }
     }
     breathe_pair();
+    relight_room_actors();
     /* Motes drift in the moonlight too: at night they are the only thing that
      * keeps the room from looking like a screenshot. */
     drift_mote();
+    room_pet_tick();
 }
 
 void lw_v51_room_set_embedded(const uint8_t *background, size_t background_bytes,
@@ -836,16 +1709,22 @@ bool lw_v51_room_mount(lv_obj_t *parent, const char *root, bool courtyard_availa
     if (parent == NULL || room.container != NULL) return false;
     configure_assets(root);
     room.action = action;
-    room.courtyard_available = courtyard_available;
     room.glass_style = LW_V51_GLASS_REFRACTED;
     room.container = panel(parent, 0, 0, ROOM_W, ROOM_H, 0x805742, LV_OPA_COVER, 0);
     lv_obj_add_flag(room.container, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_PRESS_LOCK);
     lv_obj_add_event_cb(room.container, input, LV_EVENT_PRESSED, NULL);
+    lv_obj_add_event_cb(room.container, input, LV_EVENT_PRESSING, NULL);
     lv_obj_add_event_cb(room.container, input, LV_EVENT_PRESS_LOST, NULL);
     lv_obj_add_event_cb(room.container, input, LV_EVENT_RELEASED, NULL);
     room.background = image(room.container, 0, 0, NULL);
     lw_v52_weather_art_start(root);
     lw_v52_effects_mount(room.container, false);
+    room.window.object = image(room.container, LW_WIN_X, LW_WIN_Y, NULL);
+    room.window.target = session_window_open;
+    room.window.amount = session_window_open ? LW_WIN_MAX : 0;
+    room.window.painted = -1;
+    visible(room.window.object, false);
+    lw_win_rain_bind(&room.window, room.container);
     for (int i = 0; i < ROOM_MOTES; ++i) {
         room.mote_x[i] = 242 + i * 33;
         room.mote_dx[i] = i % 2 ? -1 : 1;
@@ -868,6 +1747,8 @@ bool lw_v51_room_mount(lv_obj_t *parent, const char *root, bool courtyard_availa
     lv_obj_set_style_pad_top(room.next, 3, 0);
     lv_obj_set_style_radius(room.next, 5, 0);
 
+    room.seat_contact.object=image(room.container,416,268,NULL);
+    visible(room.seat_contact.object,false);
     if (assets.default_pair.data != NULL) {
         room.pair_image = image(room.container, PAIR_ANCHOR_X - PAIR_SOURCE_X,
                                 PAIR_ANCHOR_Y - PAIR_SOURCE_Y, &assets.default_pair);
@@ -881,11 +1762,22 @@ bool lw_v51_room_mount(lv_obj_t *parent, const char *root, bool courtyard_availa
             lw_sprite_set_read_ahead(room.pair, 3);
         }
     }
-    if (courtyard_available) {
-        lv_obj_t *entry = panel(room.container, 93, 154, 77, 28, 0x392b2a, LV_OPA_70, 10);
-        lv_obj_t *label = text(entry, "去外面", &lw_font_18, 4, 3, 69, 0xfff0da);
-        lv_obj_set_style_text_align(label, LV_TEXT_ALIGN_CENTER, 0);
+    room.winter.object = image(room.container, 0, 0, NULL);
+    visible(room.winter.object, false);
+    for (unsigned i = 0; i < 2; ++i) {
+        room.winter.blink.object[i] = image(room.container, 0, 0, NULL);
+        visible(room.winter.blink.object[i], false);
     }
+    lw_pet_shadow_mount(&room.pet.shadow, room.container);
+    room.pet.object = image(room.container, 0, 0, NULL);
+    room.bed.object = image(room.container,0,0,NULL);
+    visible(room.bed.object,false);
+    if (room.pet.object != NULL) {
+        visible(room.pet.object, false);
+        room.pet.created = lv_tick_get();
+    }
+    if (courtyard_available)
+        room.courtyard_entry = lw_scene_nav_create(room.container, false, open_courtyard);
     build_todo();
     build_dock();
     room.todo_count = TODO_LIMIT + 1; /* Force the first update for the empty state too. */
@@ -895,7 +1787,7 @@ bool lw_v51_room_mount(lv_obj_t *parent, const char *root, bool courtyard_availa
 
 void lw_v51_room_tick(const lw_ui_clock_t *clock, bool night)
 {
-    if (room.container == NULL) return;
+    if (room.container == NULL || room.pause) return;
     paint_scene(variant_for(clock, night));
     char time[6] = "--:--";
     char date[96] = "请设置时间";
@@ -933,8 +1825,58 @@ void lw_v51_room_tick(const lw_ui_clock_t *clock, bool night)
 
 void lw_v51_room_pause(bool pause)
 {
-    if (room.container != NULL) room.pause = pause;
+    /* Pause only on the real screen-blank path (not under translucent UI).
+     * Existing worker requests can finish; no new polls/reads or invalidations
+     * are driven by this room timer until the screen wakes. */
+    if (room.container == NULL || room.pause == pause) return;
+    room.pause = pause;
+    const uint32_t now = lv_tick_get();
+    if (pause) {
+        room.motion_suspended = true;
+        room.suspended_at = now;
+        if (room.motion != NULL) lv_timer_pause(room.motion);
+    } else {
+        const uint32_t suspended = now - room.suspended_at;
+        lw_v52_effects_rebase(suspended);
+        room.motion_clock_offset += suspended;
+        room.pet.created += suspended;
+        room.pet.updated = room.mote_updated = room.pose_updated = now;
+        if (room.motion != NULL) {
+            lv_timer_reset(room.motion);
+            lv_timer_resume(room.motion);
+        }
+    }
 }
+
+void lw_v51_room_set_lamp_warm(bool warm)
+{
+    room.lamp_warm = warm;
+}
+
+bool lw_v51_room_pet_position(int *x, int *y)
+{
+    if (!room.pet.present) return false;
+    if (x) *x = room.pet.x;
+    if (y) *y = room.pet.y;
+    return true;
+}
+
+bool lw_v51_room_cat_napping(void)
+{
+    return room.pet.present && lw_v52_cat_life.phase == CAT_NAPPING;
+}
+
+bool lw_v51_room_pet_has_normal_map(void)
+{
+    return room.bed.shown ||
+        (room.pet.present && lw_v52_cat_life.phase != CAT_NAPPING && room.pet.normals != NULL);
+}
+
+int lw_v51_room_cat_bed_motion(void)
+{
+    return room.bed.shown ? room.bed.which+1 : 0;
+}
+
 
 void lw_v51_room_photo(const lv_image_dsc_t *photo)
 {
@@ -984,19 +1926,39 @@ void lw_v51_room_set_dock(bool show)
     if (room.dock == NULL) return;
     if (show) room.dock_opened = lv_tick_get();
     if (room.dock_open == show) return;
-    room.dock_open = show;
-    visible(room.dock, show);
-    lw_v51_motion_enter(room.dock, LW_V51_MOTION_Y, show ? 12 : 0, show ? 100 : 0);
+    settle_dock(show, DOCK_PREVIEW_TRAVEL);
 }
 
 bool lw_v51_room_dock_visible(void) { return room.dock_open; }
-bool lw_v51_room_has_pair(void) { return room.active_clip != NULL || room.pair_image != NULL; }
+bool lw_v51_room_dock_position(int *translate_y)
+{
+    if (!room.dock || lv_obj_has_flag(room.dock, LV_OBJ_FLAG_HIDDEN)) return false;
+    if (translate_y) *translate_y = lv_obj_get_style_translate_y(room.dock, 0);
+    return true;
+}
+bool lw_v51_room_has_pair(void)
+{
+    return room.winter.pin || room.active_clip != NULL || room.pair_image != NULL;
+}
+
+lw_outfit_t lw_v51_room_outfit(void) { return room.winter.pin ? room.winter.outfit : LW_OUTFIT_BASE; }
+bool lw_v51_room_winter_visible(void) { return room.winter.pin != NULL; }
+unsigned lw_v51_room_winter_frame(void) { return room.winter.pin ? room.winter.frame : 0u; }
+unsigned lw_v51_room_winter_frame_count(void) { return room.winter.pin ? room.winter.count : 0u; }
+unsigned lw_v51_room_winter_blink(unsigned role)
+{
+    return role < 2u ? room.winter.blink.shown[role] : 0u;
+}
 bool lw_v51_room_has_full_scene(void) { return room.using_full_scene; }
 const char *lw_v51_room_reaction_asset(void)
 {
     return room.active_clip != NULL && room.active_clip != assets.idle_clip ? room.active_clip->asset_id : NULL;
 }
 unsigned lw_v51_room_pair_frame(void) { return room.active_clip != NULL ? lw_sprite_frame(room.pair) : 0; }
+bool lw_v51_room_pair_relit(void)
+{
+    return room.pair_light.object && lv_image_get_src(room.pair_light.object)==&room.pair_light.image;
+}
 uint32_t lw_v51_room_pair_holds(void) { return room.pair_holds; }
 
 /* The room keeps its entries inside the scene, so there is no widget per action.
@@ -1006,8 +1968,10 @@ uint32_t lw_v51_room_pair_holds(void) { return room.pair_holds; }
  * that matches the hit test in tap_at(). */
 lv_obj_t *lw_v51_room_control(lw_v51_room_action_t action)
 {
-    if (action < LW_V51_ROOM_ALBUM || action > LW_V51_ROOM_COURTYARD) return NULL;
+    if (action < LW_V51_ROOM_ALBUM || action > LW_V51_ROOM_DIARY) return NULL;
     if (room.container == NULL) return NULL;
+    if (action == LW_V51_ROOM_COURTYARD) return room.courtyard_entry;
+    if (action == LW_V51_ROOM_DIARY && !room.dock_open) return NULL;
     if (room.proxy[action] == NULL) {
         int x = 0, y = 0, w = 0, h = 0;
         switch (action) {
@@ -1024,13 +1988,15 @@ lv_obj_t *lw_v51_room_control(lw_v51_room_action_t action)
             break;
         case LW_V51_ROOM_CONTROL: x = 932; y = 0; w = 90; h = 44; break;
         case LW_V51_ROOM_SETTINGS:
-            x = DOCK_X + 7 + 4 * DOCK_ITEM_W; y = DOCK_Y; w = DOCK_ITEM_W; h = DOCK_H;
+        case LW_V51_ROOM_DIARY:
+            for (unsigned i = 0; i < DOCK_COUNT; ++i) {
+                if (dock_items[i].action != action) continue;
+                x = DOCK_X + DOCK_INSET + (int)i * DOCK_ITEM_W;
+                y = DOCK_Y; w = DOCK_ITEM_W; h = DOCK_H;
+                break;
+            }
             break;
         case LW_V51_ROOM_TOUCH: x = 462; y = 565; w = 100; h = 35; break;
-        case LW_V51_ROOM_COURTYARD:
-            if (!room.courtyard_available) return NULL;
-            x = WINDOW_X; y = WINDOW_Y; w = WINDOW_W; h = WINDOW_H;
-            break;
         default: return NULL;
         }
         lv_obj_t *proxy = lv_obj_create(room.container);
@@ -1054,9 +2020,28 @@ void lw_v51_room_unmount(void)
         lv_image_cache_drop(&room.thumbnail);
     }
     lw_v51_glass_clear();
+    room_actor_light_reset(&room.pair_light,NULL,NULL);
+    for (unsigned i=0; i<2; ++i) room_actor_light_reset(&room.eye_light[i],NULL,NULL);
+    if (room.seat_contact.pixels) {
+        lv_image_set_src(room.seat_contact.object,NULL);
+        lv_image_cache_drop(&room.seat_contact.image);
+        free(room.seat_contact.pixels);
+    }
+    lw_win_release(&room.window);
     lw_v52_effects_unmount();
-    lw_v52_weather_art_stop();
+    if (room.pet.image.data) {
+        lv_image_set_src(room.pet.object, NULL);
+        lv_image_cache_drop(&room.pet.image);
+    }
+    room_winter_release(&room.winter);
+    lw_file_cache_t *pet_cache = lw_v52_weather_art_cache();
+    room_bed_release(&room.bed,pet_cache);
+    lw_file_cache_unborrow(pet_cache, room.pet.normal_pin);
+    lw_file_cache_unborrow(pet_cache, room.pet.clip);
+    lw_pet_shadow_release(&room.pet.shadow);
+    free(room.pet.lit);
     lv_obj_delete(room.container);
+    lw_v52_weather_art_stop();
 #ifdef ESP_PLATFORM
     release_scene(room.scene_image);
 #endif
@@ -1067,6 +2052,9 @@ void lw_v51_room_unmount(void)
 void lw_v51_room_shutdown(void)
 {
     lw_v51_room_unmount();
+    lw_v52_cat_life = (lw_cat_life_t){0};
+    session_window_open = false;
+    lw_v52_weather_art_shutdown();
     if (!assets.configured) return;
     if (assets.pack_ready) (void)lw_pack_registry_reset();
     for (unsigned i = 0; i < ROOM_VARIANTS; ++i) {
@@ -1084,3 +2072,20 @@ void lw_v51_room_shutdown(void)
     memset(&assets, 0, sizeof(assets));
 }
 
+
+void lw_v51_room_life_react(void)
+{
+    /* Public plates may have no couple reaction clip. Never move a seated
+     * sprite as if it were a walk cycle or overwrite an in-flight tap. */
+    if (!room.container || room.pause || room.winter.pin || !room.pair || !assets.reaction_count ||
+        room.target_clip != assets.idle_clip ||
+        (room.active_clip && room.active_clip != assets.idle_clip)) return;
+    request_pose(assets.reactions[room.next_reaction]);
+}
+
+unsigned lw_v51_room_window_fraction(void) { return (unsigned)room.window.amount; }
+
+bool lw_v51_room_has_weather_scene(void)
+{
+    return lw_v52_weather_art_is_loaded(room.scene_image);
+}

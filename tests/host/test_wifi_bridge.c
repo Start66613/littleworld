@@ -388,8 +388,10 @@ static void test_rejoin_needs_a_memory(void)
     lw_wifi_store_erase();
     fixture_t f;
     fixture_start(&f, 1000, true, false);
-    check(!lw_system_wifi_bridge_rejoin(&f.bridge), "no saved network, no rejoin");
-    check(f.bridge.join == LW_WIFI_JOIN_NONE, "nothing is queued without a stored network");
+    check(lw_system_wifi_bridge_rejoin(&f.bridge), "boot schedules storage inspection");
+    sync(&f, 1000);
+    check(f.bridge.join == LW_WIFI_JOIN_NONE && !f.bridge.use_boot_credentials,
+          "empty storage does not enable the radio");
 }
 
 static void test_manual_join_is_saved_after_dhcp(void)
@@ -442,6 +444,7 @@ static void test_rejoin_waits_for_radio(void)
     check(lw_wifi_store_save("TestRemembered", ""), "seed an open test network");
     const int connects = lw_net_esp_stub_connect_calls;
     check(lw_system_wifi_bridge_rejoin(&f.bridge), "defer the remembered join");
+    sync(&f, 1000);
     poll(&f, 1100);
     sync(&f, 1100);
     check(f.sys.wifi == LW_WIFI_STARTING && lw_net_esp_stub_connect_calls == connects,
@@ -498,6 +501,7 @@ static void test_startup_rejoin_can_be_cancelled(void)
     check(lw_wifi_store_save("TestRemembered", "test-pass"), "seed a remembered network");
     const int connects = lw_net_esp_stub_connect_calls;
     check(lw_system_wifi_bridge_rejoin(&f.bridge), "defer the remembered join");
+    sync(&f, 1000);
     poll(&f, 1100);
     sync(&f, 1100);
     lw_system_wifi_enable(&f.sys, false);

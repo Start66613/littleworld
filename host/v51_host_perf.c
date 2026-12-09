@@ -5,6 +5,7 @@
 #include "lw_v5.h"
 #include "lw_v51_controls.h"
 #include "lw_v51_courtyard.h"
+#include "lw_v52_scene_nav.h"
 #include "lw_v51_gift.h"
 #include "lw_v51_perf.h"
 
@@ -91,8 +92,8 @@ static bool courtyard_perf(FILE *csv)
 {
     enum { AMBIENT_MS = 45000, PET_UPDATE_LIMIT = 45000 };
     if (lw_v5_control(LW_V5_OPEN_COURTYARD) == NULL) return true;
-    tap(132, 98);
-    if (!lw_v51_courtyard_ready()) return false;
+    tap(LW_SCENE_NAV_X + LW_SCENE_NAV_W / 2, LW_SCENE_NAV_Y + LW_SCENE_NAV_H / 2);
+    if (!v5_host_wait_for_courtyard()) return false;
     (void)lw_v51_perf_take(&s_observer);
     const uint64_t idle_start = now_us();
     v5_host_test_advance(1000);
@@ -123,7 +124,7 @@ static bool courtyard_perf(FILE *csv)
     const lw_v51_perf_result_t ambient = report(csv, "courtyard-ambient-45s", ambient_start);
     lv_display_remove_event_cb_with_user_data(display, pet_flush, &pets);
 
-    tap(150, 100);
+    tap(LW_SCENE_NAV_X + LW_SCENE_NAV_W / 2, LW_SCENE_NAV_Y + LW_SCENE_NAV_H / 2);
     v5_host_test_advance(300);
     (void)lw_v51_perf_take(&s_observer);
     printf("Courtyard flyover: %u frames in 2000 simulated ms (%.1f Hz).\n",

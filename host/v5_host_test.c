@@ -4,6 +4,11 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef _WIN32
+#include <windows.h>
+#else
+#include <time.h>
+#endif
 
 #include "host_display.h"
 #include "host_runtime.h"
@@ -16,13 +21,35 @@
 #include "lw_v51_courtyard.h"
 #include "lw_sfx.h"
 #include "lw_v52_effects.h"
+#include "lw_v52_loop_clock.h"
+#include "lw_v52_gust_clock.h"
+#include "lw_v52_weather_art.h"
+#include "lw_v52_scene_nav.h"
 #include "lw_v51_gift.h"
 #include "lw_v51_motion.h"
 #include "lw_v51_room.h"
+#include "lw_v51_perf.h"
 #include "lw_v5_reminders_ui.h"
 #include "lw_v51_ime.h"
+#include "src/misc/lv_text_private.h"
 
 static unsigned s_checks, s_failures;
+static lw_v51_perf_t cat_bed_perf;
+
+static uint64_t cat_bed_clock_us(void)
+{
+    return (uint64_t)(host_wall_ms()*1000.0);
+}
+
+static void wait_for_asset_worker(unsigned ms)
+{
+#ifdef _WIN32
+    Sleep(ms);
+#else
+    (void)nanosleep(&(struct timespec){.tv_sec = (time_t)(ms / 1000),
+                                     .tv_nsec = (long)(ms % 1000) * 1000000L}, NULL);
+#endif
+}
 
 static void expect(bool value, const char *description)
 {
@@ -529,7 +556,44 @@ static unsigned courtyard_pixel_count(lv_area_t area)
     return (unsigned)(area.x2 - area.x1 + 1) * (unsigned)(area.y2 - area.y1 + 1);
 }
 
-static void check_courtyard_actions(const char *out)
+static bool has_card_file(const char *root, const char *name)
+{
+    if (root == NULL) return false;
+    char path[768];
+    const int n = snprintf(path, sizeof(path), "%s/%s", root, name);
+    if (n < 0 || (size_t)n >= sizeof(path)) return false;
+    FILE *file = fopen(path, "rb");
+    if (file == NULL) return false;
+    fclose(file);
+    return true;
+}
+
+static bool courtyard_matches_plate(const char *root, lv_area_t area)
+{
+    if (root == NULL || !has_card_file(root, "courtyard-day.lwr")) return false;
+    char path[768];
+    const int n = snprintf(path, sizeof(path), "%s/courtyard-day.lwr", root);
+    if (n < 0 || (size_t)n >= sizeof(path)) return false;
+    FILE *file = fopen(path, "rb");
+    if (file == NULL) return false;
+    const lv_draw_buf_t *buffer = lv_display_get_buf_active(lv_display_get_default());
+    const size_t width = (size_t)(area.x2 - area.x1 + 1);
+    unsigned char rgb[256];
+    bool equal = width <= sizeof(rgb) / 2;
+    for (int y = area.y1; equal && y <= area.y2; ++y) {
+        const long at = 16L + (1024L * y + area.x1) * 2;
+        equal = fseek(file, at, SEEK_SET) == 0 && fread(rgb, 2, width, file) == width;
+        if (!equal) break;
+        const uint16_t *pixel = lv_draw_buf_goto_xy(buffer, area.x1, y);
+        for (size_t x = 0; x < width; ++x) {
+            if (pixel[x] != (uint16_t)(rgb[2*x] | (unsigned)rgb[2*x+1] << 8)) { equal = false; break; }
+        }
+    }
+    fclose(file);
+    return equal;
+}
+
+static void check_courtyard_actions(const char *root, const char *out, bool has_weather_assets)
 {
     const lv_area_t dog = {215, 360, 360, 465};
     const lv_area_t cat = {730, 365, 820, 455};
@@ -545,115 +609,232 @@ static void check_courtyard_actions(const char *out)
     expect(courtyard_pixel_hash(slime) != slime_initial, "the slime has an idle animation");
 
     v5_host_test_advance(3250);
-    const uint32_t boy_before = courtyard_pixel_hash(boy);
-    const uint32_t girl_before = courtyard_pixel_hash(girl);
-    v5_host_test_advance(200);
-    static uint16_t boy_pixels[128 * 64];
-    courtyard_pixel_snapshot(boy, boy_pixels);
-    (void)boy_before;
-    expect(courtyard_pixel_hash(girl) != girl_before &&
-           courtyard_pixel_changed(boy, boy_pixels) * 50u <= courtyard_pixel_count(boy),
-           "the girl can blink independently");
     const uint32_t dog_rising = courtyard_pixel_hash(dog);
     screenshot(out, "18e-courtyard-puppy-rising");
-
     v5_host_test_advance(600);
-    const uint32_t boy_again = courtyard_pixel_hash(boy);
-    const uint32_t girl_again = courtyard_pixel_hash(girl);
     expect(courtyard_pixel_hash(dog) != dog_rising, "the puppy rises through intermediate poses");
-    v5_host_test_advance(200);
-    static uint16_t girl_pixels[128 * 64];
-    courtyard_pixel_snapshot(girl, girl_pixels);
-    (void)girl_again;
-    expect(courtyard_pixel_hash(boy) != boy_again &&
-           courtyard_pixel_changed(girl, girl_pixels) * 50u <= courtyard_pixel_count(girl),
-           "the boy can blink independently");
     screenshot(out, "18f-courtyard-puppy-standing");
 
-    /* The yard paid for ivy that sways. The loop packs are borrowed from the
-     * card by a worker thread, so wait for the first one before judging. */
-    for (unsigned i = 0; i < 20 && lw_v52_effects_loop_count() == 0; ++i) {
-        v5_host_test_advance(100);
-        Sleep(15);
+    const uint32_t boy_before = courtyard_pixel_hash(boy);
+    bool boy_moved = false, restored = true;
+    for (unsigned i = 0; i < 31; ++i) {
+        v5_host_test_advance(200);
+        boy_moved |= courtyard_pixel_hash(boy) != boy_before;
+        restored &= courtyard_matches_plate(root, girl);
     }
-    expect(lw_v52_effects_loop_count() > 0, "the yard mounts the weather loops it ships");
-    /* No speaker on the host: this only proves the queue accepts a clip, which
-     * is the half of the audio path the yard can get wrong. */
-    expect(lw_sfx_play("click"), "a one shot clip can be queued");
+    expect(restored, "daytime girl eyes match the original plate through a full animation cycle");
+    expect(boy_moved, "the daytime boy retains his local head motion");
     const lv_area_t vine = {300, 40, 360, 120};
     const uint32_t vine_before = courtyard_pixel_hash(vine);
-    for (unsigned i = 0; i < 6; ++i) {
-        v5_host_test_advance(220);
-        Sleep(10);
+    bool vine_moved = false;
+    for (unsigned i = 0; i < 320; ++i) {
+        v5_host_test_advance(100);
+        wait_for_asset_worker(8);
+        vine_moved |= courtyard_pixel_hash(vine) != vine_before;
+        if (vine_moved && lw_v52_effects_sample().gust_strength > 0 &&
+            (has_weather_assets ?
+             (lw_v52_effects_plant_steps() >= 4 && lw_v52_effects_plant_fallbacks() == 0) :
+             lw_v52_effects_plant_fallbacks() == 2)) break;
     }
-    expect(courtyard_pixel_hash(vine) != vine_before, "the ivy in the yard moves");
+    expect(vine_moved, "visible ivy moves in the courtyard, even with the smaller card");
+    if (has_weather_assets) {
+        expect(lw_v52_effects_plant_steps() >= 4 && lw_v52_effects_plant_fallbacks() == 0,
+               "the authored plant frames advance and replace both lightweight fallbacks");
+    } else {
+        expect(lw_v52_effects_plant_steps() == 0 && lw_v52_effects_plant_fallbacks() == 2,
+               "the older card uses two local wind patches without pretending to play authored art");
+    }
+    expect(lw_sfx_play("click"), "a one shot clip can be queued");
 }
 
-static void check_courtyard_perches(const char *out, bool action_fixture)
+static void check_courtyard_perches(const char *root, const char *out, bool action_fixture)
 {
     static const struct {
-        unsigned time_ms;
+        lw_v51_yard_pet_t id;
+        int x, y;
         lv_area_t area;
-        const char *capture;
-        const char *check;
+        const char *capture, *check;
     } samples[] = {
-        {3900, {663, 254, 727, 317}, "18b-courtyard-cat-bench", "cat reaches the right end of the bench"},
-        {14000, {345, 280, 396, 317}, "18c-courtyard-slime-bench", "slime reaches the left end of the bench"},
-        {16500, {201, 158, 265, 221}, "18d-courtyard-cat-window", "cat reaches the window ledge"},
+        {LW_V51_YARD_CAT, 696, 319, {663, 254, 727, 317}, "18b-courtyard-cat-bench",
+         "cat reaches the right end of the bench"},
+        {LW_V51_YARD_SLIME, 371, 319, {345, 280, 396, 317}, "18c-courtyard-slime-bench",
+         "slime reaches the left end of the bench"},
+        {LW_V51_YARD_CAT, 234, 223, {201, 158, 265, 221}, "18d-courtyard-cat-window",
+         "cat reaches the window ledge"},
+        {LW_V51_YARD_DOG, 371, 319, {320, 238, 425, 319}, "18g-courtyard-puppy-bench",
+         "the puppy reaches the bench"},
     };
     const lv_area_t bare_wall = {620, 90, 720, 116};
-    const uint32_t wall = courtyard_pixel_hash(bare_wall);
     static uint16_t wall_pixels[128 * 64];
     courtyard_pixel_snapshot(bare_wall, wall_pixels);
-    uint32_t initial[sizeof(samples) / sizeof(samples[0])];
-    for (size_t i = 0; i < sizeof(samples) / sizeof(samples[0]); ++i) {
-        initial[i] = courtyard_pixel_hash(samples[i].area);
-    }
-    const lv_area_t dog_bench = {320, 238, 425, 319};
-    const uint32_t dog_bench_initial = courtyard_pixel_hash(dog_bench);
-
     const uint32_t torso = courtyard_pixel_hash(courtyard_torsos);
     v5_host_test_advance(1400);
     expect(courtyard_pixel_hash(courtyard_torsos) != torso, "the seated couple breathes in daylight");
 
-    unsigned elapsed = 1400;
-    for (size_t i = 0; i < sizeof(samples) / sizeof(samples[0]); ++i) {
-        v5_host_test_advance(samples[i].time_ms - elapsed);
-        elapsed = samples[i].time_ms;
-        screenshot(out, samples[i].capture);
-        expect(courtyard_pixel_hash(samples[i].area) != initial[i], samples[i].check);
-        /* Sixteen raindrops sweeping a 101x27 wall can repaint a fifth of it;
-         * a backdrop that moved would repaint all of it. */
-        expect(courtyard_pixel_changed(bare_wall, wall_pixels) * 4u <= courtyard_pixel_count(bare_wall),
-               "perch motion preserves the surrounding courtyard wall");
+    /* Observe the unchanged authored contact points and painted sprites
+     * over a full route, regardless of each pet's saved patrol phase. */
+    bool reached[sizeof(samples) / sizeof(samples[0])] = {false};
+    const unsigned expected = action_fixture ? 4u : 3u;
+    unsigned witnesses = 0;
+    for (unsigned elapsed = 1400u; elapsed <= 105000u && witnesses < expected; elapsed += 100u) {
+        for (unsigned i = 0; i < expected; ++i) {
+            int x, y;
+            if (!reached[i] && lw_v51_courtyard_pet_position(samples[i].id, &x, &y) &&
+                abs(x - samples[i].x) <= 9 && abs(y - samples[i].y) <= 9 &&
+                !courtyard_matches_plate(root, samples[i].area)) {
+                reached[i] = true;
+                ++witnesses;
+                screenshot(out, samples[i].capture);
+                expect(courtyard_pixel_changed(bare_wall, wall_pixels) * 4u <= courtyard_pixel_count(bare_wall),
+                       "perch motion preserves the surrounding courtyard wall");
+            }
+        }
+        if (witnesses < expected) v5_host_test_advance(100);
     }
-    if (action_fixture) {
-        expect(courtyard_pixel_hash(dog_bench) != dog_bench_initial, "the puppy reaches the bench");
-        screenshot(out, "18g-courtyard-puppy-bench");
+    for (unsigned i = 0; i < expected; ++i) expect(reached[i], samples[i].check);
+}
+
+bool v5_host_wait_for_courtyard(void)
+{
+    for (unsigned i = 0; i < 250 && !lw_v51_courtyard_ready(); ++i) {
+        wait_for_asset_worker(4);
+        v5_host_test_advance(25);
     }
+    return lw_v51_courtyard_ready();
+}
+
+static void tap_scene_nav(void)
+{
+    tap(LW_SCENE_NAV_X + LW_SCENE_NAV_W / 2, LW_SCENE_NAV_Y + LW_SCENE_NAV_H / 2);
+}
+
+static void record_window(const char *out)
+{
+    if (!getenv("LW_WINDOW_FRAMES")) return;
+    lw_host_pointer_t *pointer = lw_host_pointer();
+    pointer->x = 165; pointer->y = 106;
+    for (unsigned i = 0; i < 85; ++i) {
+        pointer->pressed = (i >= 8 && i < 11) || (i >= 45 && i < 48);
+        v5_host_test_advance(25);
+        lv_refr_now(NULL);
+        char name[40];
+        snprintf(name, sizeof(name), "window-motion-%03u", i);
+        screenshot(out, name);
+    }
+}
+
+static void check_room_window(const char *out)
+{
+    const lv_area_t sash = {139, 10, 192, 206};
+    const lv_area_t protected = {875, 100, 932, 198};
+    const lv_area_t old_curtain_shadow = {215, 35, 250, 45};
+    lv_refr_now(NULL);
+    const uint32_t closed = courtyard_pixel_hash(sash);
+    const uint32_t untouched = courtyard_pixel_hash(protected);
+    const uint32_t shadow_before = courtyard_pixel_hash(old_curtain_shadow);
+    expect(lw_v51_room_window_fraction() == 0, "room begins with the sash closed");
+    screenshot(out, "window-closed");
+    tap(165, 106);
+    const unsigned mid = lw_v51_room_window_fraction();
+    expect(lw_v5_page() == LW_V5_HOME && mid > 0 && mid < 1024,
+           "touching the room window animates the sash without entering the yard");
+    screenshot(out, "window-swing");
+    v5_host_test_advance(330);
+    expect(lw_v51_room_window_fraction() == 1024 && courtyard_pixel_hash(sash) != closed &&
+           courtyard_pixel_hash(protected) == untouched, "open window only changes its local viewport");
+    lv_refr_now(NULL);
+    expect(courtyard_pixel_hash(old_curtain_shadow) != shadow_before,
+           "opening clears the old baked horizontal rail from the translucent curtain");
+    screenshot(out, "window-open");
+    tap(164, 106);
+    const unsigned closing = lw_v51_room_window_fraction();
+    tap(164, 106);
+    v5_host_test_advance(360);
+    expect(closing < 1024 && closing > 0 && lw_v51_room_window_fraction() == 1024,
+           "rapid second tap reverses an in-progress close");
+    tap(166, 107);
+    v5_host_test_advance(450);
+    lv_refr_now(NULL);
+    screenshot(out, "window-closed-again");
+    expect(lw_v51_room_window_fraction() == 0 && courtyard_pixel_hash(sash) == closed &&
+           courtyard_pixel_hash(old_curtain_shadow) == shadow_before,
+           "closing restores the exact painted closed sash and curtain shadow");
+    record_window(out);
 }
 
 static void check_courtyard(const char *root, const char *out)
 {
+    check_room_window(out);
     if (lw_v5_control(LW_V5_OPEN_COURTYARD) == NULL) {
         tap(132, 98);
-        expect(lw_v5_page() == LW_V5_HOME, "older cards leave the room open at the window");
+        expect(lw_v5_page() == LW_V5_HOME, "older cards leave the visitor in their room");
+        tap(132, 98);
+        v5_host_test_advance(350);
         return;
     }
 
-    control(LW_V5_OPEN_COURTYARD);
-    expect(lw_v5_page() == LW_V5_COURTYARD && lw_v51_courtyard_ready() &&
-           !lw_v51_courtyard_is_night(), "room window opens the daytime courtyard");
+    tap(132, 98);
+    expect(lw_v5_page() == LW_V5_HOME, "the room window is not a second route");
+    tap(132, 98);
+    v5_host_test_advance(350);
+    lv_obj_t *route = lw_v5_control(LW_V5_OPEN_COURTYARD);
+    expect(route != NULL && lv_obj_get_x(route) == LW_SCENE_NAV_X &&
+           lv_obj_get_y(route) == LW_SCENE_NAV_Y && has_label(route, "去庭院"),
+           "the only yard entry is the labeled lower-left button");
+
+    lw_v5_show(LW_V5_COURTYARD);
+    expect(has_label(lw_v5_root(), "正在加载") && !lw_v51_courtyard_backdrop_ready(),
+           "a cold visit immediately shows the in-firmware loading illustration");
+    if (getenv("LW_TEST_CAPTURE_LOADING") != NULL) screenshot(out, "18-courtyard-loading");
+    lw_v5_show(LW_V5_HOME);
+    expect(!lw_v51_courtyard_ready() && !has_label(lw_v5_root(), "正在加载"),
+           "leaving before the first frame cancels the visit and removes the loading layer");
+
+    lw_host_pointer_t *route_pointer = lw_host_pointer();
+    route_pointer->x = LW_SCENE_NAV_X + LW_SCENE_NAV_W / 2;
+    route_pointer->y = LW_SCENE_NAV_Y + LW_SCENE_NAV_H / 2;
+    route_pointer->pressed = true;
+    v5_host_test_advance(55);
+    const double entered = host_wall_ms();
+    route_pointer->pressed = false;
+    for (unsigned i = 0; i < 450 && !lw_v51_courtyard_backdrop_ready(); ++i) {
+        wait_for_asset_worker(2);
+        v5_host_test_advance(1);
+    }
+    const double visible_ms = host_wall_ms() - entered;
+    expect(lw_v51_courtyard_backdrop_ready() && !lw_v51_courtyard_ready() &&
+           !has_label(lw_v5_root(), "正在加载"),
+           "the transition gives way to the backdrop before optional motion installs");
+    expect(lw_v5_page() == LW_V5_COURTYARD && v5_host_wait_for_courtyard() &&
+           !lw_v51_courtyard_is_night(), "lower-left button opens the daytime courtyard");
+    printf("Courtyard host route: %.1f ms to backdrop, %.1f ms to settled assets\n",
+           visible_ms, host_wall_ms() - entered);
     screenshot(out, "18-courtyard-day");
 
     const bool motion_fixture = has_courtyard_motion_fixture(root);
     const bool action_fixture = has_courtyard_action_fixture(root);
     if (action_fixture) {
-        check_courtyard_actions(out);
-        tap(150, 100);
-        control(LW_V5_OPEN_COURTYARD);
+        check_courtyard_actions(root, out, has_card_file(root, "weather/courtyard-clear-day-vine.lwfa"));
+        int before_x[3] = {0}, before_y[3] = {0};
+        bool before[3];
+        for (unsigned i = 0; i < 3; ++i)
+            before[i] = lw_v51_courtyard_pet_position((lw_v51_yard_pet_t)i, &before_x[i], &before_y[i]);
+        tap_scene_nav();
+        tap_scene_nav();
+        expect(v5_host_wait_for_courtyard(), "the reopened courtyard settles");
         expect(lw_v5_page() == LW_V5_COURTYARD && lw_v51_courtyard_ready(),
-               "reopening resets the animated courtyard");
+               "the animated courtyard remounts");
+        static const char *const resume_checks[] = {
+            "the outdoor dog resumes its route instead of respawning",
+            "the outdoor cat resumes its route instead of respawning",
+            "the outdoor slime resumes its route instead of respawning",
+        };
+        for (unsigned i = 0; i < 3; ++i) {
+            int x, y;
+            const bool resumed = lw_v51_courtyard_pet_position((lw_v51_yard_pet_t)i, &x, &y);
+            expect(before[i] == resumed && (!before[i] ||
+                   (abs(x - before_x[i]) <= 33 && abs(y - before_y[i]) <= 33)), resume_checks[i]);
+        }
         if (getenv("LW_TEST_CAPTURE_MOTION") != NULL) {
             v5_host_test_advance(2500);
             for (unsigned frame = 0; frame < 30; ++frame) {
@@ -662,8 +843,9 @@ static void check_courtyard(const char *root, const char *out)
                 screenshot(out, name);
                 v5_host_test_advance(100);
             }
-            tap(150, 100);
-            control(LW_V5_OPEN_COURTYARD);
+            tap_scene_nav();
+            tap_scene_nav();
+            expect(v5_host_wait_for_courtyard(), "the preview courtyard settles");
             tap(965, 245);
             v5_host_test_advance(1500);
             for (unsigned frame = 0; frame < 20; ++frame) {
@@ -672,20 +854,36 @@ static void check_courtyard(const char *root, const char *out)
                 screenshot(out, name);
                 v5_host_test_advance(100);
             }
-            tap(150, 100);
-            control(LW_V5_OPEN_COURTYARD);
+            tap_scene_nav();
+            tap_scene_nav();
+            expect(v5_host_wait_for_courtyard(), "the preview courtyard settles");
         }
     }
     if (motion_fixture) {
-        check_courtyard_perches(out, action_fixture);
-        tap(150, 100);
-        control(LW_V5_OPEN_COURTYARD);
+        check_courtyard_perches(root, out, action_fixture);
+        tap_scene_nav();
+        tap_scene_nav();
+        expect(v5_host_wait_for_courtyard(), "the reopened courtyard settles");
         expect(lw_v5_page() == LW_V5_COURTYARD && lw_v51_courtyard_ready() &&
-               !lw_v51_courtyard_is_night(), "reopening resets the daytime courtyard");
+               !lw_v51_courtyard_is_night(), "the resumed courtyard remains in daylight");
     }
 
+    const lw_v51_courtyard_assets_t dry_assets = lw_v51_courtyard_asset_stats();
+    expect(dry_assets.requested_plate_ready && dry_assets.backdrop_bytes == 1228816u,
+           "entering the yard does not load the unused alternate day/night plate");
+    if (motion_fixture)
+        expect(dry_assets.motion_bytes > 0 && dry_assets.largest_motion_clip < dry_assets.motion_bytes,
+               "dry motion loads in validated clip ranges, not one contiguous pack");
     tap(785, 78);
     expect(lw_v51_courtyard_is_night(), "wall lantern switches the courtyard to night");
+    for (unsigned i = 0; i < 250 && !lw_v51_courtyard_asset_stats().requested_plate_ready; ++i) {
+        wait_for_asset_worker(4);
+        v5_host_test_advance(25);
+    }
+    if (has_card_file(root, "courtyard-night.lwr"))
+        expect(lw_v51_courtyard_asset_stats().requested_plate_ready &&
+               lw_v51_courtyard_asset_stats().backdrop_bytes == dry_assets.backdrop_bytes * 2u,
+               "the alternate authored plate is fetched when the lantern requests it");
     screenshot(out, "19-courtyard-night");
     if (motion_fixture) {
         const uint32_t torso = courtyard_pixel_hash(courtyard_torsos);
@@ -719,39 +917,23 @@ static void check_courtyard(const char *root, const char *out)
     expect(!lw_v51_courtyard_dragon_visible(), "dragon banks upward and leaves the courtyard");
 
     tap(150, 100);
+    expect(lw_v5_page() == LW_V5_COURTYARD, "the courtyard window does not send the visitor back");
+    tap(15, 559);
+    expect(lw_v5_page() == LW_V5_COURTYARD, "bare space beside the return button is not an exit");
+    tap_scene_nav();
     expect(lw_v5_page() == LW_V5_HOME && !lw_v51_courtyard_ready(),
-           "courtyard window returns to the room and releases outdoor assets");
+           "only the visible return button goes back and releases this visit");
 
     tap(788, 242);
-    control(LW_V5_OPEN_COURTYARD);
-    expect(lw_v5_page() == LW_V5_COURTYARD && lw_v51_courtyard_is_night(),
+    tap_scene_nav();
+    expect(lw_v5_page() == LW_V5_COURTYARD && lw_v51_courtyard_is_night() && v5_host_wait_for_courtyard(),
            "courtyard enters at night from the dark room");
-    tap(82, 567);
+    tap_scene_nav();
     expect(lw_v5_page() == LW_V5_NIGHT, "courtyard back button restores the dark room");
     tap(788, 242);
     expect(lw_v5_page() == LW_V5_HOME, "night lamp remains usable after returning indoors");
 
-    /* The umbrella paintings already contain the couple and the three pets
-     * sheltering under the bench, so the runtime actors must stand down.
-     * Forced at the end so the timing-sensitive blink checks above keep
-     * their schedule. */
-    {
-        lw_env_state_t *shared = lw_environment_shared();
-        if (shared != NULL) {
-            const lw_env_art_t saved = shared->art;
-            shared->art = LW_ENV_ART_RAIN;
-            /* Enter with the rain already set: the painting is chosen on mount.
-             * The host's cache worker never finishes the card read, so this
-             * asserts the actors stand down rather than the painting itself -
-             * the painted rain frame is a board check. */
-            control(LW_V5_OPEN_COURTYARD);
-            v5_host_test_advance(700);
-            expect(lw_v51_courtyard_sheltered(),
-                   "the umbrella painting carries the pets, so the sprites stand down");
-            tap(82, 567);
-            shared->art = saved;
-        }
-    }
+
 }
 
 static bool room_reaction_is(const char *asset)
@@ -877,6 +1059,9 @@ static void motion_feedback(void)
     lv_obj_set_style_bg_color(obj, normal, 0);
     lv_obj_set_style_bg_color(obj, pressed, LV_STATE_PRESSED);
     lw_v51_motion_press(obj);
+    lv_obj_t *caption = lv_label_create(obj);
+    lv_label_set_text(caption, "OK");
+    lv_obj_center(caption);
 
     lw_v51_motion_enter(obj, LW_V51_MOTION_X, 18, 140);
     expect(lv_obj_get_style_translate_x(obj, 0) == 18, "entrance starts at its intended offset");
@@ -896,6 +1081,14 @@ static void motion_feedback(void)
     lv_obj_remove_state(obj, LV_STATE_PRESSED);
     v5_host_test_advance(100);
     expect(lv_color_eq(lv_obj_get_style_bg_color(obj, 0), normal), "released feedback restores its baseline");
+    (void)lv_obj_send_event(obj, LV_EVENT_PRESSED, NULL);
+    v5_host_test_advance(70);
+    expect(lv_obj_get_style_translate_y(caption, 0) == 3 && lv_obj_get_style_translate_y(obj, 0) == 0,
+           "tactile touch dips the caption without shifting the hit area");
+    (void)lv_obj_send_event(obj, LV_EVENT_PRESS_LOST, NULL);
+    v5_host_test_advance(155);
+    expect(lv_obj_get_style_translate_y(caption, 0) == 0 && !lv_anim_get(obj, NULL),
+           "drag-off restores tactile feedback and stops work");
     lw_v51_motion_enter(obj, LW_V51_MOTION_Y, 10, 120);
     lw_v51_motion_enter(obj, LW_V51_MOTION_Y, 0, 0);
     expect(lv_obj_get_style_translate_y(obj, 0) == 0 && lv_anim_get(obj, NULL) == NULL,
@@ -903,6 +1096,165 @@ static void motion_feedback(void)
     lw_v51_motion_enter(obj, LW_V51_MOTION_Y, 10, 120);
     lv_obj_delete(obj);
     v5_host_test_advance(140);
+}
+
+static unsigned motion_capture_index;
+static void motion_capture(const char *out, unsigned frames)
+{
+    if (!getenv("LW_UI_MOTION_CAPTURE")) return;
+    for (unsigned i = 0; i < frames; ++i) {
+        char path[768];
+        const int n = snprintf(path, sizeof(path), "%s/ui-motion-%04u.bmp", out, motion_capture_index++);
+        v5_host_test_advance(20);
+        lv_refr_now(NULL);
+        if (n < 0 || n >= (int)sizeof(path) || lw_host_screenshot_bmp(path) != 0) {
+            expect(false, "save UI animation preview frame");
+            return;
+        }
+    }
+}
+
+static void motion_capture_tap(const char *out, lw_v5_control_t id)
+{
+    lv_obj_t *obj = lw_v5_control(id);
+    if (!obj) return;
+    lv_area_t area;
+    lv_obj_update_layout(obj);
+    lv_obj_get_coords(obj, &area);
+    lw_host_pointer_t *p = lw_host_pointer();
+    p->x = (area.x1 + area.x2) / 2;
+    p->y = (area.y1 + area.y2) / 2;
+    p->pressed = true;
+    motion_capture(out, 3);
+    p->pressed = false;
+    motion_capture(out, 22);
+}
+
+static void motion_capture_gesture(const char *out)
+{
+    if (!getenv("LW_UI_MOTION_CAPTURE")) return;
+    lw_host_pointer_t *pointer = lw_host_pointer();
+    motion_capture(out, 12);
+    pointer->x = 978;
+    pointer->y = 10;
+    pointer->pressed = true;
+    for (unsigned i = 0; i < 7; ++i) {
+        motion_capture(out, 1);
+        pointer->y += 18;
+    }
+    pointer->pressed = false;
+    motion_capture(out, 27);
+    pointer->x = 916;
+    pointer->y = 91;
+    pointer->pressed = true;
+    motion_capture(out, 5);
+    pointer->pressed = false;
+    motion_capture(out, 19);
+}
+
+static void dock_pointer(const char *out, int x, int y, bool pressed)
+{
+    lw_host_pointer_t *pointer = lw_host_pointer();
+    pointer->x = x;
+    pointer->y = y;
+    pointer->pressed = pressed;
+    if (getenv("LW_UI_MOTION_CAPTURE")) motion_capture(out, 2);
+    else v5_host_test_advance(40);
+}
+
+static void dock_track_test(const char *out)
+{
+    int first = 0, second = 0, reversed = 0;
+    dock_pointer(out, 510, 586, true);
+    dock_pointer(out, 509, 566, true);
+    expect(lw_v51_room_dock_position(&first) && !lw_v51_room_dock_visible(),
+           "the dock previews while the finger is still down");
+    dock_pointer(out, 509, 538, true);
+    expect(lw_v51_room_dock_position(&second) && second < first,
+           "dragging farther changes the dock position before release");
+    dock_pointer(out, 509, 573, true);
+    expect(lw_v51_room_dock_position(&reversed) && reversed > second,
+           "reversing the finger pulls the same dock back down");
+    dock_pointer(out, 509, 573, false);
+    motion_capture(out, 10);
+    v5_host_test_advance(180);
+    expect(!lw_v51_room_dock_position(NULL) && !lw_v51_room_dock_visible(),
+           "reversing short of the threshold cancels the open");
+
+    dock_pointer(out, 510, 586, true);
+    dock_pointer(out, 510, 570, true);
+    dock_pointer(out, 510, 551, true);
+    dock_pointer(out, 509, 534, true);
+    dock_pointer(out, 509, 534, false);
+    motion_capture(out, 20);
+    v5_host_test_advance(220);
+    expect(lw_v51_room_dock_visible() && lw_v51_room_dock_position(&first) && first == 0,
+           "an accepted swipe settles at the exact dock resting position");
+    dock_pointer(out, 510, 527, true);
+    dock_pointer(out, 510, 547, true);
+    dock_pointer(out, 510, 579, true);
+    expect(lw_v51_room_dock_position(&first) && first > 20,
+           "the open dock follows a downward drag");
+    dock_pointer(out, 510, 579, false);
+    motion_capture(out, 15);
+    v5_host_test_advance(180);
+    expect(!lw_v51_room_dock_visible() && !lw_v51_room_dock_position(NULL),
+           "a downward swipe hides the dock without blocking the room");
+    /* Same final coordinate, different recent velocity. */
+    dock_pointer(out, 510, 586, true);
+    dock_pointer(out, 510, 564, true);
+    v5_host_test_advance(105);
+    dock_pointer(out, 510, 564, false);
+    v5_host_test_advance(180);
+    expect(!lw_v51_room_dock_visible(), "a short drag held at rest does not fling the dock open");
+    dock_pointer(out, 510, 586, true);
+    dock_pointer(out, 510, 564, true);
+    dock_pointer(out, 510, 564, false);
+    v5_host_test_advance(200);
+    expect(lw_v51_room_dock_visible(), "a short quick flick uses recent velocity to open the dock");
+    lw_v51_room_set_dock(false);
+    v5_host_test_advance(150);
+}
+
+static void settings_motion_test(const char *out)
+{
+    const lw_v5_page_t page = lw_v5_page();
+    lw_v5_show(LW_V5_SETTINGS);
+    v5_host_test_advance(220);
+    motion_capture(out, 12);
+    control(LW_V5_SET_WEATHER);
+    lv_obj_t *cancel = lw_v5_control(LW_V5_CANCEL);
+    lv_obj_t *sheet = cancel ? lv_obj_get_parent(cancel) : NULL;
+    expect(sheet && lv_obj_get_style_translate_x(sheet, 0) != 0,
+           "settings sheet travels from the actual weather row");
+    motion_capture(out, 25);
+    v5_host_test_advance(210);
+    expect(sheet && lv_obj_get_style_translate_x(sheet, 0) == 0 &&
+           lv_obj_get_style_translate_y(sheet, 0) == 0 && !lv_anim_get(sheet, NULL),
+           "settings sheet settles with no running animation");
+    lv_obj_t *old_overlay = sheet ? lv_obj_get_parent(sheet) : NULL;
+    control(LW_V5_CANCEL);
+    expect(lw_v5_control(LW_V5_CANCEL) == NULL && old_overlay && lv_obj_is_valid(old_overlay) &&
+           !lv_obj_has_flag(old_overlay, LV_OBJ_FLAG_CLICKABLE) &&
+           !lv_obj_has_flag(cancel, LV_OBJ_FLAG_CLICKABLE),
+           "the exiting sheet remains visible briefly but accepts no clicks");
+    const int32_t before_x = sheet ? lv_obj_get_style_translate_x(sheet, 0) : 0;
+    const int32_t before_y = sheet ? lv_obj_get_style_translate_y(sheet, 0) : 0;
+    lv_obj_t *trigger = lw_v5_control(LW_V5_SET_WEATHER);
+    if (trigger) (void)lv_obj_send_event(trigger, LV_EVENT_CLICKED, NULL);
+    lv_obj_t *next = lw_v5_control(LW_V5_CANCEL);
+    lv_obj_t *new_sheet = next ? lv_obj_get_parent(next) : NULL;
+    expect(new_sheet && lv_obj_get_style_translate_x(new_sheet, 0) == before_x &&
+           lv_obj_get_style_translate_y(new_sheet, 0) == before_y,
+           "reopening the same settings sheet during exit starts from its visible position");
+    motion_capture(out, 12);
+    if (getenv("LW_UI_MOTION_CAPTURE")) {
+        control(LW_V5_CANCEL);
+        motion_capture(out, 18);
+    }
+    lw_v5_show(page == LW_V5_SETTINGS ? LW_V5_HOME : page);
+    v5_host_test_advance(225);
+    expect(lw_v5_control(LW_V5_CANCEL) == NULL, "navigation cancels sheet callbacks safely");
 }
 
 int v51_host_test(const char *root, const char *out, lw_system_t *system)
@@ -1026,10 +1378,17 @@ int v51_host_test(const char *root, const char *out, lw_system_t *system)
     tap(870, 397);
     tap(501, 338);
     expect(!lw_v51_controls_active() && lw_v5_page() == LW_V5_HOME, "blank screen wakes to the room");
+    motion_capture_gesture(out);
+    dock_track_test(out);
+    settings_motion_test(out);
 
     if (root != NULL && data->photo_count > 0) {
+        tap(467, 98);
+        expect(lw_v5_page() == LW_V5_HOME, "the wall photo under the clock is passive");
         tap(508, 140);
-        expect(lw_v5_page() == LW_V5_ALBUM, "wall frame opens real album");
+        expect(lw_v5_page() == LW_V5_HOME, "the legacy wall-frame hotspot is removed");
+        tap(991, 99);
+        expect(lw_v5_page() == LW_V5_ALBUM, "the album entry still opens the list");
         control(LW_V5_PHOTO);
         expect(lw_v5_page() == LW_V5_FULLSCREEN && lw_v5_photo_bytes() > 0,
                "album opens decoded full screen photo");
@@ -1040,6 +1399,21 @@ int v51_host_test(const char *root, const char *out, lw_system_t *system)
         control(LW_V5_PHOTO);
         expect(photo != NULL && image != NULL && lv_obj_get_child(photo, 0) == image &&
                lv_obj_get_height(photo) == LW_HOST_HEIGHT, "viewer controls keep the full-size photo in place");
+        lv_obj_t *back = lw_v5_control(LW_V5_BACK);
+        lv_obj_t *bar = back ? lv_obj_get_parent(back) : NULL;
+        if (photo && bar) {
+            (void)lv_obj_send_event(photo, LV_EVENT_CLICKED, NULL);
+            v5_host_test_advance(65);
+            const int32_t reverse_y = lv_obj_get_style_translate_y(bar, 0);
+            expect(reverse_y > 0 && !lv_obj_has_flag(back, LV_OBJ_FLAG_CLICKABLE),
+                   "the picture toolbar slides out but cannot be clicked while closing");
+            (void)lv_obj_send_event(photo, LV_EVENT_CLICKED, NULL);
+            expect(lv_obj_get_style_translate_y(bar, 0) == reverse_y,
+                   "a rapid photo tap reverses the toolbar from its current position");
+            v5_host_test_advance(200);
+            expect(lv_obj_get_child(photo, 0) == image && lv_obj_get_style_translate_y(bar, 0) == 0,
+                   "reversing the toolbar neither replaces the photo nor leaves a displaced control");
+        }
         tap(260, 560);
         expect(has_label(lw_v5_root(), data->photos[lw_v5_photo_index()].description),
                "full-screen caption opens the complete photo note");
@@ -1060,9 +1434,16 @@ int v51_host_test(const char *root, const char *out, lw_system_t *system)
         }
     }
 
-    /* The weather pack is only worth its megabytes if the room mounts the
-     * loops it ships; a still room means the effects layer is not wired. */
-    expect(lw_v52_effects_loop_count() > 0, "the room mounts the weather loops it ships");
+    /* Even when legacy room curtain/vine loops are installed, a closed
+     * window may not schedule either; room glass rain is checked separately. */
+    if (has_card_file(root, "weather/room-clear-day-curtain.lwfa")) {
+        for (unsigned i = 0; i < 25; ++i) {
+            v5_host_test_advance(100);
+            wait_for_asset_worker(3);
+        }
+        expect(lw_v52_effects_loop_count() == 0 && lw_v52_effects_sample().gust_count == 0,
+               "closed room never mounts the old dry curtain or vine loops");
+    }
     chinese_input(root, out);
     lw_v5_reminders_open();
     screenshot(out, "14-todo-list");
@@ -1099,5 +1480,1084 @@ int v51_host_test(const char *root, const char *out, lw_system_t *system)
         expect(v5_host_restart(root) && lw_v51_ime_uses_card_font(), "loading the card again restores its typing font");
     }
     printf("Our Little Home native LVGL: %u checks, %u failures\n", s_checks, s_failures);
+    return s_failures ? 1 : 0;
+}
+
+
+static bool observe_pet_excursion(bool courtyard)
+{
+    bool (*position)(int *, int *) = courtyard ?
+        lw_v51_courtyard_cat_position : lw_v51_room_pet_position;
+    int x = 0, y = 0, previous = 0, exit_steps = 0, return_steps = 0;
+    bool was_inside = false, reached_edge = false, absent = false, returned = false;
+    unsigned absent_at = 0;
+    for (unsigned ms = 100; ms <= 215000u; ms += 100u) {
+        v5_host_test_advance(100);
+        if (!position(&x, &y)) {
+            if (reached_edge && !absent) { absent = true; absent_at = ms; }
+            continue;
+        }
+        const int edgeward = courtyard ? y : -x;
+        const bool inside = courtyard ? y < 550 : x > 200;
+        const int offscreen = courtyard ? 640 : 100;
+        if (inside && !absent) was_inside = true;
+        if (was_inside && !absent && edgeward > (courtyard ? 530 : -150) &&
+            edgeward > previous && edgeward - previous < 25) ++exit_steps;
+        if (was_inside && edgeward >= offscreen && exit_steps >= 4) reached_edge = true;
+        if (absent && !returned) {
+            if (ms - absent_at < 14500u || edgeward < offscreen) return false;
+            returned = true;
+        }
+        if (returned && edgeward < previous && previous - edgeward < 25) ++return_steps;
+        if (returned && inside) return return_steps >= 4;
+        previous = edgeward;
+    }
+    return false;
+}
+
+static void check_moving_lamps(const char *root, const char *out)
+{
+    if (!has_card_file(root, "courtyard.lwfa")) return;
+    const bool expect_room_map = has_card_file(root, "lighting/cat.walk.lwn");
+    const bool expect_yard_map = has_card_file(root, "lighting/cat.left.lwn");
+    const bool film = getenv("LW_TEST_CAPTURE_LIGHTING") != NULL;
+    control(LW_V5_SET_WEATHER);
+    control(LW_V5_WEATHER_CLEAR);
+    control(LW_V5_CANCEL);
+    set_home_time(22, 12);
+    lw_v5_show(LW_V5_NIGHT);
+    int x = 0, y = 0;
+    bool room_ready = false;
+    int previous_room_x = 0;
+    bool previous_room_sample = false;
+    /* Scene swaps no longer reset the cat to the first patrol waypoint.
+     * Compare the next actual rug-to-lamp passage on the live schedule. */
+    for (unsigned i = 0; i < 1400u && !room_ready; ++i) {
+        v5_host_test_advance(100);
+        if (i < 55u) wait_for_asset_worker(4);
+        const bool visible = lw_v51_room_pet_position(&x, &y);
+        room_ready = visible && previous_room_sample && x > previous_room_x &&
+                     x >= 381 && x < 485 && y > 465 &&
+                     (!expect_room_map || lw_v51_room_pet_has_normal_map());
+        previous_room_sample = visible;
+        previous_room_x = x;
+    }
+    expect(room_ready, "the room lamp shades an actual moving pet with a matching normal pack if present");
+    if (!room_ready) return;
+    const int first_x = x;
+    expect(first_x < 485 && y > 465, "the first indoor pet sample is away from the lamp");
+    screenshot(out, "lighting-room-far");
+    bool near = false;
+    unsigned frame = 0;
+    for (unsigned i = 0; i < 120 && !near; ++i) {
+        v5_host_test_advance(100);
+        if (film) {
+            char stem[56];
+            snprintf(stem, sizeof(stem), "moving-light-room-%03u", frame++);
+            screenshot(out, stem);
+        }
+        near = lw_v51_room_pet_position(&x, &y) && x >= 788;
+    }
+    expect(near && x - first_x > 285 && y < 450, "the indoor cat walks through the pool of the table lamp");
+    screenshot(out, "lighting-room-near");
+    expect(observe_pet_excursion(false), "the room cat walks out, stays away, and walks back in through the left edge");
+
+    lw_v5_show(LW_V5_COURTYARD);
+    expect(v5_host_wait_for_courtyard() && lw_v51_courtyard_is_night(),
+           "the courtyard opens at night for the wall-lamp test");
+    bool lit_sample = false, distant = false;
+    frame = 0;
+    for (unsigned i = 0; i < 1500u && !distant; ++i) {
+        v5_host_test_advance(80);
+        if (expect_yard_map && i < 100u) wait_for_asset_worker(2);
+        if (!lw_v51_courtyard_cat_position(&x, &y)) continue;
+        const bool mapped = lw_v51_courtyard_cat_has_normal_map();
+        if (!lit_sample && x > 690 && (!expect_yard_map || mapped)) {
+            screenshot(out, "lighting-yard-near");
+            lit_sample = true;
+        }
+        if (film && lit_sample) {
+            char stem[56];
+            snprintf(stem, sizeof(stem), "moving-light-yard-%03u", frame++);
+            screenshot(out, stem);
+        }
+        if (lit_sample && x < 500 && (!expect_yard_map || mapped)) {
+            screenshot(out, "lighting-yard-far");
+            distant = true;
+        }
+    }
+    expect(lit_sample && distant, "the courtyard cat crosses the wall lamp with authored walk normals when provided");
+    expect(observe_pet_excursion(true), "the courtyard cat walks out, stays away, and walks back in through the foreground");
+    tap_scene_nav();
+    expect(lw_v5_page() == LW_V5_NIGHT, "leaving a lit courtyard reaches the same night room");
+}
+
+static void check_cat_bed_state(const char *root, const char *out)
+{
+    if (!has_card_file(root, "courtyard.lwfa")) return;
+    lw_v5_show(LW_V5_NIGHT);
+    int x = 0, y = 0;
+    bool went_to_bed = false;
+    bool authored_entry=false, authored_idle=false, handoff_gap=false;
+    const bool authored_card=has_card_file(root,"weather/room-cat-bed-entry.lwbm") &&
+                             has_card_file(root,"weather/room-cat-bed-idle.lwbm");
+    const bool film = getenv("LW_TEST_CAPTURE_CAT_BED") != NULL;
+    unsigned footfall = 0, departure = 0;
+    for (unsigned i = 0; i < 5200u && !lw_v51_room_cat_napping(); ++i) {
+        v5_host_test_advance(100);
+        if (i < 50u || (authored_card && x > 790)) wait_for_asset_worker(3);
+        authored_entry |= lw_v51_room_cat_bed_motion()==1 && lw_v51_room_pet_has_normal_map();
+        handoff_gap |= authored_entry && lw_v51_room_cat_napping() &&
+                      lw_v51_room_cat_bed_motion()==0;
+        if (lw_v51_room_pet_position(&x, &y)) {
+            if (x > 854 && x < 915) went_to_bed = true;
+            if (film && x > 805) {
+                char name[40];
+                snprintf(name, sizeof(name), "cat-bed-move-%03u", footfall++);
+                screenshot(out, name);
+            }
+        }
+    }
+    const bool napping = lw_v51_room_cat_napping() && lw_v51_room_pet_position(&x, &y);
+    expect(went_to_bed && napping && x == 923 && y == 405,
+           "cat walks to the bookshelf pet bed and settles into its closed-eye pose");
+    if (!napping) return;
+    if (authored_card) {
+        lv_display_t *d=lv_display_get_default();
+        if (d) lw_v51_perf_attach(d,&cat_bed_perf,cat_bed_clock_us);
+        for (unsigned i=0;i<23;++i) {
+            wait_for_asset_worker(3);
+            v5_host_test_advance(100);
+            handoff_gap |= authored_entry && !authored_idle && lw_v51_room_cat_bed_motion()==0;
+            authored_idle |= lw_v51_room_cat_bed_motion()==2 && lw_v51_room_pet_has_normal_map();
+            if (film) {
+                char name[48];
+                snprintf(name,sizeof(name),"cat-bed-authored-idle-%03u",i);
+                screenshot(out,name);
+            }
+        }
+        expect(!handoff_gap, "authored sleep starts without a flash of the fallback pose");
+        expect(authored_entry && authored_idle,
+               "the two reviewed cat-bed clips play with matching normals");
+        if (d) {
+            const lw_v51_perf_result_t perf=lw_v51_perf_take(&cat_bed_perf);
+            expect(perf.frames>0 && perf.full_frames==0,
+                   "cat sleeping uses local redraws without full frames");
+            printf("Cat-bed idle: %u updates, %u full-screen, %llu area pixels\n",
+                   (unsigned)perf.frames,(unsigned)perf.full_frames,
+                   (unsigned long long)perf.pixels);
+        }
+    }
+    screenshot(out, "cat-napping-bed");
+    for (unsigned repeat = 0; repeat < 2; ++repeat) {
+        lw_v5_show(LW_V5_COURTYARD);
+        bool isolated = v5_host_wait_for_courtyard();
+        for (unsigned i = 0; i < 16; ++i) {
+            v5_host_test_advance(100);
+            isolated &= !lw_v51_courtyard_cat_position(NULL, NULL);
+        }
+        expect(isolated, "the sleeping cat cannot appear in the courtyard");
+        if (repeat == 0) screenshot(out, "cat-asleep-yard-view");
+        lw_v5_show(LW_V5_NIGHT);
+        for (unsigned i = 0; i < 110u && !lw_v51_room_cat_napping(); ++i) {
+            v5_host_test_advance(25);
+            wait_for_asset_worker(3);
+        }
+        expect(lw_v51_room_cat_napping() && lw_v51_room_pet_position(&x, &y) && x == 923 && y == 405,
+               "the same nap and bed contact survive returning to the room");
+        if (repeat == 0) screenshot(out, "cat-asleep-back-room");
+    }
+    lw_v5_show(LW_V5_COURTYARD);
+    bool stays_home = v5_host_wait_for_courtyard();
+    for (unsigned i = 0; i < 54; ++i) {
+        v5_host_test_advance(1000);
+        stays_home &= !lw_v51_courtyard_cat_position(NULL, NULL);
+    }
+    expect(stays_home, "an expired nap never causes the cat to wake outside");
+    lw_v5_show(LW_V5_NIGHT);
+    bool wakes_at_bed = false;
+    for (unsigned i = 0; i < 120u; ++i) {
+        v5_host_test_advance(25);
+        wait_for_asset_worker(3);
+        if (lw_v51_room_pet_position(&x, &y)) {
+            wakes_at_bed = !lw_v51_room_cat_napping() && x >= 910 && y < 420;
+            break;
+        }
+    }
+    expect(wakes_at_bed, "cat walks back onto the floor from the bed after the nap expires");
+    if (film && wakes_at_bed) for (unsigned i = 0; i < 27u; ++i) {
+        char name[40];
+        snprintf(name, sizeof(name), "cat-bed-wake-%03u", departure++);
+        screenshot(out, name);
+        v5_host_test_advance(100);
+    }
+}
+
+LV_FONT_DECLARE(lw_font_device_18);
+LV_FONT_DECLARE(lw_font_device_22);
+
+static bool glyphs_available(const lv_font_t *font, const char *text)
+{
+    uint32_t offset = 0;
+    while (text[offset] != '\0') {
+        const uint32_t codepoint = lv_text_encoded_next(text, &offset);
+        lv_font_glyph_dsc_t glyph;
+        if (!lv_font_get_glyph_dsc(font, &glyph, codepoint, 0) || glyph.is_placeholder) return false;
+    }
+    return true;
+}
+
+static void check_weather_effect_clock(void)
+{
+    static const unsigned cadences[][5] = {
+        {16, 16, 16, 16, 16}, {32, 32, 32, 32, 32},
+        {48, 48, 48, 48, 48}, {48, 11, 29, 23, 44},
+    };
+    const uint32_t period = 120u * LW_V52_LOOP_ONE;
+    for (unsigned i = 0; i < sizeof(cadences) / sizeof(cadences[0]); ++i) {
+        const uint32_t speed = LW_V52_LOOP_ONE;
+        uint32_t phase = 0;
+        unsigned frames = 0, total = 0;
+        for (unsigned j = 0; total < 12000; ++j) {
+            unsigned dt = cadences[i][j % 5u];
+            if (dt > 12000u - total) dt = 12000u - total;
+            total += dt;
+            phase = lw_v52_loop_advance(phase, period, dt, speed);
+            if (phase >= period) {
+                phase -= period;
+                ++frames;
+            }
+        }
+        expect(frames == 100 && phase == 0, "authored 120 ms animation keeps time at fixed and jittered UI cadences");
+    }
+    expect(lw_v52_loop_advance(period, period, 250u, LW_V52_LOOP_ONE) == 130u * LW_V52_LOOP_ONE,
+           "one long tick coalesces overdue steps without skipping the pending cache page");
+}
+
+static void check_gust_clock(void)
+{
+    lw_v52_gust_t gust = {.random = 17u};
+    unsigned burst = 0, quiet = 0, previous_burst = 0, transitions = 0;
+    bool varied = false;
+    const uint32_t start = UINT32_MAX - 5000u;
+    bool previous = false;
+    for (unsigned elapsed = 0; elapsed < 180000u; elapsed += 50u) {
+        const unsigned strength = lw_v52_gust_step(&gust, start + elapsed, false);
+        const bool blowing = strength != 0;
+        if (blowing && !previous) {
+            expect(quiet >= (transitions ? 10200u : 2400u),
+                   "wind waits through a real calm period, even across timer rollover");
+            quiet = 0;
+        }
+        if (!blowing && previous) {
+            expect(burst >= 1450u && burst <= 3450u, "gust has bounded duration");
+            varied |= previous_burst != 0 && previous_burst != burst;
+            previous_burst = burst;
+            burst = 0;
+            ++transitions;
+        }
+        if (blowing) burst += 50u;
+        else quiet += 50u;
+        previous = blowing;
+    }
+    expect(varied && transitions >= 5 && transitions <= 14, "gusts vary but are not continuous");
+    lw_v52_gust_reset(&gust, 200000);
+    expect(!lw_v52_gust_step(&gust, 200050, true), "after reset a gust does not replay immediately");
+}
+
+static void check_blank_weather(void)
+{
+    swipe(980, 10, 0, 115);
+    expect(lw_v51_controls_active(), "storm room opens controls without covering its motion timer");
+    const uint32_t active_tick = lw_v52_effects_sample().updated;
+    v5_host_test_advance(550);
+    expect(lw_v52_effects_sample().updated != active_tick,
+           "weather still animates beneath translucent controls");
+    tap(870, 397);
+    const uint32_t blank_tick = lw_v52_effects_sample().updated;
+    const unsigned blank_steps = lw_v52_effects_glass_steps();
+    const uint32_t blank_requests = lw_v52_weather_art_stats().prefetched;
+    v5_host_test_advance(4200);
+    expect(lw_v52_effects_sample().updated == blank_tick && lw_v52_effects_glass_steps() == blank_steps,
+           "actual screen blank stops the storm room effect timer and authored frames");
+    expect(lw_v52_weather_art_stats().prefetched == blank_requests,
+           "the blank storm room queues no new weather asset reads");
+    tap(501, 338);
+    expect(lw_v52_effects_sample().updated != blank_tick &&
+           (!blank_steps || (lw_v52_effects_glass_steps() >= blank_steps &&
+                             lw_v52_effects_glass_steps() <= blank_steps + 3)),
+           "room resumes without replaying the time spent blank");
+}
+
+static bool wait_yard_weather(lw_env_art_t art, bool night, bool *saw_approach,
+                             bool *effects_agree)
+{
+    for (unsigned i = 0; i < 100; ++i) {
+        v5_host_test_advance(100);
+        wait_for_asset_worker(12);
+        const lw_v52_effects_sample_t frame = lw_v52_effects_sample();
+        if (lw_v51_courtyard_approaching_shelter()) {
+            if (saw_approach) *saw_approach = true;
+            *effects_agree &= frame.art < LW_ENV_ART_RAIN && frame.drops == 0 && !frame.flash;
+        }
+        if (frame.art != LW_ENV_ART_STORM) *effects_agree &= !frame.flash;
+        if (frame.art < LW_ENV_ART_RAIN)
+            *effects_agree &= frame.drops == 0 && frame.umbrella_drips == 0 && frame.ripples == 0;
+        if (frame.active && frame.art == art && frame.night == night) return true;
+    }
+    return false;
+}
+
+static void check_live_courtyard_weather(const char *root, const char *out)
+{
+    if (!has_card_file(root, "weather/courtyard-rain-day.lwr") ||
+        !has_card_file(root, "weather/courtyard-storm-day.lwr") ||
+        !has_card_file(root, "weather/courtyard-storm-night.lwr")) return;
+    lw_weather_snapshot_t observation = {
+        .valid = true, .online = true, .status = LW_WEATHER_READY,
+        .temperature_c = 12, .wind_direction_deg = 190, .wind_gust_kmh = -1,
+        .city = "Xiangtan"
+    };
+    v5_host_test_weather(observation);
+    set_home_time(10, 30);
+    lw_v5_show(LW_V5_COURTYARD);
+    bool agree = true, approach = false;
+    expect(wait_yard_weather(LW_ENV_ART_CLEAR, false, NULL, &agree),
+           "automatically observed clear courtyard begins on the actual clear plate");
+    if (getenv("LW_WEATHER_MOTION_PREVIEW")) motion_capture(out, 285);
+    /* Give waiting-room actors time to mount so the shelter lead-in is tested. */
+    for (unsigned i = 0; i < 12; ++i) {
+        v5_host_test_advance(100);
+        wait_for_asset_worker(9);
+    }
+    observation.weather_code = 63;
+    observation.precipitation_mm = 2;
+    v5_host_test_weather(observation);
+    expect(wait_yard_weather(LW_ENV_ART_RAIN, false, &approach, &agree) && approach,
+           "live rain lets the pets approach before publishing the rain painting");
+    const unsigned rain_at_start = lw_v52_effects_sample().rain_ticks;
+    bool saw_bead = false, saw_ripple = false;
+    for (unsigned i = 0; i < 38; ++i) {
+        v5_host_test_advance(72);
+        wait_for_asset_worker(2);
+        const lw_v52_effects_sample_t water = lw_v52_effects_sample();
+        saw_bead |= water.umbrella_drips != 0;
+        saw_ripple |= water.ripples != 0;
+    }
+    expect(lw_v52_effects_sample().rain_ticks > rain_at_start + 20,
+           "outdoor rain streaks keep falling on the committed rain plate");
+    if (has_card_file(root, "weather/wet-layout.bin"))
+        expect(saw_bead && saw_ripple,
+               "aligned wet overlay shows independent moving umbrella drips and expanding puddle rings");
+    screenshot(out, "weather-live-yard-rain");
+    if (getenv("LW_WEATHER_MOTION_PREVIEW")) motion_capture(out, 170);
+    observation.weather_code = 95;
+    v5_host_test_weather(observation);
+    expect(wait_yard_weather(LW_ENV_ART_STORM, false, NULL, &agree),
+           "a live storm replaces the current rainy plate");
+    tap(785, 60);
+    expect(wait_yard_weather(LW_ENV_ART_STORM, true, NULL, &agree),
+           "the night lantern switches to the actual night storm plate");
+    screenshot(out, "weather-live-yard-storm-night");
+    if (getenv("LW_WEATHER_MOTION_PREVIEW")) motion_capture(out, 130);
+    observation.weather_code = 0;
+    observation.precipitation_mm = 0;
+    v5_host_test_weather(observation);
+    expect(wait_yard_weather(LW_ENV_ART_CLEAR, true, NULL, &agree) && agree,
+           "clearing the sky removes rain and flash; no dry frame showed a rain or thunder preview");
+    screenshot(out, "weather-live-yard-clear-night");
+    tap_scene_nav();
+}
+
+static void check_room_weather_replacement(const char *root, const char *out)
+{
+    if (!has_card_file(root, "weather/room-storm-night.lwr") ||
+        !has_card_file(root, "weather/room-rain-night.lwr") ||
+        !has_card_file(root, "weather/room-clear-night-curtain.lwfa")) return;
+    set_home_time(22, 30);
+    const struct { lw_v5_control_t control; lw_env_art_t art; } cases[] = {
+        {LW_V5_WEATHER_CLEAR, LW_ENV_ART_CLEAR},
+        {LW_V5_WEATHER_RAIN, LW_ENV_ART_RAIN},
+        {LW_V5_WEATHER_CLEAR, LW_ENV_ART_CLEAR},
+        {LW_V5_WEATHER_STORM, LW_ENV_ART_STORM},
+    };
+    for (unsigned i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        lw_v5_show(LW_V5_SETTINGS);
+        control(LW_V5_SET_WEATHER);
+        control(cases[i].control);
+        control(LW_V5_CANCEL);
+        lw_v5_show(LW_V5_NIGHT);
+        bool settled = false;
+        for (unsigned poll = 0; poll < 260; ++poll) {
+            wait_for_asset_worker(5);
+            v5_host_test_advance(35);
+            const lw_v52_effects_sample_t sample = lw_v52_effects_sample();
+            if (sample.active && sample.night && sample.art == cases[i].art &&
+                (cases[i].art == LW_ENV_ART_CLEAR || lw_v52_effects_glass_steps() >= 2)) {
+                settled = true;
+                break;
+            }
+        }
+        expect(settled, "night room switches plates and resumes wet glass without restarting");
+        expect(!lw_v51_room_has_pair() || lw_v51_room_pair_relit(),
+               "the regular seated actors use room lighting in night weather");
+        /* Let the clear curtain/vine actively stream before the next switch. */
+        for (unsigned warm = 0; warm < 40; ++warm) {
+            wait_for_asset_worker(4);
+            v5_host_test_advance(35);
+        }
+    }
+    screenshot(out, "weather-room-storm-night-replacement");
+}
+
+static void life_preview_frames(const char *out, const char *prefix, unsigned frames)
+{
+    const char *mode = getenv("LW_NEW_LIFE_CAPTURE");
+    if (!mode || (strcmp(mode, "knits") == 0 && strcmp(prefix, "snow-room-clip") != 0)) return;
+    for (unsigned i=0;i<frames;++i) {
+        char name[60];
+        snprintf(name,sizeof(name),"%s-%04u",prefix,i);
+        v5_host_test_advance(40);
+        screenshot(out,name);
+    }
+}
+
+static lv_obj_t *life_visible_line(lv_obj_t *object, const char *line)
+{
+    if (!object || lv_obj_has_flag(object, LV_OBJ_FLAG_HIDDEN)) return NULL;
+    if (lv_obj_check_type(object, &lv_label_class) && strcmp(lv_label_get_text(object), line) == 0)
+        return object;
+    for (uint32_t i = 0; i < lv_obj_get_child_count(object); ++i) {
+        lv_obj_t *found = life_visible_line(lv_obj_get_child(object, (int32_t)i), line);
+        if (found) return found;
+    }
+    return NULL;
+}
+
+static int life_speaker_side(lv_obj_t *line, bool yard)
+{
+    lv_obj_t *panel = lv_obj_get_parent(line);
+    lv_obj_update_layout(panel);
+    lv_area_t area;
+    lv_obj_get_coords(panel, &area);
+    const bool compact = lv_obj_get_width(panel) <= 266 && lv_obj_get_height(panel) <= 64 &&
+        area.y1 >= 150 && area.y2 <= 244;
+    expect(compact, "visible speech stays compact, beside the head instead of over the scene");
+    if (!compact) return 0;
+    if (area.x2 >= 390 && area.x2 <= (yard ? 428 : 412)) return -1;
+    if (area.x1 >= (yard ? 641 : 618) && area.x1 <= 680) return 1;
+    return 0;
+}
+
+static void check_plain_room_lighting(const char *out)
+{
+    lw_v5_show(LW_V5_SETTINGS);
+    control(LW_V5_SET_WEATHER);
+    control(LW_V5_WEATHER_CLEAR);
+    control(LW_V5_CANCEL);
+    v5_host_test_clock((lw_date_t){2026,11,29},22,10,true);
+    lw_v5_show(LW_V5_NIGHT);
+    for (unsigned i=0;i<55;++i) {
+        wait_for_asset_worker(2);
+        v5_host_test_advance(65);
+    }
+    expect(lw_v51_room_has_pair() && !lw_v51_room_winter_visible() && lw_v51_room_pair_relit(),
+           "ordinary clothes use the same fixture lighting without the winter wardrobe");
+    screenshot(out,"room-night-default-lit");
+    if (getenv("LW_DEFAULT_LIGHT_CAPTURE")) {
+        for (unsigned i=0;i<95;++i) {
+            char name[52];
+            snprintf(name,sizeof(name),"room-night-default-%04u",i);
+            wait_for_asset_worker(2);
+            v5_host_test_advance(40);
+            screenshot(out,name);
+        }
+    }
+    v5_host_test_clock((lw_date_t){2026,11,29},10,30,true);
+    lw_v5_show(LW_V5_HOME);
+    v5_host_test_advance(400);
+    expect(!lw_v51_room_pair_relit() && lw_v51_room_has_pair(),
+           "daytime ordinary clothes return to original unlit sprite art");
+}
+
+static void check_snow_and_life(const char *root, const char *out)
+{
+    v5_host_test_clock((lw_date_t){2026, 11, 29}, 10, 30, true);
+    lw_v5_show(LW_V5_SETTINGS);
+    control(LW_V5_SET_WEATHER);
+    expect(has_label(lw_v5_root(), "下雪"), "snow is selectable from the actual weather settings");
+    control(LW_V5_WEATHER_SNOW);
+    control(LW_V5_CANCEL);
+    expect(!lw_weather_is_enabled() && lw_environment_shared()->sky == LW_ENV_SKY_SNOW,
+           "manual snow sets the shared snow mode without a network lookup");
+    lw_v5_show(LW_V5_HOME);
+    bool talked = false, replied = false, filmed = false;
+    int talk_side = 0, reply_side = 0;
+    unsigned talked_at = 0;
+    const bool room_card = has_card_file(root, "weather/room-snow-day.lwr");
+    for (unsigned i = 0; i < 230; ++i) {
+        v5_host_test_advance(125);
+        if (room_card) wait_for_asset_worker(2);
+        lv_obj_t *line = life_visible_line(lw_v5_root(), "窗外有雪花。");
+        if (!talked && line) {
+            talked = true;
+            talked_at = i;
+            talk_side = life_speaker_side(line, false);
+            v5_host_test_advance(150);
+            screenshot(out, "resident-speech-room");
+        }
+        line = life_visible_line(lw_v5_root(), "坐这里也能看见。");
+        if (!replied && line) {
+            replied = true;
+            reply_side = life_speaker_side(line, false);
+            v5_host_test_advance(150);
+            screenshot(out, "resident-speech-room-reply");
+        }
+        if (replied && !filmed && getenv("LW_NEW_LIFE_CAPTURE") &&
+            strcmp(getenv("LW_NEW_LIFE_CAPTURE"), "knits") != 0) {
+            life_preview_frames(out,"duo-talk",205);
+            filmed = true;
+        }
+        if (talked && i >= talked_at + 80u) break;
+    }
+    expect(talked && replied && talk_side != 0 && talk_side == -reply_side,
+           "unprefixed snow dialogue follows both actual speaker heads");
+    const lw_v52_effects_sample_t indoor = lw_v52_effects_sample();
+    expect(indoor.snow > 0 && indoor.ripples == 0 && indoor.drops == 0 &&
+           (!room_card || lw_v51_room_has_weather_scene()),
+           "room shows snow through the window and the optional winter plate must load");
+    const bool wardrobe = has_card_file(root, "weather/room-wardrobe-winter.lww");
+    const bool lounge = has_card_file(root, "weather/room-wardrobe-lounge.lww") &&
+                        getenv("LW_LOUNGE_CORRUPT_FIXTURE") == NULL;
+    expect(lw_v51_room_outfit() == (wardrobe ? LW_OUTFIT_KNITS :
+           lounge ? LW_OUTFIT_LOUNGE : LW_OUTFIT_BASE),
+           "manual snow prefers optional knits, then validated warm lounge, then original actors");
+    if (wardrobe) {
+        const unsigned count = lw_v51_room_winter_frame_count();
+        expect(count == 3u || count == 8u || count == 15u || count == 16u,
+               "valid winter wardrobe has a bounded frame count");
+        unsigned seen = 0;
+        for (unsigned i = 0; i < 170; ++i) {
+            v5_host_test_advance(25);
+            if (count >= 15u) wait_for_asset_worker(3);
+            seen |= 1u << lw_v51_room_winter_frame();
+        }
+        expect(seen == ((1u << count) - 1u) && lw_v51_room_has_pair(),
+               "the visible winter actors play the complete authored sequence");
+        lw_v51_room_life_react();
+        v5_host_test_advance(1000);
+        expect(lw_v51_room_winter_visible(), "offline reactions preserve the active wardrobe");
+        const bool eye_card = count == 3u && has_card_file(root, "weather/room-wardrobe-blink.lwb");
+        unsigned lids[2] = {0};
+        bool independent = false;
+        for (unsigned i = 0; i < 295; ++i) {
+            v5_host_test_advance(25);
+            const unsigned left = lw_v51_room_winter_blink(0), right = lw_v51_room_winter_blink(1);
+            lids[0] |= 1u << left;
+            lids[1] |= 1u << right;
+            independent |= (left == 2u) != (right == 2u);
+        }
+        expect(eye_card ? (lids[0] == 7u && lids[1] == 7u && independent) :
+                          (lids[0] == 1u && lids[1] == 1u),
+               "both eyelids use a distinct half and closed pose, with no broken legacy fallback");
+    }
+    screenshot(out, "snow-room");
+    life_preview_frames(out,"snow-room-clip",wardrobe ? 195 : 54);
+    if (wardrobe || getenv("LW_ROOM_LIGHT_CAPTURE")) {
+        v5_host_test_clock((lw_date_t){2026, 11, 29}, 22, 10, true);
+        lw_v5_show(LW_V5_NIGHT);
+        for (unsigned i = 0; i < 60; ++i) {
+            wait_for_asset_worker(3);
+            v5_host_test_advance(75);
+        }
+        expect(lw_v51_room_winter_visible() && lw_v51_room_pair_relit(),
+               "the actual winter sprite is lit in the snow-night room without changing the clip");
+        for (unsigned i = 0; getenv("LW_ROOM_LIGHT_CAPTURE") && i < 78; ++i) {
+            char name[48];
+            snprintf(name, sizeof(name), "room-night-light-%04u", i);
+            wait_for_asset_worker(2);
+            v5_host_test_advance(40);
+            screenshot(out, name);
+        }
+        v5_host_test_clock((lw_date_t){2026, 11, 29}, 10, 30, true);
+        lw_v5_show(LW_V5_HOME);
+        v5_host_test_advance(75);
+        expect(!lw_v51_room_pair_relit(),"returning to day restores the untouched source colors");
+    }
+    expect(lw_v5_control(LW_V5_LIFE_DIARY) == NULL, "the closed room has no floating diary control");
+    swipe(512, 587, 0, -100);
+    v5_host_test_advance(350);
+    expect(lw_v51_room_dock_visible() && has_label(lw_v5_root(), "日记") &&
+           has_label(lw_v5_root(), "相册") && has_label(lw_v5_root(), "回忆录") &&
+           has_label(lw_v5_root(), "情书") && has_label(lw_v5_root(), "待办") &&
+           has_label(lw_v5_root(), "设置"), "the room dock shows all six destinations");
+    screenshot(out, "room-dock-diary");
+    control(LW_V5_LIFE_DIARY);
+    expect(has_label(lw_v5_root(), "角色日记") &&
+           (has_label(lw_v5_root(), "在窗边看见了雪花。") ||
+            has_label(lw_v5_root(), "今天隔着窗陪对方看了一会雪。")),
+           "a completed local snow conversation reaches the real diary UI");
+    screenshot(out, "character-diary");
+    life_preview_frames(out,"duo-diary",66);
+    control(LW_V5_CANCEL);
+    v5_host_test_advance(420);
+    expect(lw_v5_page() == LW_V5_HOME && !has_label(lw_v5_root(), "角色日记") &&
+           !lw_v51_room_dock_visible(), "closing the diary returns directly to the room");
+    if (has_card_file(root, "courtyard-day.lwr")) {
+        lw_v5_show(LW_V5_COURTYARD);
+        expect(lw_v5_control(LW_V5_LIFE_DIARY) == NULL && !has_label(lw_v5_root(), "日记"),
+               "the courtyard has no duplicate diary control");
+        const bool art = has_card_file(root, "weather/courtyard-snow-day.lwr");
+        bool snowy = false;
+        int yard_side = 0;
+        for (unsigned i = 0; i < 260; ++i) {
+            v5_host_test_advance(90);
+            wait_for_asset_worker(art ? 6 : 3);
+            lv_obj_t *line = life_visible_line(lw_v5_root(), "雪落到石板上了。");
+            if (!yard_side && line) {
+                yard_side = life_speaker_side(line, true);
+                v5_host_test_advance(150);
+                screenshot(out, "resident-speech-courtyard");
+            }
+            const lw_v52_effects_sample_t yard = lw_v52_effects_sample();
+            if (yard.snow > 0 && yard.breaths > 0 && (!art || yard.art == LW_ENV_ART_OVERCAST)) {
+                snowy = true;
+                if (yard.breaths > 1 && yard_side) break;
+            }
+        }
+        expect(yard_side != 0, "courtyard speech is likewise placed beside the speaker's head");
+        expect(snowy && lw_v52_effects_sample().drops == 0,
+               "outdoor snow and cold breath run without liquid rain, including winter art when installed");
+        int first=lw_v51_courtyard_winter_breath_level(0), second=lw_v51_courtyard_winter_breath_level(1);
+        bool moved=false, separated=false;
+        for (unsigned i=0;i<24;++i) {
+            v5_host_test_advance(125);
+            const int a=lw_v51_courtyard_winter_breath_level(0);
+            const int b=lw_v51_courtyard_winter_breath_level(1);
+            moved |= a>=0 && b>=0 && (first!=a || second!=b);
+            separated |= a>=0 && b>=0 && a!=b;
+        }
+        if (art && has_card_file(root,"weather/courtyard-snow-idle-day.lwy")) {
+            unsigned seen=0;
+            for (unsigned i=0;i<125;++i) {
+                wait_for_asset_worker(3);
+                v5_host_test_advance(40);
+                const int frame=lw_v51_courtyard_winter_idle_frame();
+                if (frame>=0) seen |= 1u<<(unsigned)frame;
+            }
+            expect(seen==0xffffu && lw_v51_courtyard_winter_breath_level(0)<0,
+                   "the reviewed Meowa winter idle plays all 16 frames without the fallback layer");
+        } else {
+            expect(art ? moved && separated : lw_v51_courtyard_winter_breath_level(0)<0,
+                   "only the matched winter artwork has independent jacket breathing");
+        }
+        if (getenv("LW_YARD_BREATH_CAPTURE")) {
+            for (unsigned i=0;i<148;++i) {
+                char name[48];
+                snprintf(name,sizeof(name),"yard-breath-%04u",i);
+                v5_host_test_advance(40);
+                screenshot(out,name);
+            }
+        }
+        screenshot(out, "snow-courtyard");
+        life_preview_frames(out,"snow-yard-clip",165);
+        if (getenv("LW_SNOW_CAPTURE") != NULL) motion_capture(out, 240);
+        if (art && has_card_file(root,"weather/courtyard-snow-idle-night.lwy")) {
+            tap(785,60);
+            unsigned seen=0;
+            for (unsigned i=0;i<145;++i) {
+                wait_for_asset_worker(3);
+                v5_host_test_advance(45);
+                const int frame=lw_v51_courtyard_winter_idle_frame();
+                if (frame>=0 && lw_v52_effects_sample().night) seen |= 1u<<(unsigned)frame;
+            }
+            expect(seen==0xffffu,"the night Meowa idle plays a full cycle with the actual night plate");
+            if (getenv("LW_YARD_BREATH_CAPTURE")) {
+                for (unsigned i=0;i<78;++i) {
+                    char name[48];
+                    snprintf(name,sizeof(name),"yard-breath-night-%04u",i);
+                    v5_host_test_advance(40);
+                    screenshot(out,name);
+                }
+            }
+            tap(785,60);
+        }
+    }
+    if (wardrobe) {
+        lw_v5_show(LW_V5_SETTINGS);
+        control(LW_V5_SET_WEATHER);
+        control(LW_V5_WEATHER_AUTO);
+        control(LW_V5_CANCEL);
+        lw_weather_snapshot_t reading = {.valid=true, .online=true, .status=LW_WEATHER_READY,
+            .weather_code=0, .temperature_c=7, .wind_gust_kmh=-1, .city="Xiangtan"};
+        v5_host_test_weather(reading);
+        lw_v5_show(LW_V5_HOME);
+        for (unsigned i = 0; i < 160 && !lw_v51_room_winter_visible(); ++i) {
+            v5_host_test_advance(100);
+            wait_for_asset_worker(4);
+        }
+        expect(lw_v51_room_winter_visible(), "fresh automatic cold sunny weather also selects knits");
+        reading.temperature_c = 18;
+        v5_host_test_weather(reading);
+        v5_host_test_advance(2400);
+        expect(!lw_v51_room_winter_visible() && lw_v51_room_has_pair(),
+               "fresh mild temperature restores normal actors");
+    }
+}
+
+static void check_lounge_wardrobe(const char *root, const char *out)
+{
+    if (!has_card_file(root, "weather/room-wardrobe-lounge.lww")) return;
+    const bool film = getenv("LW_LOUNGE_CAPTURE") != NULL;
+    const bool malformed = getenv("LW_LOUNGE_CORRUPT_FIXTURE") != NULL;
+    lw_v5_show(LW_V5_SETTINGS);
+    control(LW_V5_SET_WEATHER);
+    control(LW_V5_WEATHER_AUTO);
+    control(LW_V5_CANCEL);
+    lw_weather_snapshot_t reading = {.valid=true, .online=true, .status=LW_WEATHER_READY,
+        .weather_code=0, .temperature_c=12, .wind_gust_kmh=-1, .city="Xiangtan"};
+    v5_host_test_weather(reading);
+    set_home_time(10, 30);
+    lw_v5_show(LW_V5_HOME);
+    unsigned seen = 0, count = 0;
+    for (unsigned i=0, shots=0; i<200u; ++i) {
+        wait_for_asset_worker(4);
+        v5_host_test_advance(40);
+        if (lw_v51_room_outfit() != LW_OUTFIT_LOUNGE) continue;
+        count = lw_v51_room_winter_frame_count();
+        seen |= 1u << lw_v51_room_winter_frame();
+        if (film && shots<83u) {
+            char name[48];
+            snprintf(name, sizeof(name), "lounge-room-%04u", shots++);
+            screenshot(out, name);
+        }
+        if ((!film || shots==83u) && seen == ((1u << count) - 1u)) break;
+    }
+    if (malformed) {
+        expect(seen==0u && lw_v51_room_has_pair(), "invalid optional lounge never hides the valid pair");
+        return;
+    }
+    expect((count==15u || count==16u) && seen==((1u << count)-1u) &&
+           lw_v51_room_has_pair(), "cool live weather selects the complete paired lounge animation");
+    screenshot(out, "lounge-room");
+    v5_host_test_clock((lw_date_t){2026,11,29},22,10,true);
+    lw_v5_show(LW_V5_NIGHT);
+    for (unsigned i=0; i<150u; ++i) {
+        wait_for_asset_worker(4);
+        v5_host_test_advance(40);
+        if (lw_v51_room_outfit()==LW_OUTFIT_LOUNGE && lw_v51_room_pair_relit()) break;
+    }
+    expect(lw_v51_room_outfit()==LW_OUTFIT_LOUNGE && lw_v51_room_pair_relit(),
+           "lounge pair is relit in the real night room");
+    if (film) for (unsigned i=0; i<58u; ++i) {
+        char name[48];
+        snprintf(name, sizeof(name), "lounge-room-night-%04u", i);
+        wait_for_asset_worker(4);
+        v5_host_test_advance(40);
+        screenshot(out, name);
+    }
+    screenshot(out, "lounge-room-night");
+    reading.temperature_c = 26;
+    v5_host_test_weather(reading);
+    v5_host_test_advance(2400);
+    expect(lw_v51_room_outfit()==LW_OUTFIT_BASE && lw_v51_room_has_pair(),
+           "hot weather restores the complete original pair rather than leaving duplicate actors");
+}
+
+int v52_host_weather_test(const char *root, const char *out)
+{
+    check_weather_effect_clock();
+    check_gust_clock();
+    expect(glyphs_available(&lw_font_device_22, "天气设置：晴天多云阴天雨天雷雨，TF 卡 Wi-Fi 备份") &&
+           glyphs_available(&lw_font_device_18, "已开启 · 已保存 · 无记录 · 保存失败 · 无 TF 卡") &&
+           glyphs_available(&lw_font_device_18, "自动模式会使用公网 IP 确定大致位置，获取 Open-Meteo 天气。"),
+           "device fonts cover CJK labels and ASCII via base font fallback");
+    if (lw_v51_gift_active()) {
+        tap(935, 51);
+        v5_host_test_advance(500);
+    }
+    set_home_time(10, 30);
+    lw_env_state_t *world = lw_environment_shared();
+    lw_v5_show(LW_V5_SETTINGS);
+    if (getenv("LW_UI_MOTION_CAPTURE") != NULL) {
+        motion_capture(out, 8);
+        motion_capture_tap(out, LW_V5_SET_WEATHER);
+        motion_capture_tap(out, LW_V5_WEATHER_RAIN);
+        motion_capture_tap(out, LW_V5_WEATHER_STORM);
+        motion_capture_tap(out, LW_V5_WEATHER_CLEAR);
+        motion_capture_tap(out, LW_V5_CANCEL);
+    }
+    expect(lw_v5_control(LW_V5_SET_WEATHER) != NULL, "settings exposes weather");
+    expect(!lw_weather_is_enabled(), "no IP lookup before opting in");
+    control(LW_V5_SET_WEATHER);
+    expect(has_label(lw_v5_root(), "自动天气") && has_label(lw_v5_root(), "雷雨"),
+           "weather dialog renders automatic and fixed choices");
+    const void *icons[6] = {0};
+    for (unsigned i = 0; i < 6; ++i) {
+        lv_obj_t *card = lw_v5_control(LW_V5_WEATHER_AUTO + i);
+        lv_obj_t *icon = card ? lv_obj_get_child(card, 2) : NULL;
+        icons[i] = icon && lv_obj_check_type(icon, &lv_image_class) ? lv_image_get_src(icon) : NULL;
+        bool distinct = icons[i] != NULL;
+        for (unsigned j = 0; j < i; ++j) distinct &= icons[i] != icons[j];
+        expect(distinct, "every weather card renders a unique image");
+        expect(card && lv_obj_has_state(card, LV_STATE_CHECKED) == (i == 1), "only fixed sunny is selected at startup");
+    }
+    v5_host_test_advance(180);
+    screenshot(out, "weather-settings");
+    control(LW_V5_WEATHER_CLOUDY);
+    lv_obj_t *cloudy = lw_v5_control(LW_V5_WEATHER_CLOUDY);
+    lv_obj_t *cloud = lv_obj_get_child(cloudy, 2);
+    expect(lv_obj_has_state(cloudy, LV_STATE_CHECKED) &&
+           !lv_obj_has_state(lw_v5_control(LW_V5_WEATHER_CLEAR), LV_STATE_CHECKED) &&
+           lv_obj_get_style_translate_y(cloud, 0) < 0, "selection stays in the sheet and the icon has live motion");
+    (void)lv_obj_send_event(lw_v5_control(LW_V5_WEATHER_AUTO), LV_EVENT_CLICKED, NULL);
+    expect(lv_obj_get_style_translate_y(cloud, 0) == 0 &&
+           !lv_anim_get(cloud, NULL), "rapid reselection cancels the old icon animation");
+    v5_host_test_advance(180);
+    screenshot(out, "weather-settings-auto");
+    control(LW_V5_CANCEL);
+    v5_host_test_weather((lw_weather_snapshot_t){.status = LW_WEATHER_WAIT_NETWORK});
+    v5_host_test_advance(1100);
+    expect(lw_weather_is_enabled() && world->sky == LW_ENV_SKY_UNKNOWN &&
+           world->art == LW_ENV_ART_OVERCAST && has_label(lw_v5_root(), "自动：请连接 Wi-Fi"),
+           "opted-in automatic weather waits for Wi-Fi without inventing real data");
+
+    lw_weather_snapshot_t observation = {.valid=true, .online=true, .status=LW_WEATHER_READY,
+        .weather_code=63, .temperature_c=12, .wind_direction_deg=190, .wind_gust_kmh=-1,
+        .precipitation_mm=2, .city="Xiangtan"};
+    v5_host_test_weather(observation);
+    v5_host_test_advance(1100);
+    expect(world->art == LW_ENV_ART_RAIN && world->wind_dir_deg == 190 &&
+           has_label(lw_v5_root(), "Xiangtan · 雨天  12 C"), "fresh observation becomes shared weather");
+
+    expect(glyphs_available(&lw_font_device_22, "温度单位音乐自动播放庭院音效天气动画完整轻量开启关闭") &&
+           glyphs_available(&lw_font_device_18, "风动、雨和天气细节风声、雨声和雷声不影响手动播放用于自动天气"),
+           "more settings labels have actual CJK glyphs");
+    screenshot(out, "settings-with-icons");
+    control(LW_V5_SET_MORE);
+    v5_host_test_advance(200);
+    expect(has_label(lw_v5_root(), "更多设置") && has_label(lw_v5_root(), "完整"),
+           "more settings displays the unchanged full-quality defaults");
+    control(LW_V5_MORE_EFFECTS);
+    control(LW_V5_MORE_AMBIENCE);
+    control(LW_V5_MORE_MUSIC);
+    control(LW_V5_MORE_TEMPERATURE);
+    expect(world->quality == LW_ENV_QUALITY_REDUCED && has_label(lw_v5_root(), "轻量") &&
+           has_label(lw_v5_root(), "Xiangtan · 雨天  54 F"),
+           "weather detail and displayed Fahrenheit apply without changing the weather");
+    const lw_v5_control_t more_ids[] = {LW_V5_MORE_EFFECTS, LW_V5_MORE_AMBIENCE, LW_V5_MORE_MUSIC,
+                                       LW_V5_MORE_TEMPERATURE};
+    for (unsigned i = 0; i < sizeof(more_ids) / sizeof(more_ids[0]); ++i)
+        expect(lv_obj_has_state(lw_v5_control(more_ids[i]), LV_STATE_CHECKED), "additional option is active");
+    screenshot(out, "more-settings");
+    expect(v5_host_restart(root), "restart with optional settings saved");
+    lw_v5_show(LW_V5_SETTINGS);
+    control(LW_V5_SET_MORE);
+    expect(world->quality == LW_ENV_QUALITY_REDUCED && has_label(lw_v5_root(), "轻量"),
+           "rendering detail survives restart");
+    for (unsigned i = 0; i < sizeof(more_ids) / sizeof(more_ids[0]); ++i) {
+        expect(lv_obj_has_state(lw_v5_control(more_ids[i]), LV_STATE_CHECKED), "extra preference survives restart");
+        control(more_ids[i]);
+    }
+    control(LW_V5_CANCEL);
+    expect(world->quality == LW_ENV_QUALITY_FULL &&
+           has_label(lw_v5_root(), "Xiangtan · 雨天  12 C"),
+           "default visual detail and Celsius can be restored");
+
+    control(LW_V5_SET_WEATHER);
+    control(LW_V5_WEATHER_STORM);
+    control(LW_V5_CANCEL);
+    observation.weather_code = 0;
+    v5_host_test_weather(observation);
+    v5_host_test_advance(1200);
+    expect(!lw_weather_is_enabled() && world->art == LW_ENV_ART_STORM &&
+           world->wind_dir_deg == LW_ENV_DIR_UNKNOWN, "fixed weather ignores a later observation");
+    expect(v5_host_restart(root) && !lw_weather_is_enabled() && world->art == LW_ENV_ART_STORM,
+           "fixed weather survives a restart");
+
+    if (root != NULL) {
+        set_home_time(10, 30);
+        if (has_card_file(root, "weather/room-storm-day.lwr")) {
+            for (unsigned i = 0; i < 40 && lw_v52_effects_sample().art != LW_ENV_ART_STORM; ++i) {
+                v5_host_test_advance(300);
+                wait_for_asset_worker(15);
+            }
+            expect(lw_v5_page() == LW_V5_HOME && lw_v51_room_has_weather_scene(),
+                   "room replaces the daylight fallback with an asynchronously loaded storm plate");
+            if (has_card_file(root, "weather/room-glass-rain.lwfa")) {
+                for (unsigned i = 0; i < 50 && lw_v52_effects_glass_steps() < 2; ++i) {
+                    v5_host_test_advance(120);
+                    wait_for_asset_worker(20);
+                }
+                expect(lw_v52_effects_glass_steps() >= 2,
+                       "weather room advances the independent physical glass-water model");
+            }
+            const unsigned initial_steps = lw_v52_effects_glass_steps();
+            bool trails = false;
+            for (unsigned i = 0; i < 90; ++i) {
+                v5_host_test_advance(40);
+                trails |= lw_v52_effects_glass_sample().trails > 0;
+            }
+            const lw_v52_glass_sample_t physical = lw_v52_effects_glass_sample();
+            expect(lw_v52_effects_glass_steps() > initial_steps + 45 &&
+                   physical.beads > 4 && physical.right > 0 && physical.merges > 0 &&
+                   physical.glides > 20 && trails && lw_v52_effects_loop_count() == 0,
+                   "rain coalesces, slides, and leaves trails without a canned glass clip");
+            screenshot(out, "weather-room-storm");
+            if (getenv("LW_GLASS_PHYSICS_CAPTURE")) motion_capture(out, 185);
+            tap(161, 102);
+            v5_host_test_advance(500);
+            const lw_v52_glass_sample_t opened = lw_v52_effects_glass_sample();
+            expect(lw_v51_room_window_fraction() == 1024 && opened.right == 0 && opened.beads > 0,
+                   "the open right sash sheds glass beads while the fixed left glass remains wet");
+            if (getenv("LW_GLASS_PHYSICS_CAPTURE")) motion_capture(out, 100);
+            tap(161, 102);
+            v5_host_test_advance(520);
+        }
+    }
+    const bool full_storm = has_card_file(root, "weather/room-storm-day.lwr");
+    const lw_v52_effects_sample_t room_fx = lw_v52_effects_sample();
+    expect((!full_storm || room_fx.active) && room_fx.art == (full_storm ? LW_ENV_ART_STORM : LW_ENV_ART_CLEAR),
+           "room effects name the committed storm or legacy clear plate, not the requested artwork");
+    if (!full_storm)
+        expect(room_fx.drops == 0 && !room_fx.flash, "a legacy clear room does not render phantom storm effects");
+    check_blank_weather();
+    if (root != NULL && has_card_file(root, "courtyard-day.lwr")) {
+        const bool yard_has_storm = has_card_file(root, "weather/courtyard-storm-day.lwr");
+        lw_v5_show(LW_V5_COURTYARD);
+        for (unsigned i = 0; i < (yard_has_storm ? 55u : 20u) && !lw_v51_courtyard_sheltered(); ++i) {
+            v5_host_test_advance(160);
+            wait_for_asset_worker(15);
+        }
+        expect(lw_v5_page() == LW_V5_COURTYARD && lw_v51_courtyard_sheltered() == yard_has_storm,
+               "the yard shelters pets only on the loaded wet painting");
+        const lw_v52_effects_sample_t yard_fx = lw_v52_effects_sample();
+        expect(yard_fx.active && yard_fx.art == (yard_has_storm ? LW_ENV_ART_STORM : LW_ENV_ART_CLEAR) &&
+               (yard_has_storm || (yard_fx.drops == 0 && !yard_fx.flash)),
+               "the displayed yard, rain particles and flash agree even on a legacy card");
+        if (yard_has_storm && has_card_file(root, "weather/rain.lwfa")) {
+            unsigned head_mask = 0;
+            for (unsigned i = 0; i < 100 && head_mask != 3u; ++i) {
+                v5_host_test_advance(100);
+                wait_for_asset_worker(3);
+                head_mask |= lw_v51_courtyard_rain_head_mask();
+            }
+            expect(head_mask == 3u, "both authored umbrella faces animate on the exact storm backdrop");
+        }
+        screenshot(out, "weather-courtyard-storm");
+        tap(82, 567);
+
+        if (has_card_file(root, "weather/shelter-day.lwfa")) {
+            lw_v5_show(LW_V5_SETTINGS);
+            control(LW_V5_SET_WEATHER);
+            control(LW_V5_WEATHER_RAIN);
+            control(LW_V5_CANCEL);
+            lw_v5_show(LW_V5_HOME);
+            lw_v5_show(LW_V5_COURTYARD);
+            bool approaching = false;
+            for (unsigned i = 0; i < 120 && lw_v51_courtyard_shelter_frames() < 3u; ++i) {
+                v5_host_test_advance(100);
+                wait_for_asset_worker(14);
+                approaching |= lw_v51_courtyard_approaching_shelter();
+            }
+            expect(approaching && lw_v51_courtyard_sheltered(),
+                   "rain pets approach the bench before the wet painting replaces them");
+            expect(lw_v51_courtyard_shelter_frames() >= 3u && lw_v51_courtyard_rain_head_mask() == 0u,
+                   "the baked day-rain plate uses the real Meowa shelter loop without mismatching face overlays");
+            screenshot(out, "weather-courtyard-shelter-day");
+            tap(82, 567);
+        }
+    }
+    lw_v5_show(LW_V5_SETTINGS);
+    control(LW_V5_SET_WEATHER);
+    control(LW_V5_WEATHER_AUTO);
+    control(LW_V5_CANCEL);
+    observation.weather_code = 73;
+    v5_host_test_weather(observation);
+    v5_host_test_advance(1100);
+    expect(world->sky == LW_ENV_SKY_SNOW && world->art == LW_ENV_ART_OVERCAST &&
+           has_label(lw_v5_root(), "Xiangtan · 下雪  12 C"), "snow is named without inventing snow artwork");
+    observation.stale = true;
+    v5_host_test_weather(observation);
+    v5_host_test_advance(1200);
+    expect(world->sky == LW_ENV_SKY_UNKNOWN && world->art == LW_ENV_ART_OVERCAST,
+           "expired observations fall back to a neutral scene");
+    expect(v5_host_restart(root) && lw_weather_is_enabled(), "automatic opt-in survives a restart");
+    check_live_courtyard_weather(root, out);
+
+    lw_v5_show(LW_V5_SETTINGS);
+    lv_obj_t *backup_switch = lw_v5_control(LW_V5_WIFI_BACKUP_SWITCH);
+    const unsigned requests = v5_host_test_backup_requests();
+    expect(backup_switch && !lv_obj_has_state(backup_switch, LV_STATE_CHECKED) &&
+           has_label(lw_v5_root(), "未开启"), "TF switch defaults to off on the settings page");
+    screenshot(out, "wifi-backup-settings-off");
+
+    control(LW_V5_WIFI_BACKUP);
+    expect(has_label(lw_v5_root(), "密码以明文储存，拿到卡的人可以查看。") &&
+           lw_v5_control(LW_V5_WIFI_BACKUP_TOGGLE) == NULL,
+           "the separate details entry explains plaintext without initiating consent");
+    control(LW_V5_CANCEL);
+
+    control(LW_V5_WIFI_BACKUP_SWITCH);
+    expect(has_label(lw_v5_root(), "密码以明文储存，拿到卡的人可以查看。") &&
+           !lv_obj_has_state(backup_switch, LV_STATE_CHECKED) &&
+           requests == v5_host_test_backup_requests(), "opening the consent sheet does not opt in");
+    control(LW_V5_CANCEL);
+    expect(requests == v5_host_test_backup_requests(), "cancel does not queue a password write");
+
+    control(LW_V5_WIFI_BACKUP_SWITCH);
+    v5_host_test_backup_next(LW_PERSIST_PENDING);
+    control(LW_V5_WIFI_BACKUP_TOGGLE);
+    expect(has_label(lw_v5_root(), "机身：已保存    TF 卡：保存中") &&
+           lv_obj_has_state(backup_switch, LV_STATE_DISABLED) &&
+           !lv_obj_has_state(backup_switch, LV_STATE_CHECKED) &&
+           lv_obj_has_state(lw_v5_control(LW_V5_WIFI_BACKUP_TOGGLE), LV_STATE_DISABLED) &&
+           requests + 1 == v5_host_test_backup_requests(),
+           "queued card write locks both controls without claiming success");
+    control(LW_V5_CANCEL);
+    control(LW_V5_WIFI_BACKUP_SWITCH);
+    expect(requests + 1 == v5_host_test_backup_requests() &&
+           has_label(lw_v5_root(), "保存中"), "pending row ignores a second tap after the sheet closes");
+
+    v5_host_test_backup_result(LW_PERSIST_NO_CARD);
+    v5_host_test_advance(1100);
+    expect(has_label(lw_v5_root(), "无 TF 卡") &&
+           !lv_obj_has_state(backup_switch, LV_STATE_CHECKED), "missing card is visible directly on the row");
+    v5_host_test_backup_result(LW_PERSIST_FAILED);
+    v5_host_test_advance(1100);
+    expect(has_label(lw_v5_root(), "保存失败") &&
+           !lv_obj_has_state(backup_switch, LV_STATE_CHECKED), "failed opt-in does not move the switch");
+    control(LW_V5_WIFI_BACKUP);
+    expect(has_label(lw_v5_root(), "机身：已保存    TF 卡：保存失败"),
+           "card failure does not masquerade as a successful backup or an NVS failure");
+    control(LW_V5_CANCEL);
+
+    v5_host_test_backup_result(LW_PERSIST_EMPTY);
+    v5_host_test_advance(1100);
+    control(LW_V5_WIFI_BACKUP_SWITCH);
+    control(LW_V5_WIFI_BACKUP_TOGGLE);
+    expect(lv_obj_has_state(backup_switch, LV_STATE_CHECKED) &&
+           has_label(lw_v5_root(), "备份已开启") &&
+           has_label(lw_v5_root(), "机身：已保存    TF 卡：已保存"),
+           "confirmed option displays the active switch and a successful card write separately");
+    control(LW_V5_CANCEL);
+    v5_host_test_advance(250);
+    screenshot(out, "wifi-backup-settings-on");
+    v5_host_test_backup_next(LW_PERSIST_FAILED);
+    control(LW_V5_WIFI_BACKUP_SWITCH);
+    expect(lv_obj_has_state(backup_switch, LV_STATE_CHECKED) &&
+           has_label(lw_v5_root(), "保存失败"), "failed disable retains the active switch and surfaces the error");
+    v5_host_test_backup_result(LW_PERSIST_EMPTY);
+    control(LW_V5_WIFI_BACKUP_SWITCH);
+    expect(!lv_obj_has_state(backup_switch, LV_STATE_CHECKED) &&
+           has_label(lw_v5_root(), "未开启") &&
+           lw_v5_control(LW_V5_CANCEL) == NULL, "settings switch disables backup directly");
+    check_moving_lamps(root, out);
+    check_cat_bed_state(root, out);
+    check_room_weather_replacement(root, out);
+    check_snow_and_life(root, out);
+    check_lounge_wardrobe(root, out);
+    check_plain_room_lighting(out);
+    printf("V5.2 native weather: %u checks, %u failures\n", s_checks, s_failures);
     return s_failures ? 1 : 0;
 }

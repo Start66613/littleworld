@@ -15,6 +15,9 @@ typedef struct lw_sprite lw_sprite_t;
  * Clip arrays are borrowed, must live until replaced or the object is deleted. */
 lw_sprite_t *lw_sprite_create(lv_obj_t *parent, int anchor_x, int anchor_y, uint16_t scale_256);
 lv_obj_t *lw_sprite_object(lw_sprite_t *sprite);
+/* Borrow the current untransformed frame and its scene origin. It remains
+ * valid until the next play/seek or destruction. */
+const lv_image_dsc_t *lw_sprite_frame_source(lw_sprite_t *sprite, int *x, int *y);
 bool lw_sprite_play(lw_sprite_t *sprite, const lw_clip_t *clip);
 /* Queue a clip's first frame for a background read.
  *

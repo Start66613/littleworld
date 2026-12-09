@@ -2,12 +2,13 @@
 #pragma once
 
 #include "lw_ui_clock.h"
+#include "lw_v52_wardrobe.h"
 #include "lvgl.h"
 
 typedef enum {
     LW_V51_ROOM_ALBUM, LW_V51_ROOM_MEMOIR, LW_V51_ROOM_LETTER, LW_V51_ROOM_REMINDERS,
     LW_V51_ROOM_CLOCK, LW_V51_ROOM_NIGHT, LW_V51_ROOM_CONTROL, LW_V51_ROOM_SETTINGS,
-    LW_V51_ROOM_TOUCH, LW_V51_ROOM_COURTYARD
+    LW_V51_ROOM_TOUCH, LW_V51_ROOM_COURTYARD, LW_V51_ROOM_DIARY
 } lw_v51_room_action_t;
 
 typedef enum {
@@ -20,22 +21,44 @@ void lw_v51_room_set_fallback_root(const char *root);
 bool lw_v51_room_mount(lv_obj_t *parent, const char *resource_root, bool courtyard_available,
                        void (*action)(lw_v51_room_action_t));
 void lw_v51_room_tick(const lw_ui_clock_t *clock, bool night);
+void lw_v51_room_set_lamp_warm(bool warm);
 void lw_v51_room_pause(bool pause);
 void lw_v51_room_unmount(void);
 void lw_v51_room_shutdown(void);
 
 /* Unbind the borrowed photo before dropping the shared photo-service buffer. */
 void lw_v51_room_photo(const lv_image_dsc_t *photo);
+/* Rendered photo area in the room canvas, excluding the frame border. */
 void lw_v51_room_clock_style(lw_v51_glass_style_t style);
 void lw_v51_room_set_dock(bool visible);
 bool lw_v51_room_dock_visible(void);
+/* A separating observation: visible preview does not imply a committed open. */
+bool lw_v51_room_dock_position(int *translate_y);
 bool lw_v51_room_has_pair(void);
 bool lw_v51_room_has_full_scene(void);
 const char *lw_v51_room_reaction_asset(void);
 unsigned lw_v51_room_pair_frame(void);
+bool lw_v51_room_pair_relit(void);
 uint32_t lw_v51_room_pair_holds(void);
 
 /* Geometry of one room entry, for callers that need a real widget to point at
  * (the native test taps a control's centre). The returned object is invisible
  * and not clickable: touches still land on the room itself. */
 lv_obj_t *lw_v51_room_control(lw_v51_room_action_t action);
+
+/* Native simulator diagnostic: visible backdrop is from the weather pack. */
+bool lw_v51_room_has_weather_scene(void);
+unsigned lw_v51_room_window_fraction(void);
+void lw_v51_room_life_react(void);
+/* Foot contact of the visible roaming pet; false on cards without its clip. */
+bool lw_v51_room_pet_position(int *x, int *y);
+bool lw_v51_room_pet_has_normal_map(void);
+bool lw_v51_room_cat_napping(void);
+int lw_v51_room_cat_bed_motion(void);
+
+/* Native diagnostics for the optional seated winter clip. */
+lw_outfit_t lw_v51_room_outfit(void);
+bool lw_v51_room_winter_visible(void);
+unsigned lw_v51_room_winter_frame(void);
+unsigned lw_v51_room_winter_frame_count(void);
+unsigned lw_v51_room_winter_blink(unsigned role);

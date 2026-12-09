@@ -41,13 +41,16 @@ Exit codes: 0 fully converted, 1 refused or partial without --allow-partial,
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import re
 import struct
 import sys
 import zipfile
+import zlib
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
+from typing import Iterator
 
 # ---------------------------------------------------------------------------
 # Device limits. These mirror firmware/components/lw_content/include/lw_content.h
@@ -81,7 +84,13 @@ FIXED_JSON = (
 )
 MAX_ENTRIES = 89
 MAX_ARCHIVE = 64 * 1024 * 1024
+# Mirrors studio/shared/model.ts LIMITS; tests validate both definitions.
 MAX_JSON = 4 * 1024 * 1024
+MAX_MEDIA = 40 * 1024 * 1024
+MAX_MEDIA_FILE = 10 * 1024 * 1024
+READ_CHUNK = 64 * 1024
+MEDIA_PATH = re.compile(r"assets/[a-f0-9-]{36}/(?:original\.(?:png|jpg|webp)|preview\.png)")
+OPTIONAL_JSON = ("reminders.json", "home.json")
 
 # Photo paths become .lwph on the card: the firmware only ever sees a name it can
 # hand to the loader, and the original PNG stays on the computer.
@@ -140,30 +149,70 @@ def open_archive(path: Path) -> zipfile.ZipFile:
         archive = zipfile.ZipFile(path)
     except zipfile.BadZipFile as exc:
         raise ConversionError(f"not a ZIP archive: {exc}") from exc
-    names = archive.namelist()
-    if len(names) > MAX_ENTRIES:
-        raise ConversionError(f"{len(names)} entries, over the {MAX_ENTRIES} limit")
-    if len(set(names)) != len(names):
-        raise ConversionError("archive contains duplicate entry names")
-    for name in names:
-        # A path that escapes the archive would let a malicious project write
-        # outside the extraction root; the device never sees paths like this.
-        pure = PurePosixPath(name)
-        if pure.is_absolute() or any(part in ("..", "") for part in pure.parts):
-            raise ConversionError(f"unsafe archive path: {name!r}")
-        if "\\" in name:
-            raise ConversionError(f"backslash in archive path: {name!r}")
-    for required in FIXED_JSON:
-        if required not in names:
-            raise ConversionError(f"archive is missing {required}")
+    try:
+        preflight_entries(archive)
+    except BaseException:
+        archive.close()
+        raise
     return archive
 
 
+def preflight_entries(archive: zipfile.ZipFile) -> None:
+    infos = archive.infolist()
+    if len(infos) > MAX_ENTRIES:
+        raise ConversionError(f"{len(infos)} entries, over the {MAX_ENTRIES} limit")
+    names: set[str] = set()
+    json_bytes = media_bytes = 0
+    for info in infos:
+        name = info.filename
+        if name in names:
+            raise ConversionError(f"archive contains duplicate entry name: {name!r}")
+        names.add(name)
+        is_json = name in FIXED_JSON or name in OPTIONAL_JSON
+        if not is_json and MEDIA_PATH.fullmatch(name) is None:
+            raise ConversionError(f"unsupported or unsafe archive path: {name!r}")
+        if info.flag_bits & 1 or info.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
+            raise ConversionError(f"unsupported ZIP method for {name!r}")
+        limit = MAX_JSON if is_json else MAX_MEDIA_FILE
+        if not 0 <= info.file_size <= limit:
+            raise ConversionError(f"{name} is {info.file_size} B, over its {limit} B limit")
+        if is_json:
+            json_bytes += info.file_size
+        else:
+            media_bytes += info.file_size
+    if json_bytes > MAX_JSON:
+        raise ConversionError(f"combined JSON exceeds its {MAX_JSON} B limit")
+    if media_bytes > MAX_MEDIA:
+        raise ConversionError(f"combined media exceeds its {MAX_MEDIA} B limit")
+    for required in FIXED_JSON:
+        if required not in names:
+            raise ConversionError(f"archive is missing {required}")
+
+
+def member_chunks(archive: zipfile.ZipFile, info: zipfile.ZipInfo, limit: int) -> Iterator[bytes]:
+    if not 0 <= info.file_size <= limit:
+        raise ConversionError(f"{info.filename} exceeds its {limit} B limit")
+    total = 0
+    try:
+        with archive.open(info) as stream:
+            while chunk := stream.read(READ_CHUNK):
+                total += len(chunk)
+                if total > info.file_size or total > limit:
+                    raise ConversionError(f"{info.filename} expanded beyond its declared size")
+                yield chunk
+    except (OSError, EOFError, zipfile.BadZipFile, RuntimeError, zlib.error) as exc:
+        raise ConversionError(f"could not read {info.filename}: {exc}") from exc
+    if total != info.file_size:
+        raise ConversionError(f"{info.filename} finished before its declared size")
+
+
+def read_media(archive: zipfile.ZipFile, name: str) -> bytes:
+    """Materialize only a bounded photo for the Pillow encoder."""
+    return b"".join(member_chunks(archive, archive.getinfo(name), MAX_MEDIA_FILE))
+
+
 def read_json(archive: zipfile.ZipFile, name: str) -> object:
-    info = archive.getinfo(name)
-    if info.file_size > MAX_JSON:
-        raise ConversionError(f"{name} is {info.file_size} B, over the 4 MiB JSON limit")
-    raw = archive.read(name)
+    raw = b"".join(member_chunks(archive, archive.getinfo(name), MAX_JSON))
     try:
         text = raw.decode("utf-8")
     except UnicodeDecodeError as exc:
@@ -253,10 +302,9 @@ def validate_resources(archive: zipfile.ZipFile, resources: list, report: Report
     So the check happens here, at the boundary, where the message can be
     specific.
     """
-    import hashlib
-
     supported = {"image/png", "image/jpeg", "image/webp"}
     names = set(archive.namelist())
+    seen: set[str] = set()
     for index, entry in enumerate(resources):
         item = require_object(entry, f"resources[{index}]")
         what = f"resources[{index}]"
@@ -267,21 +315,25 @@ def validate_resources(archive: zipfile.ZipFile, resources: list, report: Report
                 f"{what}.mime is {mime!r}; the device only accepts PNG/JPEG/WebP-derived "
                 "photos, and SVG or anything else has no decoder"
             )
-        if path not in names:
-            raise ConversionError(f"{what}.path {path!r} is not in the archive")
-        data = archive.read(path)
+        if MEDIA_PATH.fullmatch(path) is None or path not in names:
+            raise ConversionError(f"{what}.path {path!r} is not a media entry in the archive")
+        if path in seen:
+            raise ConversionError(f"{what}.path {path!r} is declared more than once")
+        seen.add(path)
+        info = archive.getinfo(path)
         declared_bytes = item.get("bytes")
-        if isinstance(declared_bytes, int) and declared_bytes != len(data):
+        if isinstance(declared_bytes, int) and declared_bytes != info.file_size:
             raise ConversionError(
-                f"{what}.bytes says {declared_bytes} but the entry is {len(data)} B"
+                f"{what}.bytes says {declared_bytes} but the entry is {info.file_size} B"
             )
-        declared_hash = item.get("sha256")
-        if isinstance(declared_hash, str) and declared_hash:
-            actual = hashlib.sha256(data).hexdigest()
-            if actual != declared_hash.lower():
-                raise ConversionError(f"{what}.sha256 does not match the entry")
         if item.get("role") not in ("original", "preview"):
             raise ConversionError(f"{what}.role is {item.get('role')!r}, expected original or preview")
+        hash_state = hashlib.sha256()
+        for chunk in member_chunks(archive, info, MAX_MEDIA_FILE):
+            hash_state.update(chunk)
+        declared_hash = item.get("sha256")
+        if isinstance(declared_hash, str) and declared_hash and hash_state.hexdigest() != declared_hash.lower():
+            raise ConversionError(f"{what}.sha256 does not match the entry")
     report.mapped.append(f"resources.json: {len(resources)} media entries verified "
                          "(mime, size, sha256) and then dropped")
 

@@ -100,25 +100,9 @@ if ((Get-FileHash $pinned).Hash -ne (Get-FileHash $lock).Hash) {
 }
 Assert-WifiProfile
 
-$originalMacro = '(?m)^#define MEM_ALLOC\(x\)[ \t]+heap_caps_aligned_alloc\(64, \(x\), MALLOC_CAP_INTERNAL \| MALLOC_CAP_DMA \| MALLOC_CAP_8BIT\)(?=\r?$)'
-$source = [IO.File]::ReadAllText($wrapper)
-if ([regex]::Matches($source, $originalMacro).Count -ne 1) {
-    throw 'Pinned ESP-Hosted DMA allocator has changed. Recheck the documented PSRAM patch.'
-}
 Copy-Item -LiteralPath $wrapper -Destination $upstream -Force
-$replacement = @'
-/* The ESP32-P4 SDMMC controller can DMA to supported external RAM. */
-static inline void *hosted_mem_alloc(size_t size)
-{
-    void *memory = heap_caps_aligned_alloc(64, size, MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA | MALLOC_CAP_8BIT);
-    if (memory == NULL) {
-        memory = heap_caps_aligned_alloc(64, size, MALLOC_CAP_SPIRAM | MALLOC_CAP_DMA | MALLOC_CAP_8BIT);
-    }
-    return memory;
-}
-#define MEM_ALLOC(x)                     hosted_mem_alloc(x)
-'@
-[IO.File]::WriteAllText($wrapper, [regex]::Replace($source, $originalMacro, $replacement))
+python (Join-Path $PSScriptRoot 'patch_hosted_allocator.py') $wrapper
+if ($LASTEXITCODE -ne 0) { throw "Pinned ESP-Hosted allocator patch failed ($LASTEXITCODE)." }
 
 cmake --build $BuildDir --parallel $Jobs
 if ($LASTEXITCODE -ne 0) { throw "ESP-IDF Wi-Fi build failed ($LASTEXITCODE)." }

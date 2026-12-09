@@ -220,6 +220,7 @@ static void resolve_art(lw_env_state_t *env, const lw_env_weather_input_t *in,
         /* OFF and MANUAL both render what the user chose. The difference is
          * that OFF never lets the weather service reach the network. */
         art = settings->manual_art;
+        if (settings->manual_snow) { sky = LW_ENV_SKY_SNOW; art = LW_ENV_ART_OVERCAST; }
         if (art >= LW_ENV_ART_COUNT) art = LW_ENV_ART_OVERCAST;
     }
 
@@ -263,11 +264,12 @@ void lw_env_step(lw_env_state_t *env, const lw_env_weather_input_t *in,
     /* A real observation can only ever push things further than the art
      * baseline, never back towards calm: a sunny sky with 70 km/h wind must
      * still show strong wind. */
+    if (!observed) env->wind_dir_deg = LW_ENV_DIR_UNKNOWN;
     if (observed) {
         const uint16_t observed_wind = from_float(in->wind_kmh, WIND_FULL_KMH);
         const uint16_t observed_rain = from_float(in->precipitation_mm, RAIN_FULL_MM);
         if (observed_wind > wind) wind = observed_wind;
-        if (observed_rain > rain) rain = observed_rain;
+        if (env->art >= LW_ENV_ART_RAIN && observed_rain > rain) rain = observed_rain;
         if (in->wind_gust_kmh > 0.0f) {
             const uint16_t observed_gust = from_float(in->wind_gust_kmh, WIND_FULL_KMH);
             if (observed_gust > gust) gust = observed_gust;

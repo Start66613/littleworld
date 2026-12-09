@@ -7,6 +7,7 @@
 #include <string.h>
 
 #include "lw_content.h"
+#include "lw_sfx.h"
 #include "lw_ui_clock.h"
 #include "lw_v5.h"
 #include "lw_v5_reminders.h"
@@ -484,6 +485,11 @@ static void save_entry(lv_event_t *event)
                           "提醒已满，请先删除一条" : "保存失败，请重试");
         return;
     }
+    /* A successful new timed reminder gets a quiet one-shot. Don't overlay
+     * it on the separate due chime when the saved reminder can fire now. */
+    if (!s_fields.id && !spec.undated &&
+        (s_reminders.now == LW_V5_REMINDER_NONE || spec.starts_at > s_reminders.now))
+        (void)lw_sfx_play_detail("notify");
     lv_obj_delete(s_editor);
     fill_list();
     sync_alert();

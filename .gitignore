@@ -16,7 +16,6 @@
 # Local tools (fonts are fetched, not vendored)
 /tools/fonts/node_modules/
 /tools/fonts/cache/
-/tools/fonts/package-lock.json
 
 # Logs and simulator intermediate images
 /reports/logs/*.log

@@ -1,13 +1,12 @@
 /* SPDX-License-Identifier: MIT */
 #include "lw_char_pack.h"
+#include "lw_lwfa.h"
 #include <stdio.h>
 #include <string.h>
 #include "lw_assets.h"
 
 #define LW_CHAR_MAX_CLIPS 2u
 #define LW_CHAR_MAX_FRAMES 16u
-#define LW_CHAR_RECORD_BYTES 32u
-#define LW_CHAR_HEADER_BYTES 16u
 
 typedef struct {
     const uint8_t *blob;
@@ -30,12 +29,6 @@ static lw_actor_art_t s_art[2];
 static unsigned s_clips;
 static bool s_ready;
 
-static uint16_t read_u16(const uint8_t *p) { return (uint16_t)(p[0] | (uint16_t)p[1] << 8); }
-static uint32_t read_u32(const uint8_t *p)
-{
-    return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24;
-}
-
 static bool read_frame(void *context, uint16_t frame, uint8_t *pixels, size_t bytes)
 {
     const lw_char_source_t *source = context;
@@ -57,41 +50,33 @@ static int index_of(const char *name)
 bool lw_char_pack_register(const lw_char_pack_blob_t *blob)
 {
     s_ready = false;
-    if (!blob || !blob->data || blob->size < LW_CHAR_HEADER_BYTES) return false;
+    if (!blob || !blob->data) return false;
     const uint8_t *data = blob->data;
-    if (memcmp(data, "LWFA0001", 8) != 0) return false;
-    if (read_u16(data + 8) != 1) return false;
-    unsigned clips = read_u16(data + 10);
-    uint32_t total = read_u32(data + 12);
-    if (clips < 2 || clips > LW_CHAR_MAX_CLIPS) return false;
-    if (total != blob->size) return false;
-    if (blob->size < LW_CHAR_HEADER_BYTES + LW_CHAR_RECORD_BYTES * clips) return false;
+    lwfa_header_t header;
+    if (lwfa_header(data, blob->size, blob->size, LW_CHAR_MAX_CLIPS, &header) != LWFA_OK ||
+        header.records < 2) return false;
+    const unsigned clips = header.records;
 
     s_blob = data;
     s_blob_size = blob->size;
     s_clips = clips;
 
     for (unsigned i = 0; i < clips; i++) {
-        const uint8_t *record = data + LW_CHAR_HEADER_BYTES + i * LW_CHAR_RECORD_BYTES;
+        const uint8_t *record = data + LWFA_HEADER_BYTES + i * LWFA_RECORD_BYTES;
         const char *name = (const char *)record;
         size_t name_len = strnlen(name, 12);
         if (name_len == 0 || name_len >= 12 || name_len >= sizeof(s_names[i])) return false;
-        unsigned frames = read_u16(record + 12);
-        unsigned width = read_u16(record + 14);
-        unsigned height = read_u16(record + 16);
-        int16_t anchor_x = (int16_t)read_u16(record + 18);
-        int16_t anchor_y = (int16_t)read_u16(record + 20);
-        unsigned loop = record[22];
-        unsigned duration = read_u16(record + 24);
-        uint32_t offset = read_u32(record + 28);
+        const lwfa_record_t clip = lwfa_record_read(record);
+        const unsigned frames = clip.frames, width = clip.width, height = clip.height;
+        const unsigned loop = clip.loop, duration = clip.duration;
+        const int anchor_x = clip.anchor_x, anchor_y = clip.anchor_y;
+        const uint32_t offset = clip.offset;
+        uint32_t frame_bytes;
         if (frames == 0 || frames > LW_CHAR_MAX_FRAMES) return false;
         if (width == 0 || height == 0 || width > 1024 || height > 600) return false;
-        if (anchor_x < 0 || anchor_x > (int16_t)width || anchor_y < 0 || anchor_y > (int16_t)height) return false;
-        if (loop > 1 || duration < 20 || duration > 2000) return false;
-        uint64_t frame_bytes = (uint64_t)width * height * 3u;
-        if (frame_bytes == 0 || frame_bytes > 0x7FFFFFFFu) return false;
-        if (offset < LW_CHAR_HEADER_BYTES + LW_CHAR_RECORD_BYTES * clips) return false;
-        if ((uint64_t)offset + frame_bytes * frames > blob->size) return false;
+        if (anchor_x < 0 || anchor_x > (int)width || anchor_y < 0 || anchor_y > (int)height) return false;
+        if (loop > 1 || duration < 20 || duration > 2000 ||
+            lwfa_frame_span(header, clip, &frame_bytes) != LWFA_OK) return false;
 
         memcpy(s_names[i], name, name_len);
         s_names[i][name_len] = '\0';

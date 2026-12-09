@@ -94,6 +94,19 @@ int main(int argc,char **argv)
     lw_file_cache_unborrow(c,ready);
     CHECK("last pin frees invalidated resident bytes",lw_file_cache_stats(c).resident_bytes==0);
 
+    uint32_t crc=0;
+    CHECK("CRC borrow is non-blocking until the worker is done",
+          lw_file_cache_borrow_ready_crc(c,"frames.dat",7*FRAME,FRAME,&crc)==NULL);
+    CHECK("enqueue an exact range CRC on the worker",
+          lw_file_cache_prefetch_crc(c,"frames.dat",7*FRAME,FRAME) && idle(c));
+    reads=lw_file_cache_stats(c).reads;
+    const uint8_t *checked=lw_file_cache_borrow_ready_crc(c,"frames.dat",7*FRAME,FRAME,&crc);
+    CHECK("optional CRC matches standard CRC32 with no foreground I/O",
+          checked && pattern(checked,7) && crc==UINT32_C(0x8d130b07) &&
+          lw_file_cache_stats(c).reads==reads);
+    lw_file_cache_unborrow(c,checked);
+    lw_file_cache_invalidate(c);
+
     /* A phase change detaches the old background but can reuse it while its
      * bytes still fit. Motion reads must be able to evict the old phase. */
     CHECK("two scene phases can be prefetched",

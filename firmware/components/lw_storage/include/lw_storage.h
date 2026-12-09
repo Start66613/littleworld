@@ -11,9 +11,13 @@ typedef struct {
     unsigned pending,loading;
 } lw_file_cache_stats_t;
 /* Existing directory only. Root is caller-selected, not scanned or created.
- * Up to four frame buffers and eight queued read-ahead requests. Pixels use
+ * Bounded slots and queued read-ahead requests. Pixels use
  * PSRAM-only allocation on ESP; allocation failure falls back to uncached I/O. */
 lw_file_cache_t *lw_file_cache_open(const char *root,size_t budget_bytes);
+/* No root probe for a preselected resource root. Use only with prefetch and
+ * borrow_ready from a latency-sensitive owner; reads fail on the worker if
+ * the root does not exist or is no longer mounted. */
+lw_file_cache_t *lw_file_cache_open_async(const char *root,size_t budget_bytes);
 bool lw_file_cache_read(lw_file_cache_t *,const char *relative,uint64_t offset,void *dst,size_t bytes);
 /* Borrow a resident frame instead of copying it out. The pointer stays valid
  * until the matching unborrow; a borrowed entry is never evicted, so the draw
@@ -27,6 +31,13 @@ const uint8_t *lw_file_cache_borrow(lw_file_cache_t *,const char *relative,uint6
 const uint8_t *lw_file_cache_borrow_ready(lw_file_cache_t *,const char *relative,uint64_t offset,size_t bytes);
 void lw_file_cache_unborrow(lw_file_cache_t *,const void *data);
 bool lw_file_cache_prefetch(lw_file_cache_t *,const char *relative,uint64_t offset,size_t bytes);
+/* Optional whole-range CRC32, computed by the read-ahead worker before
+ * publishing the entry. Use the matching CRC-ready borrow; no owner-thread
+ * I/O or hashing, and the same byte budget applies. */
+bool lw_file_cache_prefetch_crc(lw_file_cache_t *,const char *relative,uint64_t offset,size_t bytes);
+const uint8_t *lw_file_cache_borrow_ready_crc(lw_file_cache_t *,const char *relative,
+                                              uint64_t offset,size_t bytes,uint32_t *crc);
+
 /* Invalidates READY data immediately; in-flight old-generation results are discarded. */
 void lw_file_cache_invalidate(lw_file_cache_t *);
 lw_file_cache_stats_t lw_file_cache_stats(lw_file_cache_t *);

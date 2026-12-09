@@ -3,6 +3,8 @@
  * SPDX-License-Identifier: MIT */
 #pragma once
 #include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
 #include <time.h>
 
 #ifdef __cplusplus
@@ -25,6 +27,14 @@ unsigned lw_hw_brightness_last(void);
 bool lw_hw_volume_set(unsigned percent, bool muted);
 void lw_hw_play_reminder(void); /* request a short asynchronous chime */
 bool lw_hw_room_music(bool play);
+/* SFX worker only. Both PCM and its cancellation ticket are copied; a
+ * timeout never leaves the codec worker with pointers into the caller. */
+typedef struct {
+    unsigned generation, ambient_revision;
+    unsigned kind;
+} lw_hw_effect_ticket_t;
+bool lw_hw_room_effect_write(const void *pcm, size_t bytes,
+                             bool (*current)(lw_hw_effect_ticket_t), lw_hw_effect_ticket_t ticket);
 void lw_hw_touch_feedback(void);
 void lw_hw_screen_blank(bool blank);
 bool lw_hw_time_get(struct tm *out);

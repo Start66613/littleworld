@@ -6,25 +6,51 @@
 #include <stdio.h>
 #include <string.h>
 
-enum { WIDTH = 1024, HEIGHT = 600, HEADER = 16, FILE_BYTES = HEADER + WIDTH * HEIGHT * 2 };
-typedef struct { const uint8_t *pin; lv_image_dsc_t image; char name[80]; } slot_t;
+enum { WIDTH = 1024, HEIGHT = 600, HEADER = 16, FILE_BYTES = HEADER + WIDTH * HEIGHT * 2,
+       RAIN_PACK_BYTES = 1359184 };
+enum { WET_RECORDS = 4, WET_INDEX_BYTES = 8 + WET_RECORDS * 8 };
+typedef struct {
+    const uint8_t *pin;
+    lv_image_dsc_t image;
+    char name[80];
+    uint32_t crc;
+    unsigned wet_index; /* 1-based; zero is not a wet yard plate. */
+} slot_t;
+static const char WET_INDEX_FILE[] = "weather/wet-layout.bin";
 static struct {
-    lw_file_cache_t *cache;
+    lw_file_cache_t *cache, *courtyard_cache;
+    char root[512];
+    bool attached;
     slot_t slots[2];
     char pending[80];
     uint32_t requested;
     unsigned attempts;
+    bool index_requested, index_valid;
+    uint32_t wet_crc[WET_RECORDS];
+    lw_v52_wet_layout_t wet_layout[WET_RECORDS];
 } art;
 
 void lw_v52_weather_art_start(const char *root)
 {
-    if (art.cache != NULL || root == NULL || root[0] == '\0') return;
+    if (art.attached || root == NULL || root[0] == '\0' || strlen(root) >= sizeof(art.root)) return;
+    /* Within a V5 session the room and courtyard share one immutable root.
+     * A new session calls shutdown before binding a different card root. */
+    if (art.root[0] != '\0' && strcmp(art.root, root) != 0) return;
+    if (art.root[0] == '\0') strcpy(art.root, root);
+    art.attached = true;
     /* One displayed file plus at most one replacement. This budget does not
      * allocate pixels up front. All reads and allocations occur in the worker. */
-    art.cache = lw_file_cache_open(root, 2u * FILE_BYTES + 1536u * 1024u);
+    if (art.cache == NULL) art.cache = lw_file_cache_open_async(root, 2u * FILE_BYTES + 1536u * 1024u);
 }
 
-lw_file_cache_t *lw_v52_weather_art_cache(void) { return art.cache; }
+lw_file_cache_t *lw_v52_weather_art_cache(void) { return art.attached ? art.cache : NULL; }
+
+lw_file_cache_t *lw_v52_weather_art_courtyard_cache(void)
+{
+    if (!art.attached) return NULL;
+    if (!art.courtyard_cache) art.courtyard_cache = lw_file_cache_open_async(art.root, FILE_BYTES + RAIN_PACK_BYTES);
+    return art.courtyard_cache;
+}
 lw_file_cache_stats_t lw_v52_weather_art_stats(void) { return lw_file_cache_stats(art.cache); }
 
 void lw_v52_weather_art_release(const lv_image_dsc_t *image)
@@ -46,31 +72,78 @@ void lw_v52_weather_art_clear(void)
     if (art.cache != NULL) lw_file_cache_invalidate(art.cache);
     art.pending[0] = '\0';
     art.attempts = 0;
+    art.index_requested = art.index_valid = false;
 }
 
 void lw_v52_weather_art_stop(void)
 {
+    if (!art.attached) return;
     lw_v52_weather_art_clear();
-    if (art.cache != NULL) lw_file_cache_close(art.cache);
+    if (art.courtyard_cache != NULL) lw_file_cache_invalidate(art.courtyard_cache);
+    art.attached = false;
+}
+
+void lw_v52_weather_art_shutdown(void)
+{
+    lw_v52_weather_art_stop();
+    /* Only stop the workers when destroying the entire app, before storage
+     * is unmounted. Scene changes only invalidate their generation. */
+    lw_file_cache_close(art.cache);
+    lw_file_cache_close(art.courtyard_cache);
     memset(&art, 0, sizeof(art));
 }
 
-lw_env_art_t lw_v52_visible_weather(const lw_env_state_t *env)
+bool lw_v52_weather_art_is_loaded(const lv_image_dsc_t *image)
 {
-    if (env == NULL) return LW_ENV_ART_CLEAR;
-    if (env->art >= LW_ENV_ART_RAIN && env->rain < 0.12f)
-        return env->cloud_cover > 0.55f ? LW_ENV_ART_OVERCAST : LW_ENV_ART_CLOUDY;
-    if (env->art < LW_ENV_ART_RAIN && env->rain >= 0.12f) return LW_ENV_ART_RAIN;
-    return env->art;
+    for (unsigned i = 0; i < 2; ++i)
+        if (image == &art.slots[i].image && art.slots[i].pin != NULL) return true;
+    return false;
 }
 
-const lv_image_dsc_t *lw_v52_weather_art_get(bool courtyard, lw_env_art_t weather, bool night)
+static void poll_wet_index(lw_file_cache_t *cache)
 {
+    if (art.index_valid) return;
+    const uint8_t *data = lw_file_cache_borrow_ready(cache, WET_INDEX_FILE, 0, WET_INDEX_BYTES);
+    if (data == NULL) {
+        if (!art.index_requested)
+            art.index_requested = lw_file_cache_prefetch(cache, WET_INDEX_FILE, 0, WET_INDEX_BYTES);
+        return;
+    }
+    art.index_valid = memcmp(data, "LWWP0001", 8) == 0;
+    for (unsigned i = 0; i < WET_RECORDS && art.index_valid; ++i) {
+        const uint8_t *p = data + 8 + i * 8;
+        art.index_valid = p[4] <= LW_V52_WET_LIVE_ALIGNED && !p[5] && !p[6] && !p[7];
+        art.wet_crc[i] = (uint32_t)p[0] | (uint32_t)p[1] << 8 |
+                         (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24;
+        art.wet_layout[i] = (lw_v52_wet_layout_t)p[4];
+    }
+    lw_file_cache_unborrow(cache, data);
+}
+
+bool lw_v52_weather_art_wet_layout(const lv_image_dsc_t *image, lw_v52_wet_layout_t *layout)
+{
+    if (!art.index_valid || !layout) return false;
+    for (unsigned i = 0; i < 2; ++i) {
+        const slot_t *slot = &art.slots[i];
+        if (image != &slot->image || !slot->pin || !slot->wet_index) continue;
+        const unsigned j = slot->wet_index - 1;
+        *layout = art.wet_crc[j] == slot->crc ? art.wet_layout[j] : LW_V52_WET_UNKNOWN;
+        return true;
+    }
+    return false;
+}
+
+static const lv_image_dsc_t *get_weather_art(bool courtyard, lw_env_art_t weather, bool night,
+                                             bool winter, bool *loading)
+{
+    if (loading != NULL) *loading = false;
     static const char *const names[] = {"clear", "cloudy", "overcast", "rain", "storm"};
-    if (!art.cache || weather <= LW_ENV_ART_CLEAR || weather > LW_ENV_ART_STORM) return NULL;
+    if (!art.attached || !art.cache || (!winter && (weather <= LW_ENV_ART_CLEAR || weather > LW_ENV_ART_STORM))) return NULL;
+    const bool wet_yard = courtyard && !winter && weather >= LW_ENV_ART_RAIN;
+    if (wet_yard) poll_wet_index(art.cache);
     char name[80];
     snprintf(name, sizeof(name), "weather/%s-%s-%s.lwr", courtyard ? "courtyard" : "room",
-             names[weather], night ? "night" : "day");
+             winter ? "snow" : names[weather], night ? "night" : "day");
     slot_t *free_slot = NULL;
     for (unsigned i = 0; i < 2; ++i) {
         slot_t *slot = &art.slots[i];
@@ -78,7 +151,9 @@ const lv_image_dsc_t *lw_v52_weather_art_get(bool courtyard, lw_env_art_t weathe
         if (!slot->pin) free_slot = slot;
     }
     if (!free_slot) return NULL;
-    const uint8_t *file = lw_file_cache_borrow_ready(art.cache, name, 0, FILE_BYTES);
+    uint32_t crc = 0;
+    const uint8_t *file = wet_yard ? lw_file_cache_borrow_ready_crc(art.cache, name, 0, FILE_BYTES, &crc)
+                                  : lw_file_cache_borrow_ready(art.cache, name, 0, FILE_BYTES);
     if (file != NULL) {
         if (memcmp(file, "LWSR0001", 8) != 0 || file[8] + file[9] * 256u != WIDTH ||
             file[10] + file[11] * 256u != HEIGHT) {
@@ -86,6 +161,8 @@ const lv_image_dsc_t *lw_v52_weather_art_get(bool courtyard, lw_env_art_t weathe
             return NULL;
         }
         free_slot->pin = file;
+        free_slot->crc = crc;
+        free_slot->wet_index = wet_yard ? ((unsigned)weather - LW_ENV_ART_RAIN) * 2u + (night ? 2u : 1u) : 0u;
         free_slot->image = lw_pixel_rgb565_image(file + HEADER, WIDTH, HEIGHT, false);
         snprintf(free_slot->name, sizeof(free_slot->name), "%s", name);
         return &free_slot->image;
@@ -95,10 +172,36 @@ const lv_image_dsc_t *lw_v52_weather_art_get(bool courtyard, lw_env_art_t weathe
         art.attempts = 0;
     }
     if (art.attempts < 2 && (art.attempts == 0 || lv_tick_elaps(art.requested) >= 3000)) {
-        if (lw_file_cache_prefetch(art.cache, name, 0, FILE_BYTES)) {
+        if (wet_yard ? lw_file_cache_prefetch_crc(art.cache, name, 0, FILE_BYTES)
+                    : lw_file_cache_prefetch(art.cache, name, 0, FILE_BYTES)) {
             art.requested = lv_tick_get();
             ++art.attempts;
         }
     }
+    if (loading != NULL)
+        *loading = art.attempts < 2 || lv_tick_elaps(art.requested) < 3000;
     return NULL;
+}
+
+const lv_image_dsc_t *lw_v52_weather_art_get(bool courtyard, lw_env_art_t weather, bool night)
+{
+    return get_weather_art(courtyard, weather, night, false, NULL);
+}
+
+const lv_image_dsc_t *lw_v52_weather_art_room(lw_env_art_t weather, bool night, bool *loading)
+{
+    return get_weather_art(false, weather, night, false, loading);
+}
+
+const lv_image_dsc_t *lw_v52_weather_art_snow(bool courtyard, bool night, bool *loading)
+{
+    return get_weather_art(courtyard, LW_ENV_ART_OVERCAST, night, true, loading);
+}
+
+bool lw_v52_weather_art_is_snow(const lv_image_dsc_t *image)
+{
+    for (unsigned i = 0; i < 2; ++i)
+        if (image == &art.slots[i].image && art.slots[i].pin != NULL)
+            return strstr(art.slots[i].name, "-snow-") != NULL;
+    return false;
 }

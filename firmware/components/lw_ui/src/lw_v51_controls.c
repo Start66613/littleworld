@@ -6,11 +6,13 @@
 #include <string.h>
 
 #include "lw_content.h"
+#include "lw_sfx.h"
 #include "lw_v51_motion.h"
 
 LV_FONT_DECLARE(lw_font_18);
 LV_FONT_DECLARE(lw_font_22);
 LV_FONT_DECLARE(lw_font_28);
+LV_FONT_DECLARE(lw_font_device_18);
 
 enum { PAPER = 0xfff8ef, SOFT = 0xece0d3, INK = 0x382b25, MUTED = 0x68594f, AMBER = 0x9a5842 };
 typedef enum { VIEW_CONTROLS, VIEW_WIFI, VIEW_PASSWORD } view_t;
@@ -31,12 +33,16 @@ static struct {
     view_t view;
     uint32_t revision;
     lw_wifi_status_t drawn_wifi;
+    lw_persist_result_t drawn_nvs, drawn_forget;
     bool drawn_enabled;
     char selected[sizeof(((lw_network_t *)0)->ssid)];
 } c;
 
 static void render(view_t view);
 static void command(lv_event_t *event);
+static void dismiss(void);
+static lv_obj_t *s_retiring, *s_retiring_heading;
+static const lv_point_t control_origin = {.x = 22, .y = -27};
 
 static lv_obj_t *box(lv_obj_t *parent, int x, int y, int w, int h, uint32_t color, int radius)
 {
@@ -159,6 +165,7 @@ static void slider_change(lv_event_t *event)
     int32_t value = lv_slider_get_value(lv_event_get_target_obj(event));
     const bool applied = volume ? lw_system_volume(c.system, value) : lw_system_brightness(c.system, value);
     if (applied) {
+        if (volume) lw_sfx_set_enabled(!c.system->prefs.muted && c.system->prefs.volume != 0);
         char percent[12];
         snprintf(percent, sizeof(percent), "%ld%%", (long)value);
         lv_label_set_text(c.slider_label[volume], percent);
@@ -278,6 +285,10 @@ static void refresh_wifi(void)
 {
     char status[112], title[60];
     const lw_system_t *system = c.system;
+    const lw_persist_status_t storage = c.hooks->persist_status != NULL ?
+        c.hooks->persist_status() : (lw_persist_status_t){0};
+    c.drawn_nvs = storage.wifi_nvs;
+    c.drawn_forget = storage.wifi_forget;
     const bool supported = system->backend.simulated || system->backend.wifi_enable != NULL;
     const bool busy = system->wifi == LW_WIFI_STARTING || system->wifi == LW_WIFI_SCANNING ||
                       system->wifi == LW_WIFI_CONNECTING;
@@ -298,14 +309,24 @@ static void refresh_wifi(void)
     /* Only meaningful once a join succeeded: that is when the network is
      * written to flash (see lw_wifi_store). Erasing it here keeps the next
      * boot from walking back into a network the user rejected. */
-    set_button(c.forget_button, "忘记网络", system->wifi_enabled && !busy, true);
+    set_button(c.forget_button, "忘记网络", !busy && storage.wifi_forget != LW_PERSIST_PENDING &&
+               (system->wifi_enabled || storage.wifi_forget == LW_PERSIST_FAILED), true);
     set_button(c.sync_button, "网络校时",
                system->wifi_clock != LW_WIFI_CLOCK_SYNCING && system->wifi == LW_WIFI_CONNECTED &&
                    system->ip[0] != '\0' && c.hooks->sync_time != NULL,
                c.hooks->sync_time != NULL);
-    if (!system->wifi_issue) note(clock_status());
-    else if (system->wifi != LW_WIFI_FAILED) note(issue_text(system->wifi_issue));
-    else note("");
+    if (storage.wifi_forget == LW_PERSIST_PENDING) note("正在清除自动连接记录");
+    else if (storage.wifi_forget == LW_PERSIST_FAILED) note("未清除网络记录，请检查原 TF 卡后重试");
+    else if (storage.wifi_forget == LW_PERSIST_OK && system->wifi == LW_WIFI_IDLE) note("已清除自动连接记录");
+    else if (system->wifi_issue && system->wifi != LW_WIFI_FAILED) note(issue_text(system->wifi_issue));
+    else if (system->wifi_issue) note("");
+    else if (storage.wifi_nvs == LW_PERSIST_FAILED) note("机身保存失败，可重新连接再试");
+    else if (storage.wifi_nvs == LW_PERSIST_PENDING) note("正在保存网络记录");
+    else if (system->wifi_clock == LW_WIFI_CLOCK_SYNCING || system->wifi_clock == LW_WIFI_CLOCK_FAILED)
+        note(clock_status());
+    else if (system->wifi == LW_WIFI_CONNECTED && storage.wifi_nvs == LW_PERSIST_OK)
+        note(system->wifi_clock == LW_WIFI_CLOCK_SYNCED ? "机身已保存 · 时间已校准" : "网络已存到机身");
+    else note(clock_status());
 }
 
 static void draw_wifi(void)
@@ -324,7 +345,7 @@ static void draw_wifi(void)
     c.disconnect_button = button(c.panel, "", 157, 411, 118, 51, DISCONNECT, false);
     c.forget_button = button(c.panel, "", 286, 411, 118, 51, FORGET, false);
     c.sync_button = button(c.panel, "", 415, 411, 118, 51, SYNC, false);
-    c.note = label(c.panel, "", &lw_font_18, 36, 468, 488, AMBER);
+    c.note = label(c.panel, "", &lw_font_device_18, 36, 468, 488, AMBER);
     c.drawn_count = 9;
     refresh_wifi();
 }
@@ -393,7 +414,8 @@ static void draw_password(void)
 
 static void render(view_t view)
 {
-    const bool entering = c.heading == NULL || c.view != view;
+    const bool entering = c.heading != NULL && c.view != view;
+    const int32_t direction = view > c.view ? 16 : -16;
     if (c.password) lv_textarea_set_text(c.password, "");
     lv_obj_clean(c.panel);
     c.heading = c.note = c.summary = c.password = NULL;
@@ -402,7 +424,7 @@ static void render(view_t view)
     if (view == VIEW_CONTROLS) draw_controls();
     if (view == VIEW_WIFI) draw_wifi();
     if (view == VIEW_PASSWORD) draw_password();
-    if (entering) lw_v51_motion_enter(c.heading, LW_V51_MOTION_Y, -10, 140);
+    if (entering) lw_v51_motion_enter(c.heading, LW_V51_MOTION_X, direction, 140);
 }
 
 static void command(lv_event_t *event)
@@ -423,7 +445,7 @@ static void command(lv_event_t *event)
         return;
     }
     switch (id) {
-    case CLOSE: lw_v51_controls_close(); break;
+    case CLOSE: dismiss(); break;
     case OPEN_WIFI:
         if (c.system->wifi_enabled && c.system->wifi == LW_WIFI_IDLE && !c.system->network_count) {
             (void)lw_system_wifi_scan(c.system);
@@ -452,7 +474,9 @@ static void command(lv_event_t *event)
     case FORGET: {
         const bool ok = lw_system_wifi_disconnect(c.system, true);
         refresh_wifi();
-        note(ok ? "已清除自动连接记录" : "无法清除自动连接记录，请重试");
+        if (!ok) note("无法清除自动连接记录，请重试");
+        else if (c.system->backend.simulated || c.hooks->persist_status == NULL)
+            note("已清除自动连接记录");
         break;
     }
     case CONNECT:
@@ -467,7 +491,10 @@ static void command(lv_event_t *event)
         break;
     case MUTE: {
         const bool ok = lw_system_mute(c.system, !c.system->prefs.muted);
-        if (ok) (void)lw_system_save(c.system);
+        if (ok) {
+            lw_sfx_set_enabled(!c.system->prefs.muted && c.system->prefs.volume != 0);
+            (void)lw_system_save(c.system);
+        }
         render(VIEW_CONTROLS);
         if (!ok) note("声音当前不可用");
         break;
@@ -497,7 +524,7 @@ static void command(lv_event_t *event)
 
 static void dismiss_outside(lv_event_t *event)
 {
-    if (lv_event_get_target_obj(event) == c.overlay) lw_v51_controls_close();
+    if (lv_event_get_target_obj(event) == c.overlay) dismiss();
 }
 
 static void swipe_close(lv_event_t *event)
@@ -506,13 +533,21 @@ static void swipe_close(lv_event_t *event)
     lv_indev_t *input = lv_indev_active();
     if (input && lv_indev_get_gesture_dir(input) == LV_DIR_TOP && c.view == VIEW_CONTROLS) {
         lv_indev_wait_release(input);
-        lw_v51_controls_close();
+        dismiss();
     }
 }
 
 void lw_v51_controls_open(lv_obj_t *parent, lw_system_t *system, const lw_v51_control_hooks_t *hooks)
 {
     if (!parent || c.overlay || !system || !hooks || !hooks->action) return;
+    lv_point_t from = control_origin;
+    if (s_retiring) {
+        if (s_retiring_heading) {
+            from.x = lv_obj_get_style_translate_x(s_retiring_heading, 0);
+            from.y = lv_obj_get_style_translate_y(s_retiring_heading, 0);
+        }
+        lv_obj_delete(s_retiring);
+    }
     c.system = system;
     c.hooks = hooks;
     c.overlay = box(parent, 0, 0, 1024, 600, INK, 0);
@@ -523,11 +558,20 @@ void lw_v51_controls_open(lv_obj_t *parent, lw_system_t *system, const lw_v51_co
     c.panel = box(c.overlay, 431, 46, 561, 508, PAPER, 24);
     lv_obj_add_flag(c.panel, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_GESTURE_BUBBLE);
     render(VIEW_CONTROLS);
+    /* The live room shares the display bus. The scrim and frame land once;
+     * carry the entry spring on the header instead of repainting 561×508
+     * foreground pixels and the room underneath on each step. */
+    lw_v51_motion_sheet_open(c.heading, from);
 }
 
 void lw_v51_controls_refresh(void)
 {
-    if (!c.overlay || c.revision == c.system->revision) return;
+    if (!c.overlay) return;
+    const lw_persist_status_t storage = c.hooks->persist_status != NULL ?
+        c.hooks->persist_status() : (lw_persist_status_t){0};
+    const bool storage_changed = c.view == VIEW_WIFI &&
+        (storage.wifi_forget != c.drawn_forget || storage.wifi_nvs != c.drawn_nvs);
+    if (c.revision == c.system->revision && !storage_changed) return;
     c.revision = c.system->revision;
     if (c.view == VIEW_WIFI) {
         refresh_wifi();
@@ -538,8 +582,29 @@ void lw_v51_controls_refresh(void)
     }
 }
 
+static void retiring_deleted(lv_event_t *event)
+{
+    if (lv_event_get_target_obj(event) == s_retiring) s_retiring = s_retiring_heading = NULL;
+}
+
+static void dismiss(void)
+{
+    if (!c.overlay) return;
+    if (s_retiring) lv_obj_delete(s_retiring);
+    if (c.password) {
+        lv_textarea_set_text(c.password, "");
+        lv_obj_add_flag(c.password, LV_OBJ_FLAG_HIDDEN);
+    }
+    s_retiring = c.overlay;
+    s_retiring_heading = c.heading;
+    lv_obj_add_event_cb(s_retiring, retiring_deleted, LV_EVENT_DELETE, NULL);
+    lw_v51_motion_sheet_close(s_retiring, c.heading, control_origin);
+    memset(&c, 0, sizeof(c));
+}
+
 void lw_v51_controls_close(void)
 {
+    if (s_retiring) lv_obj_delete(s_retiring);
     if (c.password) lv_textarea_set_text(c.password, "");
     if (c.overlay) lv_obj_delete(c.overlay);
     memset(&c, 0, sizeof(c));

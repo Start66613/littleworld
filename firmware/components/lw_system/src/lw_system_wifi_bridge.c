@@ -4,7 +4,7 @@
 #include <string.h>
 
 #include "lw_net_esp.h"
-#include "lw_wifi_store.h"
+#include "lw_device_persist.h"
 
 void lw_system_wifi_bridge_init(lw_system_wifi_bridge_t *bridge)
 {
@@ -15,12 +15,15 @@ static void clear_join(lw_system_wifi_bridge_t *bridge)
 {
     bridge->join = LW_WIFI_JOIN_NONE;
     bridge->join_ssid[0] = '\0';
-    memset(bridge->join_password, 0, sizeof(bridge->join_password));
+    volatile char *p = bridge->join_password;
+    for (size_t i = 0; i < sizeof(bridge->join_password); ++i) p[i] = '\0';
 }
 
 static bool enable(void *context, bool enabled)
 {
     lw_system_wifi_bridge_t *bridge = context;
+    bridge->use_boot_credentials = false;
+    bridge->boot_rejoin_cancelled = true;
     if (!enabled) clear_join(bridge);
     return lw_services_wifi_enable(bridge->services, enabled, lw_services_now_ms());
 }
@@ -35,6 +38,8 @@ static bool connect(void *context, const char *ssid, const char *password)
 {
     lw_system_wifi_bridge_t *bridge = context;
     if (!lw_services_connect(bridge->services, ssid, password, lw_services_now_ms())) return false;
+    bridge->use_boot_credentials = false;
+    bridge->boot_rejoin_cancelled = true;
     clear_join(bridge);
     strcpy(bridge->join_ssid, ssid);
     strcpy(bridge->join_password, password != NULL ? password : "");
@@ -44,21 +49,34 @@ static bool connect(void *context, const char *ssid, const char *password)
 
 bool lw_system_wifi_bridge_rejoin(lw_system_wifi_bridge_t *bridge)
 {
-    if (bridge == NULL || bridge->services == NULL || bridge->join != LW_WIFI_JOIN_NONE) return false;
-    if (!lw_wifi_store_load(bridge->join_ssid, sizeof(bridge->join_ssid),
-                            bridge->join_password, sizeof(bridge->join_password)) ||
-        !lw_services_wifi_enable(bridge->services, true, lw_services_now_ms())) {
-        clear_join(bridge);
-        return false;
-    }
-    bridge->join = LW_WIFI_JOIN_RESTORE;
+    if (bridge == NULL || bridge->services == NULL || bridge->join != LW_WIFI_JOIN_NONE ||
+        bridge->boot_rejoin_cancelled || !lw_device_persist_load_wifi()) return false;
+    bridge->use_boot_credentials = true;
     return true;
+}
+
+static void finish_boot_read(lw_system_wifi_bridge_t *bridge, uint32_t now_ms)
+{
+    char ssid[LW_WIFI_SSID_MAX], password[LW_WIFI_PASS_MAX];
+    bool found;
+    if (!lw_device_persist_take_wifi(ssid, password, &found)) return;
+    if (found && bridge->use_boot_credentials && bridge->join == LW_WIFI_JOIN_NONE &&
+        lw_services_wifi_enable(bridge->services, true, now_ms)) {
+        memcpy(bridge->join_ssid, ssid, sizeof(ssid));
+        memcpy(bridge->join_password, password, sizeof(password));
+        bridge->join = LW_WIFI_JOIN_RESTORE;
+    }
+    bridge->use_boot_credentials = false;
+    volatile char *p = password;
+    for (size_t i = 0; i < sizeof(password); ++i) p[i] = '\0';
 }
 
 static bool disconnect(void *context, bool forget)
 {
     lw_system_wifi_bridge_t *bridge = context;
-    if (forget && !lw_wifi_store_erase()) return false;
+    if (forget && !lw_device_persist_forget_wifi()) return false;
+    bridge->use_boot_credentials = false;
+    bridge->boot_rejoin_cancelled = true;
     clear_join(bridge);
     const bool disconnected = lw_services_disconnect(bridge->services, lw_services_now_ms());
     return disconnected || forget;
@@ -68,6 +86,9 @@ void lw_system_wifi_bridge_install(lw_system_wifi_bridge_t *bridge, lw_system_ba
                                    lw_services_t *services)
 {
     if (!lw_net_esp_wifi_built()) return;
+#ifndef ESP_PLATFORM
+    (void)lw_device_persist_start();
+#endif
     bridge->services = services;
     backend->context = bridge;
     backend->network_available = lw_net_esp_wifi_available();
@@ -113,7 +134,7 @@ static void update_join(lw_system_wifi_bridge_t *bridge, lw_net_status_t *snapsh
     }
     if (snapshot->ip[0] != '\0') {
         if (snapshot->wifi_join_confirmed && strcmp(snapshot->ssid, bridge->join_ssid) == 0) {
-            (void)lw_wifi_store_save(bridge->join_ssid, bridge->join_password);
+            (void)lw_device_persist_save_wifi(bridge->join_ssid, bridge->join_password);
         }
         clear_join(bridge);
     }
@@ -174,6 +195,7 @@ void lw_system_wifi_bridge_sync(lw_system_wifi_bridge_t *bridge, lw_system_t *sy
                                 uint32_t now_ms)
 {
     if (bridge == NULL || system == NULL || bridge->services == NULL) return;
+    finish_boot_read(bridge, now_ms);
     lw_net_status_t snapshot;
     lw_services_status(bridge->services, now_ms, &snapshot);
     update_join(bridge, &snapshot, wifi_status(system, &snapshot), now_ms);

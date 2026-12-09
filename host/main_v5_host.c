@@ -1,3 +1,4 @@
+#include "lw_weather.h"
 /* Native LVGL Anniversary Edition simulator. SPDX-License-Identifier: MIT */
 #include <stdio.h>
 #include <stdlib.h>
@@ -27,6 +28,47 @@ static uint32_t s_test_tick;
 static unsigned s_chimes;
 static bool s_test, s_perf_trace;
 static bool s_home_mode, s_had_prefs;
+/* No network weather requests leave the native simulator. Tests inject the
+ * same snapshots the ESP worker would publish. */
+static bool s_weather_enabled, s_wifi_backup;
+static lw_weather_snapshot_t s_weather;
+void lw_weather_set_enabled(bool value) { s_weather_enabled = value; }
+bool lw_weather_is_enabled(void) { return s_weather_enabled; }
+void lw_weather_get(lw_weather_snapshot_t *out)
+{
+    if (out != NULL) *out = s_test && s_weather_enabled ? s_weather : (lw_weather_snapshot_t){0};
+}
+
+void v5_host_test_weather(lw_weather_snapshot_t value) { s_weather = value; }
+
+static lw_persist_status_t mock_persist_status(void)
+{
+    return (lw_persist_status_t){.wifi_backup_enabled = s_wifi_backup,
+        .wifi_nvs = LW_PERSIST_OK, .wifi_tf = s_wifi_backup ? LW_PERSIST_OK : LW_PERSIST_OFF};
+}
+static lw_persist_result_t s_mock_backup_override, s_mock_backup_next;
+static unsigned s_mock_backup_requests;
+unsigned v5_host_test_backup_requests(void) { return s_mock_backup_requests; }
+void v5_host_test_backup_result(lw_persist_result_t result) { s_mock_backup_override = result; }
+void v5_host_test_backup_next(lw_persist_result_t result) { s_mock_backup_next = result; }
+static lw_persist_status_t mock_persist_status_with_failure(void)
+{
+    lw_persist_status_t status = mock_persist_status();
+    if (s_mock_backup_override != LW_PERSIST_EMPTY) {
+        status.wifi_policy = status.wifi_tf = s_mock_backup_override;
+    }
+    return status;
+}
+
+static bool mock_wifi_backup_set(bool value)
+{
+    ++s_mock_backup_requests;
+    s_mock_backup_override = s_mock_backup_next;
+    s_mock_backup_next = LW_PERSIST_EMPTY;
+    if (s_mock_backup_override == LW_PERSIST_EMPTY) s_wifi_backup = value;
+    return true;
+}
+
 
 static uint32_t test_tick(void)
 {
@@ -125,6 +167,7 @@ static bool simulate_sync(void)
 
 static const lw_v51_services_t mock_services = {
     .music = simulate_music, .sync_time = simulate_sync,
+    .persist_status = mock_persist_status_with_failure, .wifi_backup_set = mock_wifi_backup_set,
 };
 
 static void chime(void)
@@ -161,9 +204,10 @@ int main(int argc, char **argv)
     bool render_only = false;
     bool capture_real = false;
     bool home_test = argc == 4 && !strcmp(argv[1], "--home-test");
+    bool weather_test = argc == 4 && !strcmp(argv[1], "--weather-test");
     s_perf_trace = argc == 4 && !strcmp(argv[1], "--home-perf");
-    s_home_mode = s_perf_trace || home_test || argc == 1 || (argc >= 2 && !strcmp(argv[1], "--window"));
-    if (argc == 4 && (s_perf_trace || home_test || !strcmp(argv[1], "--test") || !strcmp(argv[1], "--render"))) {
+    s_home_mode = s_perf_trace || home_test || weather_test || argc == 1 || (argc >= 2 && !strcmp(argv[1], "--window"));
+    if (argc == 4 && (s_perf_trace || home_test || weather_test || !strcmp(argv[1], "--test") || !strcmp(argv[1], "--render"))) {
         s_test = true;
         render_only = !strcmp(argv[1], "--render");
         root = argv[2];
@@ -177,7 +221,7 @@ int main(int argc, char **argv)
             root = argv[2];
         }
     } else if (argc != 1) {
-        fputs("Usage: LittleWorldAnniversary --window [content-root] | --home-test ROOT|- OUT | --home-perf ROOT|- OUT | --capture ROOT|- OUT | --render ROOT|- OUT | --test ROOT|- OUT\n", stderr);
+        fputs("Usage: LittleWorldAnniversary --window [content-root] | --home-test ROOT|- OUT | --weather-test ROOT|- OUT | --home-perf ROOT|- OUT | --capture ROOT|- OUT | --render ROOT|- OUT | --test ROOT|- OUT\n", stderr);
         return 2;
     }
 
@@ -244,6 +288,8 @@ int main(int argc, char **argv)
         }
     } else if (s_perf_trace) {
         result = v51_host_perf(out, &s_system);
+    } else if (weather_test) {
+        result = v52_host_weather_test(root, out);
     } else if (home_test) {
         result = v51_host_test(root, out, &s_system);
     } else {

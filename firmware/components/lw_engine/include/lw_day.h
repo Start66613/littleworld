@@ -67,7 +67,8 @@ typedef struct {
     lw_day_source_t source;
     bool manual;   /* the user asserted this time */
     bool trusted;  /* may be presented as the current time */
-    bool stale;    /* real, but no longer re-synced */
+    bool stale;    /* last known time, not currently verified */
+    bool snapshot; /* last saved time, frozen until manual or network sync */
     int32_t tz_offset_min;
     int64_t utc_seconds; /* base timestamp */
     uint32_t base_ms;    /* uptime when utc_seconds was captured */
@@ -102,6 +103,8 @@ bool lw_day_set_manual(lw_day_t *day, int year, int month, int day_of_month, int
                        int32_t tz_offset_min, uint32_t now_ms);
 /* A real sync. Replaces any manual override. */
 bool lw_day_set_real(lw_day_t *day, int64_t utc_seconds, int32_t tz_offset_min, uint32_t now_ms);
+/* Imported after power loss, never trusted or advanced with current uptime. */
+bool lw_day_restore_snapshot(lw_day_t *day, int64_t utc_seconds, int32_t tz_offset_min, uint32_t now_ms);
 /* The link that provided the time went away: the value stays, the trust does
  * not. A DEMO clock is unaffected because it was never trusted. */
 void lw_day_mark_stale(lw_day_t *day, uint32_t now_ms);
