@@ -15,6 +15,8 @@ bool lw_v51_courtyard_backdrop_ready(void);
 /* Optional asset loading is finished; a missing pack leaves a static yard. */
 bool lw_v51_courtyard_ready(void);
 bool lw_v51_courtyard_is_night(void);
+/* Inhale extent for each visible winter torso, or -1 when not drawn. */
+int lw_v51_courtyard_winter_breath_level(unsigned person);
 /* True once the wet painting and its matched pet layers have settled. */
 bool lw_v51_courtyard_sheltered(void);
 bool lw_v51_courtyard_approaching_shelter(void);

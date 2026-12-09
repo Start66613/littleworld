@@ -205,7 +205,7 @@ def wardrobe_geometry(data):
     if len(data) < 16:
         raise ValueError("truncated wardrobe header")
     magic, w, h, x, y, frames, flags = struct.unpack_from("<4s6H", data)
-    streamed = magic == b"LW16" and frames == 16
+    streamed = magic == b"LW16" and frames in (15, 16)
     if ((not streamed and (magic, frames) not in ((b"LWW1", 3), (b"LWW8", 8))) or
             not 0 < w <= 256 or w % 2 or not 0 < h <= 240 or
             x + w > 1024 or y + h > 600 or flags or

@@ -1800,6 +1800,37 @@ static void life_preview_frames(const char *out, const char *prefix, unsigned fr
     }
 }
 
+static void check_plain_room_lighting(const char *out)
+{
+    lw_v5_show(LW_V5_SETTINGS);
+    control(LW_V5_SET_WEATHER);
+    control(LW_V5_WEATHER_CLEAR);
+    control(LW_V5_CANCEL);
+    v5_host_test_clock((lw_date_t){2026,11,29},22,10,true);
+    lw_v5_show(LW_V5_NIGHT);
+    for (unsigned i=0;i<55;++i) {
+        wait_for_asset_worker(2);
+        v5_host_test_advance(65);
+    }
+    expect(lw_v51_room_has_pair() && !lw_v51_room_winter_visible() && lw_v51_room_pair_relit(),
+           "ordinary clothes use the same fixture lighting without the winter wardrobe");
+    screenshot(out,"room-night-default-lit");
+    if (getenv("LW_DEFAULT_LIGHT_CAPTURE")) {
+        for (unsigned i=0;i<95;++i) {
+            char name[52];
+            snprintf(name,sizeof(name),"room-night-default-%04u",i);
+            wait_for_asset_worker(2);
+            v5_host_test_advance(40);
+            screenshot(out,name);
+        }
+    }
+    v5_host_test_clock((lw_date_t){2026,11,29},10,30,true);
+    lw_v5_show(LW_V5_HOME);
+    v5_host_test_advance(400);
+    expect(!lw_v51_room_pair_relit() && lw_v51_room_has_pair(),
+           "daytime ordinary clothes return to original unlit sprite art");
+}
+
 static void check_snow_and_life(const char *root, const char *out)
 {
     v5_host_test_clock((lw_date_t){2026, 11, 29}, 10, 30, true);
@@ -1839,11 +1870,12 @@ static void check_snow_and_life(const char *root, const char *out)
            "manual snow loads optional knits or cleanly keeps the original actors");
     if (wardrobe) {
         const unsigned count = lw_v51_room_winter_frame_count();
-        expect(count == 3u || count == 8u || count == 16u, "valid winter wardrobe has a bounded frame count");
+        expect(count == 3u || count == 8u || count == 15u || count == 16u,
+               "valid winter wardrobe has a bounded frame count");
         unsigned seen = 0;
         for (unsigned i = 0; i < 170; ++i) {
             v5_host_test_advance(25);
-            if (count == 16u) wait_for_asset_worker(3);
+            if (count >= 15u) wait_for_asset_worker(3);
             seen |= 1u << lw_v51_room_winter_frame();
         }
         expect(seen == ((1u << count) - 1u) && lw_v51_room_has_pair(),
@@ -1924,6 +1956,26 @@ static void check_snow_and_life(const char *root, const char *out)
         }
         expect(snowy && lw_v52_effects_sample().drops == 0,
                "outdoor snow and cold breath run without liquid rain, including winter art when installed");
+        int first=lw_v51_courtyard_winter_breath_level(0), second=lw_v51_courtyard_winter_breath_level(1);
+        bool moved=false, separated=false;
+        for (unsigned i=0;i<24;++i) {
+            v5_host_test_advance(125);
+            const int a=lw_v51_courtyard_winter_breath_level(0);
+            const int b=lw_v51_courtyard_winter_breath_level(1);
+            moved |= a>=0 && b>=0 && (first!=a || second!=b);
+            separated |= a>=0 && b>=0 && a!=b;
+        }
+        expect(art ? moved && separated :
+               lw_v51_courtyard_winter_breath_level(0)<0,
+               "only the matched winter artwork has independent jacket breathing");
+        if (getenv("LW_YARD_BREATH_CAPTURE")) {
+            for (unsigned i=0;i<148;++i) {
+                char name[48];
+                snprintf(name,sizeof(name),"yard-breath-%04u",i);
+                v5_host_test_advance(40);
+                screenshot(out,name);
+            }
+        }
         screenshot(out, "snow-courtyard");
         life_preview_frames(out,"snow-yard-clip",165);
         if (getenv("LW_SNOW_CAPTURE") != NULL) motion_capture(out, 240);
@@ -2241,6 +2293,7 @@ int v52_host_weather_test(const char *root, const char *out)
     check_moving_lamps(root, out);
     check_room_weather_replacement(root, out);
     check_snow_and_life(root, out);
+    check_plain_room_lighting(out);
     printf("V5.2 native weather: %u checks, %u failures\n", s_checks, s_failures);
     return s_failures ? 1 : 0;
 }

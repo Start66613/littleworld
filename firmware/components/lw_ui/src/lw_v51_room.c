@@ -60,6 +60,7 @@ enum {
     REACTION_START_LIMIT_MS = 700, SCENE_POLL_MS = 100, SCENE_RETRY_MS = 3000,
     ROOM_WINTER_HEADER = 16, ROOM_WINTER_FRAMES = 8, ROOM_WINTER_POLL_MS = 100,
     ROOM_WINTER_PAYLOAD_MAX = 1280 * 1024, ROOM_WINTER_STREAM_FRAMES = 16,
+    ROOM_WINTER_STREAM_MIN = 15,
     ROOM_WINTER_STREAM_MS = 125,
     ROOM_PET_CAP = 96 * 1024,
     ROOM_PET_POLL_MS = 85, ROOM_PET_TICK_MS = 48, ROOM_PET_DELAY_MS = 650
@@ -933,7 +934,8 @@ static bool room_winter_header(room_winter_t *winter, const uint8_t *header)
     const unsigned w = winter_get16(header + 4), h = winter_get16(header + 6);
     const unsigned x = winter_get16(header + 8), y = winter_get16(header + 10);
     const unsigned count = winter_get16(header + 12);
-    const bool streamed = memcmp(header, "LW16", 4) == 0 && count == ROOM_WINTER_STREAM_FRAMES;
+    const bool streamed = memcmp(header, "LW16", 4) == 0 &&
+                          count >= ROOM_WINTER_STREAM_MIN && count <= ROOM_WINTER_STREAM_FRAMES;
     const bool format = (memcmp(header, "LWW1", 4) == 0 && count == 3u) ||
                         (memcmp(header, "LWW8", 4) == 0 && count == ROOM_WINTER_FRAMES) || streamed;
     if (!format || !w || w > 256u || (w & 1u) || !h || h > 240u ||
@@ -1035,7 +1037,7 @@ static void room_winter_release(room_winter_t *winter)
     if (!winter->pin) return;
     lv_image_set_src(winter->object, NULL);
     visible(winter->object, false);
-    const unsigned descriptors = winter->count == ROOM_WINTER_STREAM_FRAMES ? 2u : winter->count;
+    const unsigned descriptors = winter->count >= ROOM_WINTER_STREAM_MIN ? 2u : winter->count;
     for (unsigned i = 0; i < descriptors; ++i) {
         lv_image_cache_drop(&winter->frames[i]);
         winter->frames[i] = (lv_image_dsc_t){0};
@@ -1051,7 +1053,7 @@ static void room_winter_load(room_winter_t *winter)
     if (!cache) { winter->unavailable = true; return; }
     const unsigned pixels = winter->w * winter->h;
     const size_t frame_bytes = 3u * pixels;
-    const unsigned reads = winter->count == ROOM_WINTER_STREAM_FRAMES ? 1u : winter->count;
+    const unsigned reads = winter->count >= ROOM_WINTER_STREAM_MIN ? 1u : winter->count;
     const uint8_t *pin = room_queue_read(cache, room_winter_file, pixels ? ROOM_WINTER_HEADER : 0,
         pixels ? reads * frame_bytes : ROOM_WINTER_HEADER,
         &winter->attempts, &winter->asked);
@@ -1098,7 +1100,7 @@ static void room_winter_stream(room_winter_t *winter, uint32_t elapsed, bool ani
     if (!animate && winter->frame == 0u) return;
     lw_file_cache_t *cache = lw_v52_weather_art_cache();
     if (!cache) return;
-    const unsigned next = animate ? (winter->frame + 1u) % ROOM_WINTER_STREAM_FRAMES : 0u;
+    const unsigned next = animate ? (winter->frame + 1u) % winter->count : 0u;
     const size_t pixels = winter->w * winter->h, bytes = pixels * 3u;
     const size_t offset = ROOM_WINTER_HEADER + next * bytes;
     if (animate && elapsed - winter->stream_at < ROOM_WINTER_STREAM_MS) {
@@ -1130,7 +1132,7 @@ static void room_winter_stream(room_winter_t *winter, uint32_t elapsed, bool ani
     winter->stream_slot = next_slot;
     winter->stream_at = elapsed;
     if (animate) {
-        const unsigned following = (next + 1u) % ROOM_WINTER_STREAM_FRAMES;
+        const unsigned following = (next + 1u) % winter->count;
         (void)lw_file_cache_prefetch(cache, room_winter_file, ROOM_WINTER_HEADER + following * bytes, bytes);
     }
 }
@@ -1157,7 +1159,7 @@ static void room_winter_tick(const lw_env_state_t *env)
     static const uint8_t breathing[] = {0, 1, 0, 2};
     const uint32_t elapsed = now - room.motion_clock_offset - winter->started;
     const bool animate = env && env->quality == LW_ENV_QUALITY_FULL;
-    if (winter->count == ROOM_WINTER_STREAM_FRAMES) {
+    if (winter->count >= ROOM_WINTER_STREAM_MIN) {
         room_winter_stream(winter, elapsed, animate);
         return;
     }
@@ -1429,7 +1431,7 @@ static void relight_room_actors(void)
         x=(int)w->x; y=(int)w->y;
         object=w->object;
         frame=w->frame;
-        source=&w->frames[w->count==ROOM_WINTER_STREAM_FRAMES ? w->stream_slot : frame];
+        source=&w->frames[w->count>=ROOM_WINTER_STREAM_MIN ? w->stream_slot : frame];
     } else if (room.active_clip) {
         object=lw_sprite_object(room.pair);
         frame=lw_sprite_frame(room.pair);

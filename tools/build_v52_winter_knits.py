@@ -139,6 +139,7 @@ def main():
     p.add_argument("--blink-out", type=Path)
     p.add_argument("--sheets", nargs=2, type=Path, help="use two complete GPT 2x2 sheets, in playback order")
     p.add_argument("--meowa", type=Path, help="pack a cleaned original-size 16-frame Meowa reskin")
+    p.add_argument("--drop-meowa-frame", type=int, metavar="ONE_BASED", help="exclude one reviewed bad Meowa frame")
     args = p.parse_args()
     if any((args.half, args.closed, args.blink_out)) and not all((args.half, args.closed, args.blink_out)):
         p.error("--half, --closed and --blink-out must be supplied together")
@@ -149,10 +150,16 @@ def main():
         if any((args.sheets, args.inhale, args.half, args.closed, args.blink_out)):
             p.error("--meowa uses only the supplier's sixteen frames")
         sprites = list(meowa_frames(args.meowa))
+        if args.drop_meowa_frame is not None:
+            if not 1 <= args.drop_meowa_frame <= len(sprites):
+                p.error("--drop-meowa-frame must be in 1..16")
+            del sprites[args.drop_meowa_frame - 1]
         # Crop comes from (48,40) in the original seated pack's 320×320 canvas.
-        args.clip.write_bytes(struct.pack("<4s6H", b"LW16", 224, 240, 404, 134, 16, 0)
+        args.clip.write_bytes(struct.pack("<4s6H", b"LW16", 224, 240, 404, 134, len(sprites), 0)
                               + b"".join(map(packed, sprites)))
         return
+    if args.drop_meowa_frame is not None:
+        p.error("--drop-meowa-frame is only for --meowa")
     rendered = (list(authored_frames(args.sheets)) if args.sheets else
                 list(frames(base, render(args.inhale) if args.inhale else None)))
     magic = b"LWW8" if args.sheets else b"LWW1"

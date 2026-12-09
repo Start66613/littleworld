@@ -9,6 +9,7 @@
 #include "lw_v52_scene_audio.h"
 #include "lw_v52_weather_art.h"
 #include "lw_v52_scene_nav.h"
+#include "lw_v52_yard_breath.h"
 #include "lw_pixel_utils.h"
 
 #include <stdio.h>
@@ -199,6 +200,7 @@ static struct {
     } shelter;
     frame_bounds_t slime_bounds[32];
     clip_t breathing[2];
+    yard_breath_t winter_breath;
     clip_t faces[2][2], rain_faces[2][2], rain_breathing[2];
     unsigned rain_head_mask;
     const lv_image_dsc_t *waiting_wet;
@@ -833,8 +835,14 @@ static bool umbrella_scene(void) { return court.wet != WET_NONE; }
 static void breathe(void)
 {
     actor_t *couple = &court.actor[COUPLE];
+    const lv_image_dsc_t *plate = lv_image_get_src(court.backdrop);
+    const bool snow = lw_v52_weather_art_is_snow(plate);
+    const lw_env_state_t *env = lw_v52_environment();
+    yard_breath_step(&court.winter_breath, court.scene, court.backdrop, snow ? plate : NULL,
+                     court.shown_night, court.ready && env && env->quality == LW_ENV_QUALITY_FULL,
+                     lv_tick_elaps(court.breath_started));
     if (couple->object == NULL) return;
-    if (lw_v52_weather_art_is_snow(lv_image_get_src(court.backdrop))) {
+    if (snow) {
         lv_obj_add_flag(couple->object, LV_OBJ_FLAG_HIDDEN);
         return;
     }
@@ -1842,6 +1850,7 @@ static void detach(lv_event_t *event)
     lw_v52_effects_unmount();
     lw_v52_weather_art_release(court.waiting_wet);
     clear_shelter_patch();
+    yard_breath_release(&court.winter_breath);
     if (court.backdrop != NULL) {
         const void *previous = lv_image_get_src(court.backdrop);
         lv_image_set_src(court.backdrop, NULL);
@@ -2002,6 +2011,11 @@ lw_v51_courtyard_assets_t lw_v51_courtyard_asset_stats(void)
 bool lw_v51_courtyard_backdrop_ready(void) { return court.backdrop_ready; }
 bool lw_v51_courtyard_ready(void) { return court.ready; }
 bool lw_v51_courtyard_is_night(void) { return court.night; }
+int lw_v51_courtyard_winter_breath_level(unsigned person)
+{
+    if (person >= YARD_BREATH_PATCHES || !court.winter_breath.actor[person].visible) return -1;
+    return court.winter_breath.actor[person].level;
+}
 bool lw_v51_courtyard_sheltered(void)
 {
     if (!umbrella_scene() || court.approaching) return false;
