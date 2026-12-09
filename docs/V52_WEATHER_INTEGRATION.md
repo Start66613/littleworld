@@ -30,3 +30,5 @@ python3 tools/package_v52_weather.py build/v52-weather-card
 - 模拟器使用注入的天气快照，不访问网络。Linux：`bash tools/run_headless.sh`；完整场景：`build/host-linux/LittleWorldAnniversary --weather-test build/v52-weather-card/littleworld build/weather-check`。
 - Wi-Fi 固件入口：`pwsh -File tools/build_wifi_firmware.ps1`（ESP-IDF 5.5.5、ESP32-P4）。实机需单独验证：连接及 SNTP、所在网络能否访问两个服务、切换手动后不发新请求、重启及拔卡、各画面切换和帧率。时间恢复不作为 TLS 凭据。
 - [Open-Meteo](https://open-meteo.com/) 提供天气数据；自动定位由 [ipapi.co](https://ipapi.co/) 提供，可能返回运营商或 VPN 所在地。
+
+约定：客厅窗户保持关闭，窗帘和室内植物不播风动，只保留玻璃外侧雨水。庭院阵风有 2.4–5.6 秒首次停顿，之后的间歇约 10–21 秒（雷雨约 7–18 秒），每阵约 1.45–3.4 秒，进入和结束会渐变。庭院雨景的落雨不依赖阵风；对齐的公版湿场景另有伞面滑水、伞缘滴水和局部水纹。原画上的反光留在底图，不覆盖或替换原场景素材。

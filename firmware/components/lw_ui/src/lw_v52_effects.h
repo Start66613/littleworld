@@ -10,6 +10,7 @@ void lw_v52_effects_mount(lv_obj_t *parent, bool courtyard);
  * releasing the previous plate). Used only until unmount. */
 void lw_v52_effects_courtyard_plate(const lv_image_dsc_t *plate, lw_env_art_t art,
                                    lv_color_t tint, lv_opa_t opacity);
+void lw_v52_effects_courtyard_wet_layout(bool umbrella, bool water_aligned);
 unsigned lw_v52_effects_plant_steps(void);
 unsigned lw_v52_effects_plant_fallbacks(void);
 void lw_v52_effects_room_wet_plate(bool ready);
@@ -27,7 +28,7 @@ void lw_v52_effects_rebase(uint32_t suspended_ms);
 typedef struct {
     lw_env_art_t art;
     bool active, night, flash;
-    unsigned drops;
+    unsigned drops, gust_strength, gust_count, rain_ticks, umbrella_drips, ripples;
     uint32_t updated;
 } lw_v52_effects_sample_t;
 lw_v52_effects_sample_t lw_v52_effects_sample(void);

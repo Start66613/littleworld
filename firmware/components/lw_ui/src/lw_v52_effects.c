@@ -2,13 +2,15 @@
 #include "lw_v52_effects.h"
 #include "lw_lwfa.h"
 #include "lw_v52_loop_clock.h"
+#include "lw_v52_gust_clock.h"
+#include "lw_v52_rain_motion.h"
 #include "lw_pixel_utils.h"
 #include "lw_v52_weather_art.h"
 #include "src/misc/cache/instance/lv_image_cache.h"
 #include <stdio.h>
 #include <string.h>
 
-enum { LOOP_COUNT = 3, PLANTS = 2, DROPS = 16, HEADER_BYTES = LWFA_HEADER_BYTES + LWFA_RECORD_BYTES, WIDTH = 1024, HEIGHT = 600 };
+enum { LOOP_COUNT = 3, PLANTS = 2, DROPS = 22, HEADER_BYTES = LWFA_HEADER_BYTES + LWFA_RECORD_BYTES, WIDTH = 1024, HEIGHT = 600 };
 static const struct { int x, y, w, h; } plant_rects[PLANTS] = {
     {298, 24, 90, 74}, /* hanging ivy tips, clear of the window, bench and faces */
     {766, 229, 86, 44}, /* flowers above the right flowerpot, not the bench */
@@ -23,6 +25,7 @@ typedef struct {
     int x, y;
     bool header_ready, waiting, glass;
     unsigned steps;
+    uint8_t visibility;
 } loop_t;
 typedef struct {
     lv_obj_t *object;
@@ -37,6 +40,11 @@ static struct {
     uint32_t updated, particle_updated, random;
     lv_obj_t *parent, *flash, *drop[DROPS];
     int16_t x[DROPS], y[DROPS];
+    uint8_t drop_shift[DROPS];
+    lw_v52_gust_t gust;
+    lw_v52_rain_motion_t rain;
+    unsigned gust_strength, gust_count, rain_ticks;
+    bool gust_active, umbrella, water_aligned;
     loop_t loop[LOOP_COUNT];
     plant_t plant[PLANTS];
     const lv_image_dsc_t *plate;
@@ -74,6 +82,8 @@ static void configure_loop(loop_t *loop, const char *element, int x, int y,
     static const char *const names[] = {"clear", "cloudy", "overcast", "rain", "storm"};
     reset_loop(loop);
     loop->x = x; loop->y = y;
+    if (view.courtyard && (loop == &view.loop[0] || loop == &view.loop[1]))
+        lv_obj_set_style_image_opa(loop->object, LV_OPA_TRANSP, 0);
     snprintf(loop->file, sizeof(loop->file), "weather/%s-%s-%s-%s.lwfa",
              view.courtyard ? "courtyard" : "room", names[weather], night ? "night" : "day", element);
 }
@@ -84,9 +94,10 @@ static void reset_particle(unsigned i)
         view.x[i] = (int16_t)(random_next() % WIDTH);
         view.y[i] = (int16_t)(random_next() % 330);
     } else {
-        view.x[i] = (int16_t)(73 + random_next() % 123);
-        view.y[i] = (int16_t)(random_next() % 180);
+        view.x[i] = (int16_t)(78 + random_next() % 108);
+        view.y[i] = (int16_t)(20 + random_next() % 157);
     }
+    view.drop_shift[i] = (uint8_t)(random_next() % 5u);
 }
 
 lw_env_state_t *lw_v52_environment(void)
@@ -101,7 +112,8 @@ void lw_v52_effects_mount(lv_obj_t *parent, bool courtyard)
     view.mounted = true;
     view.parent = parent;
     view.courtyard = courtyard;
-    view.random = 0x52353232u;
+    view.random = 0x52353232u ^ (lv_tick_get() | 1u);
+    view.gust.random = view.random ^ 0x9e3779b9u;
     view.updated = view.particle_updated = lv_tick_get();
     for (unsigned i = 0; i < LOOP_COUNT; ++i) {
         view.loop[i].object = lv_image_create(parent);
@@ -121,12 +133,14 @@ void lw_v52_effects_mount(lv_obj_t *parent, bool courtyard)
         view.drop[i] = lv_obj_create(parent);
         lv_obj_remove_style_all(view.drop[i]);
         lv_obj_remove_flag(view.drop[i], LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
-        lv_obj_set_size(view.drop[i], i % 3 == 0 ? 2 : 1, courtyard ? 11 : 7);
+        lv_obj_set_size(view.drop[i], i % 4 == 0 ? 2 : 1,
+                        courtyard ? 11 + (int)(i % 7u) : 5 + (int)(i % 4u));
         lv_obj_set_style_bg_color(view.drop[i], lv_color_hex(i % 3 == 0 ? 0xd9edff : 0xaec8df), 0);
         lv_obj_set_style_bg_opa(view.drop[i], i % 3 == 0 ? LV_OPA_50 : LV_OPA_30, 0);
         lv_obj_add_flag(view.drop[i], LV_OBJ_FLAG_HIDDEN);
         reset_particle(i);
     }
+    if (courtyard) lw_v52_rain_motion_mount(&view.rain, parent);
     view.flash = lv_obj_create(parent);
     lv_obj_remove_style_all(view.flash);
     lv_obj_remove_flag(view.flash, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
@@ -176,8 +190,9 @@ static void update_loop(loop_t *loop, unsigned index, uint32_t elapsed, const lw
     if (!cache || !loop->file[0] || (!loop->header_ready && !load_header(loop, cache))) return;
     /* 1.0× for authored glass; wind loops use 0.65 + wind * .00075.
      * Keep sub-ms fractions instead of rounding down at every UI tick. */
-    const uint32_t speed = loop->glass ? LW_V52_LOOP_ONE : 13000u + 15u * env->wind_speed;
-    const bool reverse = !loop->glass && env->wind_dir_deg != LW_ENV_DIR_UNKNOWN && env->wind_dir_deg > 180u;
+    const bool wind = view.courtyard && index < PLANTS;
+    const uint32_t speed = wind ? 7500u + 34u * view.gust_strength + 5u * env->wind_speed : LW_V52_LOOP_ONE;
+    const bool reverse = wind && env->wind_dir_deg != LW_ENV_DIR_UNKNOWN && env->wind_dir_deg > 180u;
     const uint32_t period = loop->frame_ms * LW_V52_LOOP_ONE;
     loop->motion = lw_v52_loop_advance(loop->motion, period, elapsed, speed);
     const size_t bytes = (size_t)loop->w * loop->h * 3u;
@@ -195,7 +210,7 @@ static void update_loop(loop_t *loop, unsigned index, uint32_t elapsed, const lw
             loop->pin = pixels;
             loop->image = lw_pixel_rgb565_image(pixels, loop->w, loop->h, true);
             lv_image_set_src(loop->object, &loop->image);
-            lv_obj_remove_flag(loop->object, LV_OBJ_FLAG_HIDDEN);
+            if (!wind || view.gust_strength) lv_obj_remove_flag(loop->object, LV_OBJ_FLAG_HIDDEN);
             lv_obj_invalidate(loop->object);
             loop->shown = frame;
             loop->motion = previous == NULL || loop->waiting ? 0u : loop->motion - period;
@@ -311,18 +326,20 @@ static void update_plants(const lw_env_state_t *env, bool environmental, uint32_
     const unsigned step_ms = env->quality == LW_ENV_QUALITY_REDUCED ? 220u : 170u;
     const uint32_t elapsed = now - view.plant_updated;
     for (unsigned i = 0; i < PLANTS; ++i) {
-        if (!environmental || view.loop[i].pin != NULL ||
+        if (!environmental || !view.gust_strength || view.loop[i].pin != NULL ||
             (i > 0 && env->quality != LW_ENV_QUALITY_FULL)) {
             lv_obj_add_flag(view.plant[i].object, LV_OBJ_FLAG_HIDDEN);
         }
     }
     if (elapsed < step_ms) return;
     view.plant_updated = now;
+    if (!environmental || !view.gust_strength) return;
     view.plant_phase += (elapsed > 250u ? 250u : elapsed) * (550u + env->wind_speed);
     /* Phase offsets avoid making the two plants move in lockstep. The
      * eased triangular wave avoids a sudden snap at either turnaround. */
-    const unsigned amplitude = (env->quality == LW_ENV_QUALITY_REDUCED ? 3u : 5u) +
-                               (env->wind_speed + env->wind_gust) / 350u;
+    const unsigned peak = (env->quality == LW_ENV_QUALITY_REDUCED ? 3u : 6u) +
+                          (env->wind_speed + env->wind_gust) / 450u;
+    const unsigned amplitude = (peak * view.gust_strength + 127u) / 255u;
     for (unsigned i = 0; i < PLANTS; ++i) {
         const unsigned phase = ((view.plant_phase >> 15) + i * 22u) & 63u;
         const int rising = phase < 32u ? (int)phase : 63 - (int)phase;
@@ -333,26 +350,44 @@ static void update_plants(const lw_env_state_t *env, bool environmental, uint32_
     }
 }
 
-static void update_particles(const lw_env_state_t *env)
+static void update_particles(const lw_env_state_t *env, unsigned ms)
 {
     const bool authored_glass = !view.courtyard && view.wet_room_plate &&
                                 view.loop[2].glass && view.loop[2].pin != NULL;
-    const unsigned limit = authored_glass || env->quality == LW_ENV_QUALITY_OFF || env->rain < 100u ? 0 :
-        env->quality == LW_ENV_QUALITY_REDUCED ? 6u : env->rain > 700u ? DROPS : 10u;
+    const unsigned limit = authored_glass ? 0 : !view.courtyard ?
+        (env->quality == LW_ENV_QUALITY_REDUCED ? 5u : 9u) :
+        env->quality == LW_ENV_QUALITY_REDUCED ? 9u : env->rain > 700u ? DROPS : 17u;
+    if (limit) ++view.rain_ticks;
     for (unsigned i = 0; i < DROPS; ++i) {
         if (i >= limit) { lv_obj_add_flag(view.drop[i], LV_OBJ_FLAG_HIDDEN); continue; }
-        view.y[i] += (int16_t)(view.courtyard ? 8 + i % 3 : 3 + i % 2);
-        view.x[i] += env->wind_dir_deg != LW_ENV_DIR_UNKNOWN && env->wind_dir_deg > 180u ? -1 : 1;
-        const bool under_umbrella = view.courtyard && view.x[i] >= 375 && view.x[i] <= 710 &&
-                                    view.y[i] >= 125 && view.y[i] <= 430;
-        if (under_umbrella || view.y[i] > (view.courtyard ? 535 : 185) ||
-            view.x[i] < (view.courtyard ? 0 : 73) || view.x[i] > (view.courtyard ? 1022 : 196)) {
+        const int speed = view.courtyard ? 17 + (int)(i % 11u) : 4 + (int)(i % 5u);
+        view.y[i] += (int16_t)(speed * ms / 50u);
+        const int direction = env->wind_dir_deg != LW_ENV_DIR_UNKNOWN && env->wind_dir_deg > 180u ? -1 : 1;
+        if (view.courtyard) view.x[i] += (int16_t)(direction * (1 + view.gust_strength / 110u + view.drop_shift[i] / 3u));
+        const int x = view.x[i], y = view.y[i];
+        if (y > (view.courtyard ? 570 : 184) || x < 0 || x > 1022) {
             reset_particle(i);
-            view.y[i] = 0;
+            view.y[i] = (int16_t)(view.courtyard ? -(int)(random_next() % 95u) : 20);
+        }
+        /* Rain behind the real canopy/bench remains masked until the drop
+         * naturally falls out of the occluded area; don't teleport it to the top. */
+        const int from_peak = x - 542;
+        const bool covered = view.courtyard && view.umbrella &&
+            x >= 366 && x <= 719 && y + 16 >= 43 + from_peak * from_peak / 325 && y <= 440;
+        if (covered || view.y[i] < 0) {
+            lv_obj_add_flag(view.drop[i], LV_OBJ_FLAG_HIDDEN);
+            continue;
         }
         lv_obj_set_pos(view.drop[i], view.x[i], view.y[i]);
         lv_obj_remove_flag(view.drop[i], LV_OBJ_FLAG_HIDDEN);
     }
+}
+
+void lw_v52_effects_courtyard_wet_layout(bool umbrella, bool water_aligned)
+{
+    if (!view.courtyard) return;
+    view.umbrella = umbrella;
+    view.water_aligned = water_aligned;
 }
 
 void lw_v52_effects_room_wet_plate(bool ready)
@@ -399,6 +434,8 @@ void lw_v52_effects_rebase(uint32_t suspended_ms)
 {
     if (!view.parent) return;
     view.updated = view.particle_updated = view.plant_updated = lv_tick_get();
+    if (view.courtyard && view.gust.armed) view.gust.started += suspended_ms;
+    if (view.courtyard) lw_v52_rain_motion_rebase(&view.rain, view.updated);
     for (unsigned i = 0; i < LOOP_COUNT; ++i) {
         loop_t *loop = &view.loop[i];
         loop->requested += suspended_ms;
@@ -431,37 +468,62 @@ void lw_v52_effects_update(const lw_env_state_t *env, bool background_ready, boo
                 if (env->quality == LW_ENV_QUALITY_FULL) configure_loop(&view.loop[1], "flowers", 703, 173, weather, night);
                 if (env->quality == LW_ENV_QUALITY_FULL && weather >= LW_ENV_ART_RAIN)
                     configure_loop(&view.loop[2], "puddle", 368, 406, weather, night);
-            } else {
-                configure_loop(&view.loop[0], "curtain", 0, 0, weather, night);
-                if (env->quality == LW_ENV_QUALITY_FULL) {
-                    configure_loop(&view.loop[1], "vine", 793, 0, weather, night);
-                    if (weather >= LW_ENV_ART_RAIN) {
-                        loop_t *glass = &view.loop[2];
-                        snprintf(glass->file, sizeof(glass->file), "weather/room-glass-rain.lwfa");
-                        glass->glass = true; glass->x = 68; glass->y = 20;
-                    }
-                }
+            } else if (env->quality == LW_ENV_QUALITY_FULL && weather >= LW_ENV_ART_RAIN) {
+                /* Closed window: no airflow into the room. Animate only the
+                 * rain on the outside of the glass. */
+                loop_t *glass = &view.loop[2];
+                snprintf(glass->file, sizeof(glass->file), "weather/room-glass-rain.lwfa");
+                glass->glass = true; glass->x = 68; glass->y = 20;
             }
         }
     }
     /* Old whole-couple weather patches painted over both heads. Faces come
      * from the current backdrop instead; only independent wind/water layers
      * remain, using the art that's actually visible, not what is loading. */
+    if (view.courtyard && environmental) {
+        view.gust_strength = lw_v52_gust_step(&view.gust, now, weather == LW_ENV_ART_STORM);
+        if (view.gust_strength && !view.gust_active) ++view.gust_count;
+    } else {
+        view.gust_strength = 0;
+        lw_v52_gust_reset(&view.gust, now);
+    }
+    view.gust_active = view.gust_strength != 0;
     if (loops_enabled) {
         for (unsigned i = 0; i < LOOP_COUNT; ++i) {
-            if (view.loop[i].glass && !view.wet_room_plate) continue;
-            if (stream_frames) update_loop(&view.loop[i], i, elapsed, env);
-            else view.loop[i].waiting = false;
+            loop_t *loop = &view.loop[i];
+            if (loop->glass && !view.wet_room_plate) continue;
+            if (view.courtyard && i < PLANTS) {
+                const uint8_t opacity = view.gust_strength > 235u ? LV_OPA_COVER :
+                    (uint8_t)(view.gust_strength & ~31u);
+                if (opacity != loop->visibility) {
+                    loop->visibility = opacity;
+                    lv_obj_set_style_image_opa(loop->object, opacity, 0);
+                }
+                if (!view.gust_active) {
+                    if (loop->pin) lv_obj_add_flag(loop->object, LV_OBJ_FLAG_HIDDEN);
+                    loop->waiting = false;
+                    continue; /* No decorative frame reads during calm spells. */
+                }
+                if (loop->pin) lv_obj_remove_flag(loop->object, LV_OBJ_FLAG_HIDDEN);
+            }
+            if (stream_frames) update_loop(loop, i, elapsed, env);
+            else loop->waiting = false;
         }
     }
     update_plants(env, environmental, now);
     if (!environmental || env->rain < 100u) {
         for (unsigned i = 0; i < DROPS; ++i) lv_obj_add_flag(view.drop[i], LV_OBJ_FLAG_HIDDEN);
         view.particle_updated = now;
-    } else if (now - view.particle_updated >= 80) {
-        view.particle_updated = now - (now - view.particle_updated) % 80u;
-        update_particles(env);
+    } else if (now - view.particle_updated >= (view.courtyard ? 45u : 65u)) {
+        const unsigned dt = now - view.particle_updated;
+        view.particle_updated = now;
+        update_particles(env, dt > 140u ? 140u : dt);
     }
+    if (view.courtyard)
+        lw_v52_rain_motion_update(&view.rain, environmental && weather >= LW_ENV_ART_RAIN &&
+                                  env->rain >= 100u && view.water_aligned,
+                                  env->quality == LW_ENV_QUALITY_FULL, view.umbrella && view.water_aligned,
+                                  night, env->rain, now);
     if (environmental && env->thunder_level > 0) lv_obj_remove_flag(view.flash, LV_OBJ_FLAG_HIDDEN);
     else lv_obj_add_flag(view.flash, LV_OBJ_FLAG_HIDDEN);
 }
@@ -469,7 +531,10 @@ void lw_v52_effects_update(const lw_env_state_t *env, bool background_ready, boo
 lw_v52_effects_sample_t lw_v52_effects_sample(void)
 {
     lw_v52_effects_sample_t out = {.art = view.weather, .active = view.active,
-                                  .night = view.night, .updated = view.updated};
+                                  .night = view.night, .updated = view.updated,
+                                  .gust_strength = view.gust_strength, .gust_count = view.gust_count,
+                                  .rain_ticks = view.rain_ticks,
+                                  .umbrella_drips = view.rain.visible_drips, .ripples = view.rain.visible_ripples};
     if (!view.parent) return out;
     out.flash = !lv_obj_has_flag(view.flash, LV_OBJ_FLAG_HIDDEN);
     for (unsigned i = 0; i < DROPS; ++i)
@@ -480,6 +545,7 @@ lw_v52_effects_sample_t lw_v52_effects_sample(void)
 void lw_v52_effects_unmount(void)
 {
     if (!view.parent) return;
+    if (view.courtyard) lw_v52_rain_motion_unmount(&view.rain);
     for (unsigned i = 0; i < LOOP_COUNT; ++i) reset_loop(&view.loop[i]);
     for (unsigned i = 0; i < PLANTS; ++i) {
         plant_t *plant = &view.plant[i];

@@ -1484,6 +1484,8 @@ static void tick(lv_timer_t *timer)
          * moving weather overlays and sound only follow the committed plate. */
         const lw_env_state_t presented = lw_v52_effects_present_weather(lw_v52_environment(), court.shown_art,
                                                                         court.shown_night);
+        lw_v52_effects_courtyard_wet_layout(court.wet != WET_NONE,
+                                              court.wet == WET_BAKED || court.wet == WET_LIVE_ALIGNED);
         lw_v52_effects_update(&presented, true, true);
         lw_v52_scene_audio_tick(&presented, presented.night, lv_tick_get());
     }

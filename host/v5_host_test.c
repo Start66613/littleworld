@@ -22,6 +22,7 @@
 #include "lw_sfx.h"
 #include "lw_v52_effects.h"
 #include "lw_v52_loop_clock.h"
+#include "lw_v52_gust_clock.h"
 #include "lw_v52_weather_art.h"
 #include "lw_v52_scene_nav.h"
 #include "lw_v51_gift.h"
@@ -619,12 +620,14 @@ static void check_courtyard_actions(const char *root, const char *out, bool has_
     const lv_area_t vine = {300, 40, 360, 120};
     const uint32_t vine_before = courtyard_pixel_hash(vine);
     bool vine_moved = false;
-    for (unsigned i = 0; i < 90; ++i) {
+    for (unsigned i = 0; i < 320; ++i) {
         v5_host_test_advance(100);
         wait_for_asset_worker(8);
         vine_moved |= courtyard_pixel_hash(vine) != vine_before;
-        if (vine_moved && (!has_weather_assets ||
-            (lw_v52_effects_plant_steps() >= 4 && lw_v52_effects_plant_fallbacks() == 0))) break;
+        if (vine_moved && lw_v52_effects_sample().gust_strength > 0 &&
+            (has_weather_assets ?
+             (lw_v52_effects_plant_steps() >= 4 && lw_v52_effects_plant_fallbacks() == 0) :
+             lw_v52_effects_plant_fallbacks() == 2)) break;
     }
     expect(vine_moved, "visible ivy moves in the courtyard, even with the smaller card");
     if (has_weather_assets) {
@@ -1343,14 +1346,15 @@ int v51_host_test(const char *root, const char *out, lw_system_t *system)
         }
     }
 
-    /* The weather pack is only worth its megabytes if the room mounts the
-     * loops it ships; a still room means the effects layer is not wired. */
+    /* Even when legacy room curtain/vine loops are installed, a closed
+     * window may not schedule either; room glass rain is checked separately. */
     if (has_card_file(root, "weather/room-clear-day-curtain.lwfa")) {
-        for (unsigned i = 0; i < 20 && lw_v52_effects_loop_count() == 0; ++i) {
+        for (unsigned i = 0; i < 25; ++i) {
             v5_host_test_advance(100);
-            wait_for_asset_worker(15);
+            wait_for_asset_worker(3);
         }
-        expect(lw_v52_effects_loop_count() > 0, "the room mounts the weather loops it ships");
+        expect(lw_v52_effects_loop_count() == 0 && lw_v52_effects_sample().gust_count == 0,
+               "closed room never mounts the old dry curtain or vine loops");
     }
     chinese_input(root, out);
     lw_v5_reminders_open();
@@ -1500,6 +1504,37 @@ static void check_weather_effect_clock(void)
            "one long tick coalesces overdue steps without skipping the pending cache page");
 }
 
+static void check_gust_clock(void)
+{
+    lw_v52_gust_t gust = {.random = 17u};
+    unsigned burst = 0, quiet = 0, previous_burst = 0, transitions = 0;
+    bool varied = false;
+    const uint32_t start = UINT32_MAX - 5000u;
+    bool previous = false;
+    for (unsigned elapsed = 0; elapsed < 180000u; elapsed += 50u) {
+        const unsigned strength = lw_v52_gust_step(&gust, start + elapsed, false);
+        const bool blowing = strength != 0;
+        if (blowing && !previous) {
+            expect(quiet >= (transitions ? 10200u : 2400u),
+                   "wind waits through a real calm period, even across timer rollover");
+            quiet = 0;
+        }
+        if (!blowing && previous) {
+            expect(burst >= 1450u && burst <= 3450u, "gust has bounded duration");
+            varied |= previous_burst != 0 && previous_burst != burst;
+            previous_burst = burst;
+            burst = 0;
+            ++transitions;
+        }
+        if (blowing) burst += 50u;
+        else quiet += 50u;
+        previous = blowing;
+    }
+    expect(varied && transitions >= 5 && transitions <= 14, "gusts vary but are not continuous");
+    lw_v52_gust_reset(&gust, 200000);
+    expect(!lw_v52_gust_step(&gust, 200050, true), "after reset a gust does not replay immediately");
+}
+
 static void check_blank_weather(void)
 {
     swipe(980, 10, 0, 115);
@@ -1536,7 +1571,8 @@ static bool wait_yard_weather(lw_env_art_t art, bool night, bool *saw_approach,
             *effects_agree &= frame.art < LW_ENV_ART_RAIN && frame.drops == 0 && !frame.flash;
         }
         if (frame.art != LW_ENV_ART_STORM) *effects_agree &= !frame.flash;
-        if (frame.art < LW_ENV_ART_RAIN) *effects_agree &= frame.drops == 0;
+        if (frame.art < LW_ENV_ART_RAIN)
+            *effects_agree &= frame.drops == 0 && frame.umbrella_drips == 0 && frame.ripples == 0;
         if (frame.active && frame.art == art && frame.night == night) return true;
     }
     return false;
@@ -1558,6 +1594,7 @@ static void check_live_courtyard_weather(const char *root, const char *out)
     bool agree = true, approach = false;
     expect(wait_yard_weather(LW_ENV_ART_CLEAR, false, NULL, &agree),
            "automatically observed clear courtyard begins on the actual clear plate");
+    if (getenv("LW_WEATHER_MOTION_PREVIEW")) motion_capture(out, 285);
     /* Give waiting-room actors time to mount so the shelter lead-in is tested. */
     for (unsigned i = 0; i < 12; ++i) {
         v5_host_test_advance(100);
@@ -1568,7 +1605,22 @@ static void check_live_courtyard_weather(const char *root, const char *out)
     v5_host_test_weather(observation);
     expect(wait_yard_weather(LW_ENV_ART_RAIN, false, &approach, &agree) && approach,
            "live rain lets the pets approach before publishing the rain painting");
+    const unsigned rain_at_start = lw_v52_effects_sample().rain_ticks;
+    bool saw_bead = false, saw_ripple = false;
+    for (unsigned i = 0; i < 38; ++i) {
+        v5_host_test_advance(72);
+        wait_for_asset_worker(2);
+        const lw_v52_effects_sample_t water = lw_v52_effects_sample();
+        saw_bead |= water.umbrella_drips != 0;
+        saw_ripple |= water.ripples != 0;
+    }
+    expect(lw_v52_effects_sample().rain_ticks > rain_at_start + 20,
+           "outdoor rain streaks keep falling on the committed rain plate");
+    if (has_card_file(root, "weather/wet-layout.bin"))
+        expect(saw_bead && saw_ripple,
+               "aligned wet overlay shows independent moving umbrella drips and expanding puddle rings");
     screenshot(out, "weather-live-yard-rain");
+    if (getenv("LW_WEATHER_MOTION_PREVIEW")) motion_capture(out, 170);
     observation.weather_code = 95;
     v5_host_test_weather(observation);
     expect(wait_yard_weather(LW_ENV_ART_STORM, false, NULL, &agree),
@@ -1577,6 +1629,7 @@ static void check_live_courtyard_weather(const char *root, const char *out)
     expect(wait_yard_weather(LW_ENV_ART_STORM, true, NULL, &agree),
            "the night lantern switches to the actual night storm plate");
     screenshot(out, "weather-live-yard-storm-night");
+    if (getenv("LW_WEATHER_MOTION_PREVIEW")) motion_capture(out, 130);
     observation.weather_code = 0;
     observation.precipitation_mm = 0;
     v5_host_test_weather(observation);
@@ -1628,6 +1681,7 @@ static void check_room_weather_replacement(const char *root, const char *out)
 int v52_host_weather_test(const char *root, const char *out)
 {
     check_weather_effect_clock();
+    check_gust_clock();
     expect(glyphs_available(&lw_font_device_22, "天气设置：晴天多云阴天雨天雷雨，TF 卡 Wi-Fi 备份") &&
            glyphs_available(&lw_font_device_18, "已开启 · 已保存 · 无记录 · 保存失败 · 无 TF 卡") &&
            glyphs_available(&lw_font_device_18, "自动模式会使用公网 IP 确定大致位置，获取 Open-Meteo 天气。"),
