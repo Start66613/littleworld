@@ -23,6 +23,7 @@
 #include "lw_v52_scene_nav.h"
 #include "lw_v52_effects.h"
 #include "lw_v52_lighting.h"
+#include "lw_weather.h"
 
 #include "lw_path.h"
 #include "src/misc/cache/instance/lv_image_cache.h"
@@ -53,6 +54,7 @@ enum {
     ROOM_MOTES = 3, ROOM_IDLE_TICK_MS = 25, ROOM_REACTION_TICK_MS = 16,
     MOTE_TICK_MS = 25, PAIR_CACHE_FRAMES = 8,
     REACTION_START_LIMIT_MS = 700, SCENE_POLL_MS = 100, SCENE_RETRY_MS = 3000,
+    ROOM_WINTER_HEADER = 16, ROOM_WINTER_FRAMES = 3, ROOM_WINTER_POLL_MS = 100,
     ROOM_PET_CAP = 96 * 1024,
     ROOM_PET_POLL_MS = 85, ROOM_PET_TICK_MS = 48, ROOM_PET_DELAY_MS = 650
 };
@@ -90,6 +92,15 @@ typedef struct {
     unsigned lit_frame, light_key;
     bool present, unavailable, normals_done;
 } room_pet_t;
+
+typedef struct {
+    lv_obj_t *object;
+    lv_image_dsc_t frames[ROOM_WINTER_FRAMES];
+    const uint8_t *pin;
+    uint32_t asked, polled, started;
+    unsigned attempts, w, h, x, y, frame;
+    bool unavailable;
+} room_winter_t;
 
 static const char *const room_files[] = {"daily-room-day.lwr", "daily-room.lwr", "daily-room-night.lwr"};
 static const char *const weekdays[] = {"周日", "周一", "周二", "周三", "周四", "周五", "周六"};
@@ -148,6 +159,7 @@ static struct {
     int8_t breathing_offset;
     uint32_t pair_holds;
     room_pet_t pet;
+    room_winter_t winter;
     room_variant_t variant;
     lw_env_art_t weather;            /* requested by the shared model */
     lw_env_art_t visible_weather;    /* committed to the background object */
@@ -536,7 +548,7 @@ static void breathe_pair(void);
 
 static void let_pair_react(void)
 {
-    if (room.pair != NULL && assets.reaction_count != 0 &&
+    if (!room.winter.pin && room.pair != NULL && assets.reaction_count != 0 &&
         room.target_clip == assets.idle_clip &&
         (room.active_clip == NULL || room.active_clip == assets.idle_clip)) {
         request_pose(assets.reactions[room.next_reaction]);
@@ -712,7 +724,7 @@ static void advance_reaction(void)
 
 static void paint_pose(void)
 {
-    if (room.pair == NULL || room.active_clip == room.target_clip) return;
+    if (room.winter.pin || room.pair == NULL || room.active_clip == room.target_clip) return;
     if (!lw_sprite_play(room.pair, room.target_clip)) {
         ++room.pair_holds;
         return;
@@ -808,7 +820,7 @@ static void paint_scene(room_variant_t variant)
         lv_obj_set_style_image_recolor_opa(room.window.object, amount, 0);
         lw_win_tick(&room.window, lv_tick_get());
     }
-    lv_obj_t *pair_images[] = {lw_sprite_object(room.pair), room.pair_image};
+    lv_obj_t *pair_images[] = {lw_sprite_object(room.pair), room.pair_image, room.winter.object};
     for (unsigned i = 0; i < sizeof(pair_images) / sizeof(pair_images[0]); ++i) {
         lv_obj_t *pair = pair_images[i];
         if (pair == NULL) continue;
@@ -853,6 +865,7 @@ static void drift_mote(void)
 
 static void breathe_pair(void)
 {
+    if (room.winter.pin) return;
     lv_obj_t *drawable = room.active_clip != NULL ? lw_sprite_object(room.pair) : room.pair_image;
     if (drawable == NULL) return;
 
@@ -868,7 +881,7 @@ static void breathe_pair(void)
     lv_obj_set_style_translate_y(drawable, offset, 0);
 }
 
-static const uint8_t *room_pet_read(lw_file_cache_t *cache, const char *name, uint32_t offset,
+static const uint8_t *room_queue_read(lw_file_cache_t *cache, const char *name, uint32_t offset,
                                    size_t bytes, unsigned *attempts, uint32_t *asked)
 {
     const uint8_t *pin = lw_file_cache_borrow_ready(cache, name, offset, bytes);
@@ -880,6 +893,127 @@ static const uint8_t *room_pet_read(lw_file_cache_t *cache, const char *name, ui
     return pin;
 }
 
+/* LWW1 is a single aligned RGB565+A8 clip. Bounds and an even width
+ * guarantee each packed frame begins on a 16-bit boundary. The second
+ * read never uses an attacker-supplied file length. */
+static unsigned winter_get16(const uint8_t *p)
+{
+    return p[0] | ((unsigned)p[1] << 8);
+}
+
+static bool room_winter_header(room_winter_t *winter, const uint8_t *header)
+{
+    const unsigned w = winter_get16(header + 4), h = winter_get16(header + 6);
+    const unsigned x = winter_get16(header + 8), y = winter_get16(header + 10);
+    if (memcmp(header, "LWW1", 4) || !w || w > 256u || (w & 1u) || !h || h > 240u ||
+        x + w > ROOM_W || y + h > ROOM_H ||
+        winter_get16(header + 12) != ROOM_WINTER_FRAMES || winter_get16(header + 14) != 0)
+        return false;
+    winter->w = w;
+    winter->h = h;
+    winter->x = x;
+    winter->y = y;
+    return true;
+}
+
+static bool room_winter_wanted(const lw_env_state_t *env)
+{
+    if (env && env->sky == LW_ENV_SKY_SNOW) return true;
+    /* The UI explicitly disables automatic weather in every fixed preset.
+     * Only use the same fresh observation allowed by sync_weather(). The
+     * bounded comparison also rejects invalid floating point values. */
+    if (!lw_weather_is_enabled()) return false;
+    lw_weather_snapshot_t snapshot = {0};
+    lw_weather_get(&snapshot);
+    return snapshot.valid && !snapshot.stale &&
+           snapshot.temperature_c >= -100.0f && snapshot.temperature_c <= 10.0f;
+}
+
+static void room_winter_release(room_winter_t *winter)
+{
+    if (!winter->pin) return;
+    lv_image_set_src(winter->object, NULL);
+    visible(winter->object, false);
+    for (unsigned i = 0; i < ROOM_WINTER_FRAMES; ++i) {
+        lv_image_cache_drop(&winter->frames[i]);
+        winter->frames[i] = (lv_image_dsc_t){0};
+    }
+    lw_file_cache_unborrow(lw_v52_weather_art_cache(), winter->pin);
+    winter->pin = NULL;
+}
+
+static void room_winter_load(room_winter_t *winter)
+{
+    static const char name[] = "weather/room-wardrobe-winter.lww";
+    if (winter->unavailable || winter->pin || !winter->object) return;
+    lw_file_cache_t *cache = lw_v52_weather_art_cache();
+    if (!cache) { winter->unavailable = true; return; }
+    const unsigned pixels = winter->w * winter->h;
+    const size_t frame_bytes = 3u * pixels;
+    const uint8_t *pin = room_queue_read(cache, name, pixels ? ROOM_WINTER_HEADER : 0,
+        pixels ? ROOM_WINTER_FRAMES * frame_bytes : ROOM_WINTER_HEADER,
+        &winter->attempts, &winter->asked);
+    if (!pin) {
+        if (winter->attempts >= 2u && lv_tick_elaps(winter->asked) >= 1200u)
+            winter->unavailable = true;
+        return;
+    }
+    winter->attempts = 0;
+    if (!pixels) {
+        winter->unavailable = !room_winter_header(winter, pin);
+        lw_file_cache_unborrow(cache, pin);
+        return;
+    }
+    for (unsigned i = 0; i < ROOM_WINTER_FRAMES; ++i) {
+        const uint8_t *alpha = pin + frame_bytes * i + 2u * pixels;
+        unsigned j = 0;
+        while (j < pixels && !alpha[j]) ++j;
+        if (j == pixels) {
+            /* Do not hide the base pair for an all-transparent frame. */
+            winter->unavailable = true;
+            lw_file_cache_unborrow(cache, pin);
+            return;
+        }
+    }
+    for (unsigned i = 0; i < ROOM_WINTER_FRAMES; ++i)
+        winter->frames[i] = lw_pixel_rgb565_image(pin + frame_bytes * i, winter->w, winter->h, true);
+    winter->frame = 0;
+    winter->started = lv_tick_get() - room.motion_clock_offset;
+    lv_obj_set_pos(winter->object, (int32_t)winter->x, (int32_t)winter->y);
+    lv_image_set_src(winter->object, &winter->frames[0]);
+    winter->pin = pin;
+    visible(winter->object, true);
+    lv_obj_t *base = lw_sprite_object(room.pair);
+    if (base) visible(base, false);
+    if (room.pair_image) visible(room.pair_image, false);
+    request_pose(assets.idle_clip); /* Hold the seasonal pose, not a summer reaction. */
+}
+
+static void room_winter_tick(const lw_env_state_t *env)
+{
+    room_winter_t *winter = &room.winter;
+    const uint32_t now = lv_tick_get();
+    if (now - winter->polled >= ROOM_WINTER_POLL_MS) {
+        winter->polled = now;
+        const bool wanted = room_winter_wanted(env);
+        if (wanted) room_winter_load(winter);
+        else if (winter->pin) {
+            room_winter_release(winter);
+            request_pose(assets.idle_clip);
+            if (room.active_clip) visible(lw_sprite_object(room.pair), true);
+            else if (room.pair_image) visible(room.pair_image, true);
+        }
+    }
+    if (!winter->pin) return;
+    static const uint8_t breathing[] = {0, 1, 2, 1};
+    const unsigned phase = ((now - room.motion_clock_offset - winter->started) / 800u) % 4u;
+    const unsigned frame = env && env->quality == LW_ENV_QUALITY_FULL ? breathing[phase] : 0;
+    if (frame != winter->frame) {
+        winter->frame = frame;
+        lv_image_set_src(winter->object, &winter->frames[frame]);
+    }
+}
+
 static void room_pet_load(room_pet_t *pet, lw_file_cache_t *cache)
 {
     static const char filename[] = "courtyard.lwfa";
@@ -888,7 +1022,7 @@ static void room_pet_load(room_pet_t *pet, lw_file_cache_t *cache)
     const uint32_t offset = pet->clip_bytes ? pet->offset : pet->records ? LWFA_HEADER_BYTES : 0;
     const size_t bytes = pet->clip_bytes ? pet->clip_bytes : pet->records ?
                          LWFA_RECORD_BYTES * pet->records : LWFA_HEADER_BYTES;
-    const uint8_t *pin = room_pet_read(cache, filename, offset, bytes, &pet->attempts, &pet->asked);
+    const uint8_t *pin = room_queue_read(cache, filename, offset, bytes, &pet->attempts, &pet->asked);
     if (!pin) {
         if (pet->attempts >= 2 && lv_tick_elaps(pet->asked) >= 1200u) pet->unavailable = true;
         return;
@@ -944,7 +1078,7 @@ static void room_pet_load_normals(room_pet_t *pet, lw_file_cache_t *cache)
     if (pet->normals_done || !pet->present || !cache) return;
     const size_t bytes = lw_lighting_normal_pack_size(pet->width, pet->height, pet->frames);
     if (!bytes || bytes > ROOM_PET_CAP + 16u) { pet->normals_done = true; return; }
-    const uint8_t *pin = room_pet_read(cache, "lighting/cat.walk.lwn", 0, bytes,
+    const uint8_t *pin = room_queue_read(cache, "lighting/cat.walk.lwn", 0, bytes,
                                       &pet->normal_attempts, &pet->normal_asked);
     if (pin) {
         pet->normals_done = true;
@@ -1142,7 +1276,8 @@ static void motion_tick(lv_timer_t *timer)
         room.pose_elapsed = 0;
         room.pose_updated = lv_tick_get();
     }
-    if (room.pair != NULL) {
+    room_winter_tick(lw_v52_environment());
+    if (!room.winter.pin && room.pair != NULL) {
         if (room.target_clip != assets.idle_clip && room.active_clip != room.target_clip &&
             lv_tick_elaps(room.pose_requested) >= REACTION_START_LIMIT_MS) {
             /* A missing frame must not block the next available reaction. */
@@ -1251,6 +1386,8 @@ bool lw_v51_room_mount(lv_obj_t *parent, const char *root, bool courtyard_availa
             lw_sprite_set_read_ahead(room.pair, 3);
         }
     }
+    room.winter.object = image(room.container, 0, 0, NULL);
+    visible(room.winter.object, false);
     room.pet.object = image(room.container, 0, 0, NULL);
     if (room.pet.object != NULL) {
         visible(room.pet.object, false);
@@ -1405,7 +1542,13 @@ bool lw_v51_room_dock_position(int *translate_y)
     if (translate_y) *translate_y = lv_obj_get_style_translate_y(room.dock, 0);
     return true;
 }
-bool lw_v51_room_has_pair(void) { return room.active_clip != NULL || room.pair_image != NULL; }
+bool lw_v51_room_has_pair(void)
+{
+    return room.winter.pin || room.active_clip != NULL || room.pair_image != NULL;
+}
+
+bool lw_v51_room_winter_visible(void) { return room.winter.pin != NULL; }
+unsigned lw_v51_room_winter_frame(void) { return room.winter.pin ? room.winter.frame : 0u; }
 bool lw_v51_room_has_full_scene(void) { return room.using_full_scene; }
 const char *lw_v51_room_reaction_asset(void)
 {
@@ -1472,6 +1615,7 @@ void lw_v51_room_unmount(void)
         lv_image_set_src(room.pet.object, NULL);
         lv_image_cache_drop(&room.pet.image);
     }
+    room_winter_release(&room.winter);
     lw_file_cache_t *pet_cache = lw_v52_weather_art_cache();
     lw_file_cache_unborrow(pet_cache, room.pet.normal_pin);
     lw_file_cache_unborrow(pet_cache, room.pet.clip);
@@ -1512,7 +1656,7 @@ void lw_v51_room_life_react(void)
 {
     /* Public plates may have no couple reaction clip. Never move a seated
      * sprite as if it were a walk cycle or overwrite an in-flight tap. */
-    if (!room.container || room.pause || !room.pair || !assets.reaction_count ||
+    if (!room.container || room.pause || room.winter.pin || !room.pair || !assets.reaction_count ||
         room.target_clip != assets.idle_clip ||
         (room.active_clip && room.active_clip != assets.idle_clip)) return;
     request_pose(assets.reactions[room.next_reaction]);

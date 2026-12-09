@@ -1788,7 +1788,8 @@ static void check_room_weather_replacement(const char *root, const char *out)
 
 static void life_preview_frames(const char *out, const char *prefix, unsigned frames)
 {
-    if (!getenv("LW_NEW_LIFE_CAPTURE")) return;
+    const char *mode = getenv("LW_NEW_LIFE_CAPTURE");
+    if (!mode || (strcmp(mode, "knits") == 0 && strcmp(prefix, "snow-room-clip") != 0)) return;
     for (unsigned i=0;i<frames;++i) {
         char name[60];
         snprintf(name,sizeof(name),"%s-%04u",prefix,i);
@@ -1819,7 +1820,8 @@ static void check_snow_and_life(const char *root, const char *out)
             talked = true;
             talked_at = i;
         }
-        if (talked && !filmed && getenv("LW_NEW_LIFE_CAPTURE")) {
+        if (talked && !filmed && getenv("LW_NEW_LIFE_CAPTURE") &&
+            strcmp(getenv("LW_NEW_LIFE_CAPTURE"), "knits") != 0) {
             life_preview_frames(out,"duo-talk",205);
             filmed = true;
         }
@@ -1830,8 +1832,22 @@ static void check_snow_and_life(const char *root, const char *out)
     expect(indoor.snow > 0 && indoor.ripples == 0 && indoor.drops == 0 &&
            (!room_card || lw_v51_room_has_weather_scene()),
            "room shows snow through the window and the optional winter plate must load");
+    const bool wardrobe = has_card_file(root, "weather/room-wardrobe-winter.lww");
+    expect(lw_v51_room_winter_visible() == wardrobe,
+           "manual snow loads optional knits or cleanly keeps the original actors");
+    if (wardrobe) {
+        unsigned seen = 0;
+        for (unsigned i = 0; i < 38; ++i) {
+            v5_host_test_advance(100);
+            seen |= 1u << lw_v51_room_winter_frame();
+        }
+        expect(seen == 7u && lw_v51_room_has_pair(), "the visible winter actors use all breathing frames");
+        lw_v51_room_life_react();
+        v5_host_test_advance(1000);
+        expect(lw_v51_room_winter_visible(), "offline reactions preserve the active wardrobe");
+    }
     screenshot(out, "snow-room");
-    life_preview_frames(out,"snow-room-clip",54);
+    life_preview_frames(out,"snow-room-clip",wardrobe ? 135 : 54);
     control(LW_V5_LIFE_DIARY);
     expect(has_label(lw_v5_root(), "角色日记") &&
            (has_label(lw_v5_root(), "在窗边看见了雪花。") ||
@@ -1858,6 +1874,26 @@ static void check_snow_and_life(const char *root, const char *out)
         screenshot(out, "snow-courtyard");
         life_preview_frames(out,"snow-yard-clip",165);
         if (getenv("LW_SNOW_CAPTURE") != NULL) motion_capture(out, 240);
+    }
+    if (wardrobe) {
+        lw_v5_show(LW_V5_SETTINGS);
+        control(LW_V5_SET_WEATHER);
+        control(LW_V5_WEATHER_AUTO);
+        control(LW_V5_CANCEL);
+        lw_weather_snapshot_t reading = {.valid=true, .online=true, .status=LW_WEATHER_READY,
+            .weather_code=0, .temperature_c=7, .wind_gust_kmh=-1, .city="Xiangtan"};
+        v5_host_test_weather(reading);
+        lw_v5_show(LW_V5_HOME);
+        for (unsigned i = 0; i < 160 && !lw_v51_room_winter_visible(); ++i) {
+            v5_host_test_advance(100);
+            wait_for_asset_worker(4);
+        }
+        expect(lw_v51_room_winter_visible(), "fresh automatic cold sunny weather also selects knits");
+        reading.temperature_c = 18;
+        v5_host_test_weather(reading);
+        v5_host_test_advance(2400);
+        expect(!lw_v51_room_winter_visible() && lw_v51_room_has_pair(),
+               "fresh mild temperature restores normal actors");
     }
 }
 

@@ -17,6 +17,7 @@ from private_card_paths import public_card_copy_args, public_card_files
 ROOT = Path(__file__).resolve().parents[1]
 MANIFEST = "card-assets.json"
 WET_INDEX = "weather/wet-layout.bin"
+WINTER_KNITS = "weather/room-wardrobe-winter.lww"
 WET_MODES = {"unknown": 0, "baked": 1, "live": 2, "live-aligned": 3}
 WET_PLATES = tuple(f"weather/courtyard-{sky}-{part}.lwr"
                    for sky in ("rain", "storm") for part in ("day", "night"))
@@ -33,7 +34,7 @@ APPROVED_PUBLIC_LAYOUTS = {
 KINDS = {
     ".lwr": "scene-plate", ".lwfa": "animation", ".lwn": "sprite-normals",
     ".wav": "audio", ".lwcx": "device-content", ".lwph": "photo", ".lwp": "animation",
-    ".ttf": "font", ".bin": "binary", ".txt": "text",
+    ".ttf": "font", ".bin": "binary", ".txt": "text", ".lww": "wardrobe-clip",
 }
 SCENE = re.compile(r"(?:weather/)?(room|courtyard)-(?:(clear|cloudy|overcast|rain|storm|snow)-)?(day|night)(?:-(.*))?\.(lwr|lwfa)")
 # Geometry for authored assets added after the source-production manifest.
@@ -198,7 +199,22 @@ def _apply_precip_patch(path, receipt_path):
     return source_digest
 
 
-def compose(target, winter=None):
+def wardrobe_geometry(data):
+    if len(data) < 16:
+        raise ValueError("truncated wardrobe header")
+    magic, w, h, x, y, frames, flags = struct.unpack_from("<4s6H", data)
+    if (magic != b"LWW1" or not 0 < w <= 256 or w % 2 or not 0 < h <= 240 or
+            x + w > 1024 or y + h > 600 or frames != 3 or flags or len(data) != 16 + w*h*9):
+        raise ValueError("invalid wardrobe dimensions or payload length")
+    area = w*h
+    for i in range(3):
+        start = 16 + i*area*3 + area*2
+        if not any(data[start:start + area]):
+            raise ValueError("wardrobe frame has no visible pixels")
+    return {"position": [x, y], "dimensions": [w, h], "frames": frames}
+
+
+def compose(target, winter=None, wardrobe=None):
     base = ROOT / "dist" / "littleworld-v51-sd" / "littleworld"
     weather = ROOT / "dist" / "littleworld-v52-weather" / "littleworld"
     if not (base / "content.lwcx").is_file() or not (weather / "weather").is_dir():
@@ -252,6 +268,15 @@ def compose(target, winter=None):
                     raise ValueError(f"invalid winter asset: {rel}")
                 (target / rel).write_bytes(payload)
                 provenance[rel] = "winter-art-overlay"
+        if wardrobe is None and (winter / WINTER_KNITS).is_file():
+            wardrobe = winter / WINTER_KNITS
+    if wardrobe is not None:
+        payload = wardrobe.read_bytes()
+        author_metadata[WINTER_KNITS] = wardrobe_geometry(payload)
+        out = target / WINTER_KNITS
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_bytes(payload)
+        provenance[WINTER_KNITS] = "winter-knits-overlay"
     write_manifests(target, provenance, layouts, author_metadata)
 
 
@@ -261,6 +286,7 @@ def main():
     command.add_argument("destination", type=Path, nargs="?", help="new output directory; will contain littleworld/")
     command.add_argument("--verify", type=Path, metavar="LITTLEWORLD", help="read-only check of an already composed littleworld directory")
     parser.add_argument("--winter", type=Path, help="add optional winter art from the extracted public TF add-on")
+    parser.add_argument("--wardrobe", type=Path, help="add the optional cold-weather LWW1 clip")
     args = parser.parse_args()
     try:
         if args.verify is not None:
@@ -277,7 +303,7 @@ def main():
         out.parent.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix=".weather-card-", dir=out.parent) as scratch:
             tmp = Path(scratch) / "card"
-            compose(tmp / "littleworld", args.winter)
+            compose(tmp / "littleworld", args.winter, args.wardrobe)
             tmp.rename(out)
         print(out / "littleworld")
         return 0
