@@ -1,5 +1,6 @@
 /* Little World courtyard. SPDX-License-Identifier: MIT */
 #include "lw_v51_courtyard.h"
+#include "lw_lwfa.h"
 #include "lw_sfx.h"
 #include "lw_v52_effects.h"
 #include "lw_v52_lighting.h"
@@ -35,7 +36,7 @@ LV_FONT_DECLARE(lw_font_22);
 enum {
     WIDTH = 1024, HEIGHT = 600, ROOM_HEADER = 16,
     ROOM_SIZE = ROOM_HEADER + WIDTH * HEIGHT * 2,
-    PACK_HEADER = 16, PACK_RECORD = 32, PACK_LIMIT = 8 * 1024 * 1024, PACK_CLIPS = 48,
+    PACK_LIMIT = 8 * 1024 * 1024, PACK_CLIPS = 48,
     READ_CHUNK = 16 * 1024,
     PATH_LIMIT = 512, AMBIENT_TICK_MS = 32, MOTION_TICK_MS = 16
 };
@@ -214,42 +215,25 @@ static unsigned u16(const uint8_t *p)
     return p[0] | (unsigned)p[1] << 8;
 }
 
-static uint32_t u32(const uint8_t *p)
-{
-    return (uint32_t)u16(p) | (uint32_t)u16(p + 2) << 16;
-}
-
 static bool request_canceled(request_t *request)
 {
     return loader_get(&request->canceled) != 0;
 }
 
-static unsigned pack_record_count(const uint8_t *header, size_t size)
+/* Validate the same wire-format and payload spans as the room/embedded
+ * readers, but retain the courtyard's texture alignment and clip limits. */
+static bool pack_record(const uint8_t *record, lwfa_header_t header, clip_t *clip, uint32_t *offset)
 {
-    if (size < PACK_HEADER || memcmp(header, "LWFA0001", 8) != 0 ||
-        u16(header + 8) != 1 || u32(header + 12) != size) return 0;
-    const unsigned count = u16(header + 10);
-    return count != 0 && count <= PACK_CLIPS && PACK_HEADER + count * PACK_RECORD <= size ? count : 0;
-}
-
-/* The disk reader and the optional already-cached wet pack use the same
- * fixed-length index and byte bounds. Never derive an allocation from a
- * record before validating its size, alignment and file-relative offset. */
-static bool pack_record(const uint8_t *record, unsigned count, size_t size,
-                        clip_t *clip, uint32_t *offset)
-{
-    const unsigned frames = u16(record + 12);
-    const unsigned w = u16(record + 14), h = u16(record + 16);
-    const unsigned x = u16(record + 18), y = u16(record + 20);
-    const unsigned frame_ms = u16(record + 24);
-    const uint32_t at = u32(record + 28);
-    if (w == 0 || w > 512 || h == 0 || h > 384 || x > w || y > h ||
-        frames == 0 || frames > 32 || frame_ms < 20 || frame_ms > 2000 ||
-        at < PACK_HEADER + count * PACK_RECORD || at > size || (at & 1u) != 0 ||
-        (frames > 1 && (w * h & 1u) != 0) ||
-        (uint64_t)w * h * 3 * frames > size - at) return false;
-    *clip = (clip_t){NULL, w, h, x, y, frames, frame_ms};
-    *offset = at;
+    const lwfa_record_t r = lwfa_record_read(record);
+    uint32_t frame_bytes;
+    if (r.width == 0 || r.width > 512 || r.height == 0 || r.height > 384 ||
+        r.anchor_x < 0 || r.anchor_x > (int)r.width || r.anchor_y < 0 || r.anchor_y > (int)r.height ||
+        r.frames == 0 || r.frames > 32 || r.duration < 20 || r.duration > 2000 ||
+        (r.offset & 1u) != 0 || (r.frames > 1 && (r.width * r.height & 1u) != 0) ||
+        lwfa_frame_span(header, r, &frame_bytes) != LWFA_OK) return false;
+    *clip = (clip_t){NULL, r.width, r.height, (unsigned)r.anchor_x, (unsigned)r.anchor_y,
+                     r.frames, r.duration};
+    *offset = r.offset;
     return true;
 }
 
@@ -272,7 +256,7 @@ static FILE *open_asset(request_t *request, const char *name, size_t *bytes)
     FILE *file = fopen(path, "rb");
     if (file == NULL) return NULL;
     const long size = fseek(file, 0, SEEK_END) == 0 ? ftell(file) : -1;
-    if (size < PACK_HEADER || fseek(file, 0, SEEK_SET) != 0) {
+    if (size < LWFA_HEADER_BYTES || fseek(file, 0, SEEK_SET) != 0) {
         fclose(file);
         return NULL;
     }
@@ -354,20 +338,22 @@ static void read_motion_pack(request_t *request)
     size_t size;
     FILE *file = open_asset(request, "courtyard.lwfa", &size);
     if (file == NULL) return;
-    uint8_t header[PACK_HEADER];
-    if (size <= PACK_LIMIT && fread(header, 1, sizeof(header), file) == sizeof(header)) {
-        request->clip_count = pack_record_count(header, size);
+    uint8_t header[LWFA_HEADER_BYTES];
+    lwfa_header_t info;
+    if (size <= PACK_LIMIT && fread(header, 1, sizeof(header), file) == sizeof(header) &&
+        lwfa_header(header, sizeof(header), size, PACK_CLIPS, &info) == LWFA_OK) {
+        request->clip_count = info.records;
         for (unsigned i = 0; i < request->clip_count && !request_canceled(request); ++i) {
-            uint8_t record[PACK_RECORD];
+            uint8_t record[LWFA_RECORD_BYTES];
             if (fread(record, 1, sizeof(record), file) != sizeof(record)) {
                 request->clip_count = 0;
                 break;
             }
             memcpy(request->clips[i].name, record, sizeof(request->clips[i].name) - 1u);
-            (void)pack_record(record, request->clip_count, size, &request->clips[i].clip,
+            (void)pack_record(record, info, &request->clips[i].clip,
                               &request->clips[i].offset);
         }
-        size_t budget = size - PACK_HEADER - request->clip_count * PACK_RECORD;
+        size_t budget = size - LWFA_HEADER_BYTES - request->clip_count * LWFA_RECORD_BYTES;
         for (unsigned i = 0; i < request->clip_count && !request_canceled(request); ++i) {
             if (used_dry_clip(request->clips[i].name)) (void)load_clip(request, file, i, &budget);
         }
@@ -466,22 +452,15 @@ static void start_request(void)
 
 static clip_t find_pack_clip(const uint8_t *pack, size_t size, const char *name)
 {
-    if (pack == NULL) return (clip_t){0};
-    const unsigned records = pack_record_count(pack, size);
-    for (unsigned i = 0; i < records; ++i) {
-        const uint8_t *record = pack + PACK_HEADER + i * PACK_RECORD;
-        char key[13] = {0};
-        memcpy(key, record, 12);
-        if (strcmp(key, name) != 0) continue;
-        clip_t clip;
-        uint32_t offset;
-        if (pack_record(record, records, size, &clip, &offset)) {
-            clip.pixels = pack + offset;
-            return clip;
-        }
-        break;
-    }
-    return (clip_t){0};
+    lwfa_header_t header;
+    if (lwfa_header(pack, size, size, PACK_CLIPS, &header) != LWFA_OK) return (clip_t){0};
+    const uint8_t *record = lwfa_record_find(pack + LWFA_HEADER_BYTES,
+                                            size - LWFA_HEADER_BYTES, header.records, name);
+    clip_t clip;
+    uint32_t offset;
+    if (!record || !pack_record(record, header, &clip, &offset)) return (clip_t){0};
+    clip.pixels = pack + offset;
+    return clip;
 }
 
 static clip_t find_clip(const request_t *request, const char *name)
@@ -1191,7 +1170,7 @@ static void clear_shelter_patch(void)
 
 static void animate_shelter_patch(void)
 {
-    enum { HEADER = PACK_HEADER + PACK_RECORD };
+    enum { HEADER = LWFA_HEADER_BYTES + LWFA_RECORD_BYTES };
     const bool applicable = court.wet == WET_BAKED && court.night == court.shown_night;
     if (court.shelter.active && (!applicable || court.shelter.night != court.shown_night))
         clear_shelter_patch();
@@ -1213,14 +1192,15 @@ static void animate_shelter_patch(void)
             }
             return;
         }
-        const unsigned n = u16(header + 28), w = u16(header + 30), h = u16(header + 32);
-        const unsigned ms = u16(header + 40);
+        const uint8_t *record = header + LWFA_HEADER_BYTES;
+        const lwfa_record_t patch = lwfa_record_read(record);
+        const unsigned n = patch.frames, w = patch.width, h = patch.height, ms = patch.duration;
         const char *key = court.shown_night ? "shelter.N" : "shelter.D";
-        const bool valid = memcmp(header, "LWFA0001", 8) == 0 && u16(header + 8) == 1 &&
-            u16(header + 10) == 1 && memcmp(header + PACK_HEADER, key, 10) == 0 &&
-            n >= 3 && n <= 16 && w == 390 && h == 104 && ms >= 100 && ms <= 600 &&
-            u16(header + 34) == 0 && u16(header + 36) == 0 &&
-            u32(header + 44) == HEADER && u32(header + 12) == HEADER + (size_t)n * w * h * 3u;
+        lwfa_header_t info;
+        const bool valid = n >= 3 && n <= 16 && w == 390 && h == 104 && ms >= 100 && ms <= 600 &&
+            patch.anchor_x == 0 && patch.anchor_y == 0 && patch.offset == HEADER &&
+            lwfa_header(header, HEADER, HEADER + (size_t)n * w * h * 3u, 1, &info) == LWFA_OK &&
+            lwfa_record_find(record, LWFA_RECORD_BYTES, info.records, key) != NULL;
         lw_file_cache_unborrow(cache, header);
         if (!valid) {
             court.shelter.requests = 2;
