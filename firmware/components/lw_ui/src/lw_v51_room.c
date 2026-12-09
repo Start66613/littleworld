@@ -28,6 +28,7 @@
 #include "lw_v52_lighting.h"
 #include "lw_v52_winter_blink.h"
 #include "lw_weather.h"
+#include "lw_v52_wardrobe.h"
 
 #include "lw_path.h"
 #include "src/misc/cache/instance/lv_image_cache.h"
@@ -101,12 +102,20 @@ typedef struct {
 } room_pet_t;
 
 typedef struct {
+    uint32_t asked;
+    unsigned attempts, w, h, x, y, count;
+    bool checked, unavailable;
+} room_wardrobe_info_t;
+
+typedef struct {
     lv_obj_t *object;
     lv_image_dsc_t frames[ROOM_WINTER_FRAMES];
     const uint8_t *pin;
-    uint32_t asked, polled, started, stream_at;
-    unsigned attempts, w, h, x, y, frame, count, stream_slot;
-    bool unavailable;
+    uint32_t polled, started, stream_at, stream_wait;
+    unsigned w, h, x, y, frame, count, stream_slot;
+    lw_outfit_t outfit;
+    bool stream_pending;
+    room_wardrobe_info_t candidate[2];
     room_winter_blink_t blink;
 } room_winter_t;
 
@@ -927,9 +936,16 @@ static unsigned winter_get16(const uint8_t *p)
     return p[0] | ((unsigned)p[1] << 8);
 }
 
-static const char room_winter_file[] = "weather/room-wardrobe-winter.lww";
+static const struct { lw_outfit_t id; const char *file; } room_wardrobe[] = {
+    {LW_OUTFIT_KNITS, "weather/room-wardrobe-winter.lww"},
+    {LW_OUTFIT_LOUNGE, "weather/room-wardrobe-lounge.lww"}
+};
+static const char *room_wardrobe_file(lw_outfit_t outfit)
+{
+    return room_wardrobe[outfit == LW_OUTFIT_LOUNGE].file;
+}
 
-static bool room_winter_header(room_winter_t *winter, const uint8_t *header)
+static bool room_winter_header(room_wardrobe_info_t *winter, const uint8_t *header, bool lounge)
 {
     const unsigned w = winter_get16(header + 4), h = winter_get16(header + 6);
     const unsigned x = winter_get16(header + 8), y = winter_get16(header + 10);
@@ -938,7 +954,7 @@ static bool room_winter_header(room_winter_t *winter, const uint8_t *header)
                           count >= ROOM_WINTER_STREAM_MIN && count <= ROOM_WINTER_STREAM_FRAMES;
     const bool format = (memcmp(header, "LWW1", 4) == 0 && count == 3u) ||
                         (memcmp(header, "LWW8", 4) == 0 && count == ROOM_WINTER_FRAMES) || streamed;
-    if (!format || !w || w > 256u || (w & 1u) || !h || h > 240u ||
+    if (!format || (lounge && !streamed) || !w || w > 256u || (w & 1u) || !h || h > 240u ||
         x + w > ROOM_W || y + h > ROOM_H ||
         (!streamed && w * h * count * 3u > ROOM_WINTER_PAYLOAD_MAX) ||
         winter_get16(header + 14) != 0)
@@ -951,23 +967,64 @@ static bool room_winter_header(room_winter_t *winter, const uint8_t *header)
     return true;
 }
 
-static bool room_winter_wanted(const lw_env_state_t *env)
+static lw_wardrobe_context_t room_wardrobe_context(const lw_env_state_t *env)
 {
-    if (env && env->sky == LW_ENV_SKY_SNOW) return true;
-    /* The UI explicitly disables automatic weather in every fixed preset.
-     * Only use the same fresh observation allowed by sync_weather(). The
-     * bounded comparison also rejects invalid floating point values. */
-    if (!lw_weather_is_enabled()) return false;
     lw_weather_snapshot_t snapshot = {0};
-    lw_weather_get(&snapshot);
-    return snapshot.valid && !snapshot.stale &&
-           snapshot.temperature_c >= -100.0f && snapshot.temperature_c <= 10.0f;
+    if (lw_weather_is_enabled()) lw_weather_get(&snapshot);
+    return lw_wardrobe_context(env, false, snapshot.valid && !snapshot.stale, snapshot.temperature_c);
+}
+
+/* Do not expose a candidate to the chooser until at least its first frame
+ * and geometry are usable. Checks read into the existing bounded cache. */
+static bool room_wardrobe_frame(const uint8_t *frame, unsigned w, unsigned h, bool paired)
+{
+    const uint8_t *alpha = frame + 2u * w * h;
+    if (!paired) {
+        for (unsigned i = 0; i < w * h; ++i) if (alpha[i]) return true;
+        return false;
+    }
+    unsigned left = 0, right = 0;
+    for (unsigned y = 0; y < h; ++y)
+        for (unsigned x = 0; x < w; ++x)
+            if (alpha[y*w+x] > 127) {
+                if (x < w/2) ++left;
+                else ++right;
+                if (left >= 32u && right >= 32u) return true;
+            }
+    return false;
+}
+
+static void room_wardrobe_probe(room_wardrobe_info_t *info, lw_outfit_t outfit, lw_file_cache_t *cache)
+{
+    if (info->unavailable || info->checked || !cache) return;
+    const unsigned pixels = info->w * info->h;
+    const unsigned reads = info->count >= ROOM_WINTER_STREAM_MIN ? 1u : info->count;
+    const uint8_t *pin = room_queue_read(cache, room_wardrobe_file(outfit),
+        pixels ? ROOM_WINTER_HEADER : 0, pixels ? 3u * pixels * reads : ROOM_WINTER_HEADER,
+        &info->attempts, &info->asked);
+    if (!pin) {
+        if (info->attempts >= 2u && lv_tick_elaps(info->asked) >= 1200u) info->unavailable = true;
+        return;
+    }
+    info->attempts = 0;
+    if (!pixels) info->unavailable = !room_winter_header(info, pin, outfit == LW_OUTFIT_LOUNGE);
+    else {
+        info->checked = true;
+        for (unsigned i = 0; i < reads; ++i)
+            if (!room_wardrobe_frame(pin + i*3u*pixels, info->w, info->h, outfit == LW_OUTFIT_LOUNGE)) {
+                info->checked = false;
+                info->unavailable = true;
+                break;
+            }
+    }
+    lw_file_cache_unborrow(cache, pin);
 }
 
 static void room_winter_blink_load(room_winter_t *winter)
 {
     room_winter_blink_t *b = &winter->blink;
-    if (b->unavailable || b->pin || !winter->pin || winter->count != 3u ||
+    if (b->unavailable || b->pin || !winter->pin || winter->outfit != LW_OUTFIT_KNITS ||
+        winter->count != 3u ||
         !b->object[0] || !b->object[1]) return;
     lw_file_cache_t *cache = lw_v52_weather_art_cache();
     if (!cache) return;
@@ -1046,43 +1103,35 @@ static void room_winter_release(room_winter_t *winter)
     winter->pin = NULL;
 }
 
-static void room_winter_load(room_winter_t *winter)
+static void room_winter_load(room_winter_t *winter, lw_outfit_t outfit,
+                             room_wardrobe_info_t *info, lw_file_cache_t *cache)
 {
-    if (winter->unavailable || winter->pin || !winter->object) return;
-    lw_file_cache_t *cache = lw_v52_weather_art_cache();
-    if (!cache) { winter->unavailable = true; return; }
-    const unsigned pixels = winter->w * winter->h;
+    if (!info->checked || info->unavailable || !cache || !winter->object ||
+        (winter->pin && winter->outfit == outfit)) return;
+    const unsigned pixels = info->w * info->h;
     const size_t frame_bytes = 3u * pixels;
-    const unsigned reads = winter->count >= ROOM_WINTER_STREAM_MIN ? 1u : winter->count;
-    const uint8_t *pin = room_queue_read(cache, room_winter_file, pixels ? ROOM_WINTER_HEADER : 0,
-        pixels ? reads * frame_bytes : ROOM_WINTER_HEADER,
-        &winter->attempts, &winter->asked);
+    const unsigned reads = info->count >= ROOM_WINTER_STREAM_MIN ? 1u : info->count;
+    const uint8_t *pin = room_queue_read(cache, room_wardrobe_file(outfit), ROOM_WINTER_HEADER,
+        reads * frame_bytes, &info->attempts, &info->asked);
     if (!pin) {
-        if (winter->attempts >= 2u && lv_tick_elaps(winter->asked) >= 1200u)
-            winter->unavailable = true;
-        return;
+        if (info->attempts >= 2u && lv_tick_elaps(info->asked) >= 1200u) info->unavailable = true;
+        return; /* Hold the previous pair until the replacement frame is ready. */
     }
-    winter->attempts = 0;
-    if (!pixels) {
-        winter->unavailable = !room_winter_header(winter, pin);
+    info->attempts = 0;
+    if (!room_wardrobe_frame(pin, info->w, info->h, outfit == LW_OUTFIT_LOUNGE)) {
+        info->unavailable = true;
         lw_file_cache_unborrow(cache, pin);
         return;
     }
-    for (unsigned i = 0; i < reads; ++i) {
-        const uint8_t *alpha = pin + frame_bytes * i + 2u * pixels;
-        unsigned j = 0;
-        while (j < pixels && !alpha[j]) ++j;
-        if (j == pixels) {
-            /* Do not hide the base pair for an all-transparent frame. */
-            winter->unavailable = true;
-            lw_file_cache_unborrow(cache, pin);
-            return;
-        }
-    }
+    room_winter_release(winter);
+    winter->w = info->w; winter->h = info->h;
+    winter->x = info->x; winter->y = info->y; winter->count = info->count;
+    winter->outfit = outfit;
     for (unsigned i = 0; i < reads; ++i)
         winter->frames[i] = lw_pixel_rgb565_image(pin + frame_bytes * i, winter->w, winter->h, true);
     winter->frame = 0;
     winter->stream_at = 0;
+    winter->stream_pending = false;
     winter->stream_slot = 0;
     winter->started = lv_tick_get() - room.motion_clock_offset;
     lv_obj_set_pos(winter->object, (int32_t)winter->x, (int32_t)winter->y);
@@ -1100,22 +1149,31 @@ static void room_winter_stream(room_winter_t *winter, uint32_t elapsed, bool ani
     if (!animate && winter->frame == 0u) return;
     lw_file_cache_t *cache = lw_v52_weather_art_cache();
     if (!cache) return;
+    const char *file = room_wardrobe_file(winter->outfit);
     const unsigned next = animate ? (winter->frame + 1u) % winter->count : 0u;
     const size_t pixels = winter->w * winter->h, bytes = pixels * 3u;
     const size_t offset = ROOM_WINTER_HEADER + next * bytes;
     if (animate && elapsed - winter->stream_at < ROOM_WINTER_STREAM_MS) {
-        (void)lw_file_cache_prefetch(cache, room_winter_file, offset, bytes);
+        (void)lw_file_cache_prefetch(cache, file, offset, bytes);
         return;
     }
-    const uint8_t *pin = lw_file_cache_borrow_ready(cache, room_winter_file, offset, bytes);
+    const uint8_t *pin = lw_file_cache_borrow_ready(cache, file, offset, bytes);
     if (!pin) {
-        (void)lw_file_cache_prefetch(cache, room_winter_file, offset, bytes);
+        (void)lw_file_cache_prefetch(cache, file, offset, bytes);
+        if (winter->outfit == LW_OUTFIT_LOUNGE) {
+            if (!winter->stream_pending) {
+                winter->stream_wait = elapsed;
+                winter->stream_pending = true;
+            } else if (elapsed - winter->stream_wait >= 2400u) {
+                winter->candidate[1].unavailable = true;
+            }
+        }
         return; /* Never skip a painted frame to catch up with slow I/O. */
     }
-    size_t alpha = pixels * 2u;
-    while (alpha < bytes && !pin[alpha]) ++alpha;
-    if (alpha == bytes) {
+    winter->stream_pending = false;
+    if (!room_wardrobe_frame(pin, winter->w, winter->h, winter->outfit == LW_OUTFIT_LOUNGE)) {
         lw_file_cache_unborrow(cache, pin);
+        if (winter->outfit == LW_OUTFIT_LOUNGE) winter->candidate[1].unavailable = true;
         return;
     }
     lv_image_dsc_t *old = &winter->frames[winter->stream_slot];
@@ -1133,7 +1191,7 @@ static void room_winter_stream(room_winter_t *winter, uint32_t elapsed, bool ani
     winter->stream_at = elapsed;
     if (animate) {
         const unsigned following = (next + 1u) % winter->count;
-        (void)lw_file_cache_prefetch(cache, room_winter_file, ROOM_WINTER_HEADER + following * bytes, bytes);
+        (void)lw_file_cache_prefetch(cache, file, ROOM_WINTER_HEADER + following * bytes, bytes);
     }
 }
 
@@ -1143,12 +1201,29 @@ static void room_winter_tick(const lw_env_state_t *env)
     const uint32_t now = lv_tick_get();
     if (now - winter->polled >= ROOM_WINTER_POLL_MS) {
         winter->polled = now;
-        const bool wanted = room_winter_wanted(env);
-        if (wanted) {
-            room_winter_load(winter);
-            room_winter_blink_load(winter);
+        const lw_wardrobe_context_t ctx = room_wardrobe_context(env);
+        lw_file_cache_t *cache = lw_v52_weather_art_cache();
+        unsigned available = LW_OUTFIT_BIT(LW_OUTFIT_BASE);
+        bool pending = false;
+        for (unsigned i = 0; i < sizeof(room_wardrobe)/sizeof(*room_wardrobe); ++i) {
+            const lw_outfit_t id = room_wardrobe[i].id;
+            room_wardrobe_info_t *info = &winter->candidate[i];
+            const unsigned bit = LW_OUTFIT_BIT(id);
+            if (lw_wardrobe_local(ctx, bit) == LW_OUTFIT_BASE) continue;
+            room_wardrobe_probe(info, id, cache);
+            if (info->checked && !info->unavailable) available |= bit;
+            pending |= !info->checked && !info->unavailable;
         }
-        else if (winter->pin) {
+        const lw_outfit_t local = lw_wardrobe_local(ctx, available);
+        const lw_outfit_t a = pending ? local : lw_v52_wardrobe_pick(0, false, available, now);
+        const lw_outfit_t b = pending ? local : lw_v52_wardrobe_pick(1, false, available, now);
+        /* Seated clips are painted in pairs. A disagreement cannot create
+         * half an outfit, so use the locally suitable pair instead. */
+        const lw_outfit_t wanted = a == b ? a : local;
+        if (wanted == LW_OUTFIT_LOUNGE || wanted == LW_OUTFIT_KNITS) {
+            room_winter_load(winter, wanted, &winter->candidate[wanted == LW_OUTFIT_LOUNGE], cache);
+            room_winter_blink_load(winter);
+        } else if (winter->pin) {
             room_winter_release(winter);
             request_pose(assets.idle_clip);
             if (room.active_clip) visible(lw_sprite_object(room.pair), true);
@@ -1866,6 +1941,7 @@ bool lw_v51_room_has_pair(void)
     return room.winter.pin || room.active_clip != NULL || room.pair_image != NULL;
 }
 
+lw_outfit_t lw_v51_room_outfit(void) { return room.winter.pin ? room.winter.outfit : LW_OUTFIT_BASE; }
 bool lw_v51_room_winter_visible(void) { return room.winter.pin != NULL; }
 unsigned lw_v51_room_winter_frame(void) { return room.winter.pin ? room.winter.frame : 0u; }
 unsigned lw_v51_room_winter_frame_count(void) { return room.winter.pin ? room.winter.count : 0u; }

@@ -2,6 +2,7 @@
 #pragma once
 
 #include "lw_ui_clock.h"
+#include "lw_v52_wardrobe.h"
 #include "lvgl.h"
 
 typedef enum {
@@ -56,6 +57,7 @@ bool lw_v51_room_cat_napping(void);
 int lw_v51_room_cat_bed_motion(void);
 
 /* Native diagnostics for the optional seated winter clip. */
+lw_outfit_t lw_v51_room_outfit(void);
 bool lw_v51_room_winter_visible(void);
 unsigned lw_v51_room_winter_frame(void);
 unsigned lw_v51_room_winter_frame_count(void);

@@ -2027,8 +2027,11 @@ static void check_snow_and_life(const char *root, const char *out)
            (!room_card || lw_v51_room_has_weather_scene()),
            "room shows snow through the window and the optional winter plate must load");
     const bool wardrobe = has_card_file(root, "weather/room-wardrobe-winter.lww");
-    expect(lw_v51_room_winter_visible() == wardrobe,
-           "manual snow loads optional knits or cleanly keeps the original actors");
+    const bool lounge = has_card_file(root, "weather/room-wardrobe-lounge.lww") &&
+                        getenv("LW_LOUNGE_CORRUPT_FIXTURE") == NULL;
+    expect(lw_v51_room_outfit() == (wardrobe ? LW_OUTFIT_KNITS :
+           lounge ? LW_OUTFIT_LOUNGE : LW_OUTFIT_BASE),
+           "manual snow prefers optional knits, then validated warm lounge, then original actors");
     if (wardrobe) {
         const unsigned count = lw_v51_room_winter_frame_count();
         expect(count == 3u || count == 8u || count == 15u || count == 16u,
@@ -2200,6 +2203,65 @@ static void check_snow_and_life(const char *root, const char *out)
         expect(!lw_v51_room_winter_visible() && lw_v51_room_has_pair(),
                "fresh mild temperature restores normal actors");
     }
+}
+
+static void check_lounge_wardrobe(const char *root, const char *out)
+{
+    if (!has_card_file(root, "weather/room-wardrobe-lounge.lww")) return;
+    const bool film = getenv("LW_LOUNGE_CAPTURE") != NULL;
+    const bool malformed = getenv("LW_LOUNGE_CORRUPT_FIXTURE") != NULL;
+    lw_v5_show(LW_V5_SETTINGS);
+    control(LW_V5_SET_WEATHER);
+    control(LW_V5_WEATHER_AUTO);
+    control(LW_V5_CANCEL);
+    lw_weather_snapshot_t reading = {.valid=true, .online=true, .status=LW_WEATHER_READY,
+        .weather_code=0, .temperature_c=12, .wind_gust_kmh=-1, .city="Xiangtan"};
+    v5_host_test_weather(reading);
+    set_home_time(10, 30);
+    lw_v5_show(LW_V5_HOME);
+    unsigned seen = 0, count = 0;
+    for (unsigned i=0, shots=0; i<200u; ++i) {
+        wait_for_asset_worker(4);
+        v5_host_test_advance(40);
+        if (lw_v51_room_outfit() != LW_OUTFIT_LOUNGE) continue;
+        count = lw_v51_room_winter_frame_count();
+        seen |= 1u << lw_v51_room_winter_frame();
+        if (film && shots<83u) {
+            char name[48];
+            snprintf(name, sizeof(name), "lounge-room-%04u", shots++);
+            screenshot(out, name);
+        }
+        if ((!film || shots==83u) && seen == ((1u << count) - 1u)) break;
+    }
+    if (malformed) {
+        expect(seen==0u && lw_v51_room_has_pair(), "invalid optional lounge never hides the valid pair");
+        return;
+    }
+    expect((count==15u || count==16u) && seen==((1u << count)-1u) &&
+           lw_v51_room_has_pair(), "cool live weather selects the complete paired lounge animation");
+    screenshot(out, "lounge-room");
+    v5_host_test_clock((lw_date_t){2026,11,29},22,10,true);
+    lw_v5_show(LW_V5_NIGHT);
+    for (unsigned i=0; i<150u; ++i) {
+        wait_for_asset_worker(4);
+        v5_host_test_advance(40);
+        if (lw_v51_room_outfit()==LW_OUTFIT_LOUNGE && lw_v51_room_pair_relit()) break;
+    }
+    expect(lw_v51_room_outfit()==LW_OUTFIT_LOUNGE && lw_v51_room_pair_relit(),
+           "lounge pair is relit in the real night room");
+    if (film) for (unsigned i=0; i<58u; ++i) {
+        char name[48];
+        snprintf(name, sizeof(name), "lounge-room-night-%04u", i);
+        wait_for_asset_worker(4);
+        v5_host_test_advance(40);
+        screenshot(out, name);
+    }
+    screenshot(out, "lounge-room-night");
+    reading.temperature_c = 26;
+    v5_host_test_weather(reading);
+    v5_host_test_advance(2400);
+    expect(lw_v51_room_outfit()==LW_OUTFIT_BASE && lw_v51_room_has_pair(),
+           "hot weather restores the complete original pair rather than leaving duplicate actors");
 }
 
 int v52_host_weather_test(const char *root, const char *out)
@@ -2494,6 +2556,7 @@ int v52_host_weather_test(const char *root, const char *out)
     check_cat_bed_state(root, out);
     check_room_weather_replacement(root, out);
     check_snow_and_life(root, out);
+    check_lounge_wardrobe(root, out);
     check_plain_room_lighting(out);
     printf("V5.2 native weather: %u checks, %u failures\n", s_checks, s_failures);
     return s_failures ? 1 : 0;
