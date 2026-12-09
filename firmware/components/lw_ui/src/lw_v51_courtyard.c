@@ -315,6 +315,64 @@ static bool used_dry_clip(const char *name)
     return false;
 }
 
+/* The generated standing and rising clips disagree with the authored
+ * resting coat even in daylight. Grade saturated orange fur against the
+ * resting reference, before the shared lantern/rain lighting stage.
+ * The walk clips are included to avoid a second color jump on departure.
+ * Recolor the loader's own copy once; there is no extra buffer/frame work.
+ * Exact stock clip fingerprints leave custom packs of the same size alone. */
+static bool match_dog_coat(request_t *request, const char *name, const clip_t *clip, uint8_t *data)
+{
+    const bool stand = clip->frames == 16 && clip->width == 124 && clip->height == 94 &&
+                       strcmp(name, "dog.stand") == 0;
+    const bool rise = clip->frames == 15 && clip->width == 136 && clip->height == 95 &&
+                      strcmp(name, "dog.rise") == 0;
+    const bool stride = clip->frames == 5 && clip->width == 120 && clip->height == 88 &&
+                        (strcmp(name, "dog.walk") == 0 || strcmp(name, "dog.left") == 0);
+    if (!stand && !rise && !stride) return true;
+    const uint32_t stock = stand ? UINT32_C(0x1b283a81) : rise ? UINT32_C(0x463ae12a) :
+                           strcmp(name, "dog.walk") == 0 ? UINT32_C(0xed030823) : UINT32_C(0x62f91285);
+    const size_t pixels = (size_t)clip->width * clip->height;
+    const size_t bytes = pixels * 3u * clip->frames;
+    uint32_t digest = UINT32_C(2166136261);
+    for (size_t i = 0; i < bytes; ++i) {
+        if (i % READ_CHUNK == 0 && request_canceled(request)) return false;
+        digest = (digest ^ data[i]) * UINT32_C(16777619);
+    }
+    if (digest != stock) return true;
+
+    for (unsigned frame = 0; frame < clip->frames; ++frame) {
+        if (request_canceled(request)) return false;
+        if (rise && frame == 0) continue; /* This frame already matches dog.rest. */
+        const bool crouched = rise && frame <= 6;
+        const int red_bias = crouched || (stride && frame == 2) ? 0 : -1;
+        const int green_bias = stride ? (frame == 0 ? -2 : -1) :
+                               crouched ? (frame <= 3 ? 2 : 1) : 0;
+        const int blue_bias = stride ? (frame == 1 || frame == 3 ? 1 : 0) : crouched ? 2 : 1;
+        uint8_t *rgb = data + (size_t)frame * pixels * 3u;
+        const uint8_t *alpha = rgb + pixels * 2u;
+        for (size_t i = 0; i < pixels; ++i) {
+            if (alpha[i] == 0) continue;
+            const unsigned value = u16(rgb + 2u * i);
+            int r = (int)(value >> 11);
+            int g = (int)((value >> 5) & 63u);
+            int b = (int)(value & 31u);
+            /* Reject white fur, black outlines and pink tongue. Feather
+             * by chroma so the correction retains the coat's shading. */
+            if (r < 10 || r - g / 2 < 4 || g / 2 - b < 4) continue;
+            const int chroma = r - b;
+            const int weight = chroma <= 8 ? 0 : chroma < 16 ? chroma - 8 : 8;
+            r += (weight * red_bias - 4) / 8;
+            g += (weight * green_bias + (green_bias < 0 ? -4 : 4)) / 8;
+            b += (weight * blue_bias + 4) / 8;
+            const unsigned graded = (unsigned)(r << 11 | g << 5 | b);
+            rgb[2u * i] = (uint8_t)graded;
+            rgb[2u * i + 1] = (uint8_t)(graded >> 8);
+        }
+    }
+    return true;
+}
+
 static bool load_clip(request_t *request, FILE *file, unsigned i, size_t *budget)
 {
     clip_t *clip = &request->clips[i].clip;
@@ -325,7 +383,8 @@ static bool load_clip(request_t *request, FILE *file, unsigned i, size_t *budget
     if (bytes > *budget) return false;
     uint8_t *data = lw_pixel_alloc(bytes);
     if (data == NULL) return false;
-    if (!read_pixels(request, file, data, request->clips[i].offset, bytes)) {
+    if (!read_pixels(request, file, data, request->clips[i].offset, bytes) ||
+        !match_dog_coat(request, request->clips[i].name, clip, data)) {
         free(data);
         return false;
     }

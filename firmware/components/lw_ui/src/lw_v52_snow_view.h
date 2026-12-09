@@ -1,13 +1,19 @@
 /* Scene-local snow and cold breaths, with no new frame buffers. SPDX-License-Identifier: MIT */
 #pragma once
-#include "lvgl.h"
+#include "lw_v52_effects.h"
+#include "lw_v52_snow_atlas.inc"
 
-enum { LW_SNOW_FLAKES = 22, LW_SNOW_PUFFS = 4, LW_SNOW_SUBPIXEL = 16 };
+enum { LW_SNOW_FLAKES = 26, LW_SNOW_PUFFS = 4, LW_SNOW_Q = 64, LW_SNOW_STEP_MS = 20 };
+typedef struct {
+    int32_t x, y;          /* fixed-point screen pixels */
+    int16_t vx, vy;        /* fixed-point pixels per second */
+    uint16_t rest_ms, key;
+    uint8_t depth, sprite, opacity, tint;
+} lw_snow_particle_t;
 typedef struct {
     lv_obj_t *flakes[LW_SNOW_FLAKES], *puffs[LW_SNOW_PUFFS];
-    int16_t x[LW_SNOW_FLAKES], y[LW_SNOW_FLAKES]; /* sixteenth-pixel positions */
-    uint8_t phase[LW_SNOW_FLAKES];
-    uint32_t seed, last, breathe, next_breath;
+    lw_snow_particle_t particle[LW_SNOW_FLAKES];
+    uint32_t seed, last, phase_ms, pending_ms, breathe, next_breath;
     bool courtyard, active, exhaling, winter_plate, night;
     unsigned breaths, flakes_visible;
 } lw_snow_view_t;
@@ -30,124 +36,188 @@ static lv_obj_t *snow_dot(lv_obj_t *parent)
     return o;
 }
 
-/* Use the same 22 objects for three depths. Interleaving keeps depth in
- * the first nine objects, which is the low-effects budget. */
+/* Smooth sampled air eddies. Faster scales are sampled by the close
+ * plane; a shared low-frequency field and the real gust keep coherence. */
+static int snow_wave(uint32_t phase)
+{
+    static const int8_t sin_lut[32] = {
+        0,12,24,35,45,52,58,62,63,62,58,52,45,35,24,12,
+        0,-12,-24,-35,-45,-52,-58,-62,-63,-62,-58,-52,-45,-35,-24,-12,
+    };
+    const unsigned i = (phase >> 3) & 31u;
+    const int a = sin_lut[i], b = sin_lut[(i+1u)&31u], t = (int)(phase&7u);
+    return (a*(8-t)+b*t)/8;
+}
+
 static unsigned snow_depth(unsigned i)
 {
-    return i % 6u == 0 ? 2u : i % 3u == 1 ? 1u : 0u;
+    return i % 7u == 0 ? 2u : i % 3u == 1 ? 1u : 0u;
 }
 
-static int snow_side(bool courtyard, unsigned i)
+static void snow_spawn(lw_snow_view_t *s, unsigned i, bool initial)
 {
-    if (!courtyard) return i % 4u == 0 ? 2 : 1;
-    const unsigned depth = snow_depth(i);
-    return depth == 2u ? (i % 12u == 0 ? 9 : 8) : depth == 1u ? 6 : 3;
-}
-
-static void snow_reset_flake(lw_snow_view_t *s, unsigned i, bool initial)
-{
-    const int x = s->courtyard ? (int)(snow_draw(s) % 1024u) :
-                                 85 + (int)(snow_draw(s) % 103u);
-    const int y = initial ? (int)(snow_draw(s) % (s->courtyard ? 600u : 186u)) :
-                            -10 - (int)(snow_draw(s) % 28u);
-    s->x[i] = (int16_t)(x * LW_SNOW_SUBPIXEL);
-    s->y[i] = (int16_t)(y * LW_SNOW_SUBPIXEL);
-    s->phase[i] = (uint8_t)(snow_draw(s) % 64u);
+    lw_snow_particle_t *p = &s->particle[i];
+    const bool yard = s->courtyard;
+    const int x = yard ? -12 + (int)(snow_draw(s) % 1048u) : 83 + (int)(snow_draw(s)%107u);
+    const int y = initial ? (int)(snow_draw(s) % (yard ? 600u : 183u)) :
+                             -6-(int)(snow_draw(s) % (yard ? 135u : 28u));
+    p->key = (uint16_t)snow_draw(s);
+    p->x = x*LW_SNOW_Q;
+    p->y = y*LW_SNOW_Q;
+    p->depth = (uint8_t)(yard ? snow_depth(i) : 0u);
+    p->vx = 0;
+    p->vy = (int16_t)((yard ? 26+(int)p->depth*19+(int)(p->key%15u) : 19+(int)(p->key%10u))*LW_SNOW_Q);
+    p->rest_ms = 0;
 }
 
 static void lw_snow_mount(lw_snow_view_t *s, lv_obj_t *parent, bool courtyard)
 {
     s->courtyard = courtyard;
-    s->seed = lv_tick_get() ^ UINT32_C(0x5e5a1431);
     const unsigned cap = courtyard ? LW_SNOW_FLAKES : 11u;
-    for (unsigned i = 0; i < cap; ++i) {
-        s->flakes[i] = snow_dot(parent);
-        if (!s->flakes[i]) continue;
-        const int side = snow_side(courtyard, i);
-        lv_obj_set_size(s->flakes[i], side, side);
-        if (courtyard) {
-            const unsigned depth = snow_depth(i);
-            lv_obj_set_style_bg_color(s->flakes[i], lv_color_hex(depth ? 0xf7fcff : 0xe3efff), 0);
-            lv_obj_set_style_bg_opa(s->flakes[i], depth == 2u ? LV_OPA_90 : depth ? LV_OPA_80 : LV_OPA_70, 0);
-            /* A soft cool rim separates only the nearest flakes from the
-             * bright plaster and snow-covered ground, without a blur layer. */
-            if (depth == 2u) {
-                lv_obj_set_style_border_width(s->flakes[i], 1, 0);
-                lv_obj_set_style_border_color(s->flakes[i], lv_color_hex(0xb3cbe3), 0);
-                lv_obj_set_style_border_opa(s->flakes[i], LV_OPA_40, 0);
-            }
-        } else {
-            lv_obj_set_style_bg_opa(s->flakes[i], LV_OPA_60, 0);
-        }
+    for (unsigned i=0; i<cap; ++i) {
+        lv_obj_t *o = lv_image_create(parent);
+        if (!o) continue;
+        s->flakes[i] = o;
+        s->particle[i].sprite = UINT8_MAX;
+        s->particle[i].tint = UINT8_MAX;
+        lv_obj_remove_style_all(o);
+        lv_obj_remove_flag(o, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_add_flag(o, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_set_style_image_recolor_opa(o, LV_OPA_COVER, 0);
     }
-    if (courtyard) for (unsigned i = 0; i < LW_SNOW_PUFFS; ++i) s->puffs[i] = snow_dot(parent);
+    if (courtyard) for (unsigned i=0; i<LW_SNOW_PUFFS; ++i) s->puffs[i] = snow_dot(parent);
 }
 
 static void lw_snow_hide(lw_snow_view_t *s)
 {
     if (!s->active) return;
-    for (unsigned i = 0; i < LW_SNOW_FLAKES; ++i)
+    for (unsigned i=0; i<LW_SNOW_FLAKES; ++i)
         if (s->flakes[i]) lv_obj_add_flag(s->flakes[i], LV_OBJ_FLAG_HIDDEN);
-    for (unsigned i = 0; i < LW_SNOW_PUFFS; ++i)
+    for (unsigned i=0; i<LW_SNOW_PUFFS; ++i)
         if (s->puffs[i]) lv_obj_add_flag(s->puffs[i], LV_OBJ_FLAG_HIDDEN);
     s->active = s->exhaling = false;
     s->flakes_visible = 0;
 }
 
+static void snow_step(lw_snow_view_t *s, unsigned i, int air)
+{
+    lw_snow_particle_t *p = &s->particle[i];
+    const int depth = p->depth, x = p->x/LW_SNOW_Q, y = p->y/LW_SNOW_Q;
+    if (p->rest_ms) {
+        p->rest_ms = (uint16_t)(p->rest_ms + LW_SNOW_STEP_MS);
+        if (p->rest_ms >= 460u) snow_spawn(s, i, false);
+        return;
+    }
+    const int wx = snow_wave(s->phase_ms/14u+(unsigned)((x+24)*2+(y+144))/10u);
+    const int flutter = snow_wave(s->phase_ms/(6u+p->key%9u)+p->key);
+    const int lift = snow_wave(s->phase_ms/(11u+p->key%6u)+p->key/7u);
+    const int shear = s->courtyard ? (wx*(7+depth*2)+flutter*(8+depth*3)) :
+                                     (wx*3+flutter*4);
+    /* Larger flakes in the near plane cross more screen space. Inertia
+     * blends gust, alternating lee-side eddies and individual drag. */
+    int tx = (air*(s->courtyard ? 3+depth : 2)*LW_SNOW_Q)/5+shear;
+    const int ty = (s->courtyard ? 26+depth*19+(int)(p->key%15u) : 19+(int)(p->key%10u)) *
+                   LW_SNOW_Q+lift*(4+depth*2);
+    if (s->courtyard && x<310 && y>120 && y<320) tx=tx*3/4; /* wall lee */
+    p->vx = (int16_t)(p->vx+(tx-p->vx)/(5+depth));
+    p->vy = (int16_t)(p->vy+(ty-p->vy)/7);
+    p->x += p->vx/(1000/LW_SNOW_STEP_MS);
+    p->y += p->vy/(1000/LW_SNOW_STEP_MS);
+
+    /* A few flakes reach the stone in each depth plane. Stop and fade,
+     * rather than drawing suspended flakes through the foreground. This
+     * is contact, not an accumulating ground layer or object collider. */
+    if (s->courtyard && s->winter_plate && p->key%3u == 0 && x>195 && x<835) {
+        const int floor_y = 432+depth*49+(int)(p->key%36u);
+        if (y <= floor_y && p->y >= floor_y*LW_SNOW_Q) {
+            p->y = floor_y*LW_SNOW_Q;
+            p->rest_ms = 1;
+        }
+    }
+    if (p->y >= (s->courtyard ? 610 : 190)*LW_SNOW_Q) snow_spawn(s,i,false);
+    const int left = s->courtyard ? -25 : 79, width = s->courtyard ? 1074 : 115;
+    if (p->x >= (left+width)*LW_SNOW_Q) p->x -= width*LW_SNOW_Q;
+    else if (p->x < left*LW_SNOW_Q) p->x += width*LW_SNOW_Q;
+}
+
+static void snow_render(lw_snow_view_t *s, unsigned i, unsigned cap)
+{
+    lw_snow_particle_t *p = &s->particle[i];
+    lv_obj_t *o = s->flakes[i];
+    if (!o) return;
+    const int size = p->depth == 2u ? 10 : 4+2*p->depth;
+    const int x = p->x/LW_SNOW_Q-size/2, y = p->y/LW_SNOW_Q-size/2;
+    const bool masked = s->courtyard ? (x>=1024 || x+size<=0 || y>=600) :
+        (y<0 || y+size>187 || x+size>189 || (x+size>119 && x<=136) ||
+         (y+size>36 && y<=45) || (y+size>110 && y<=121) ||
+         x < (y<92 ? 85-y/12 : 75-(y-92)/4));
+    if (i>=cap || y+size<=0 || masked) { lv_obj_add_flag(o,LV_OBJ_FLAG_HIDDEN); return; }
+
+    const unsigned cycle = s->phase_ms/(150u+p->key%110u)+p->key/15u;
+    const unsigned sprite = p->depth*4u+(p->rest_ms ? 1u : cycle%4u);
+    if (p->sprite != sprite) {
+        p->sprite = (uint8_t)sprite;
+        lv_image_set_src(o,&snow_masks[sprite]);
+    }
+    /* Warm snow under the real courtyard lamp, cooler outside its pool.
+     * Subtle brightness varies by orientation instead of a flashing rim. */
+    const unsigned tint = !s->night ? 0u :
+        (s->courtyard && x>725 && x<846 && y>65 && y<252) ? 2u : 1u;
+    if (p->tint != tint) {
+        static const uint32_t colors[] = {0xf2f8ff,0xdceaff,0xffddab};
+        p->tint = (uint8_t)tint;
+        lv_obj_set_style_image_recolor(o,lv_color_hex(colors[tint]),0);
+    }
+    unsigned opacity = s->courtyard ? 166u+22u*p->depth+(p->key%21u)+(cycle%4u)*5u : 144u;
+    if (p->rest_ms) opacity = opacity*(460u-p->rest_ms)/650u;
+    if (y<9 && s->courtyard) opacity=opacity*(unsigned)(y+size)/((unsigned)size+9u);
+    opacity &= ~7u;
+    if (p->opacity != opacity) {
+        p->opacity = (uint8_t)opacity;
+        lv_obj_set_style_image_opa(o,(lv_opa_t)opacity,0);
+    }
+    lv_obj_set_pos(o,x,y);
+    lv_obj_remove_flag(o,LV_OBJ_FLAG_HIDDEN);
+    ++s->flakes_visible;
+}
+
 static void lw_snow_update(lw_snow_view_t *s, bool enabled, bool full, bool winter_plate,
-                           bool night, unsigned wind, uint32_t now)
+                           bool night, unsigned gust, uint32_t now)
 {
     if (!enabled) { lw_snow_hide(s); return; }
-    if (!s->active || s->winter_plate != winter_plate || s->night != night) {
-        lw_snow_hide(s);
+    if (!s->active) {
         s->active = true;
-        s->winter_plate = winter_plate; s->night = night;
-        for (unsigned i = 0; i < LW_SNOW_FLAKES; ++i) snow_reset_flake(s, i, true);
-        s->next_breath = now + 450u + snow_draw(s) % 850u;
+        s->seed = s->courtyard ? UINT32_C(0xb2240761) : UINT32_C(0x5e5a1431);
+        s->phase_ms = s->pending_ms = 0;
+        s->last = now-40u;
+        for (unsigned i=0; i<LW_SNOW_FLAKES; ++i) snow_spawn(s,i,true);
+        s->next_breath = now+450u+snow_draw(s)%850u;
     }
-    const uint32_t elapsed = now - s->last;
-    if (elapsed < 40u) return;
-    const int dt = elapsed > 95u ? 95 : (int)elapsed;
+    /* Asset arrival and lighting changes don't restart an ongoing fall. */
+    s->winter_plate = winter_plate;
+    s->night = night;
+    uint32_t elapsed = now-s->last;
+    if (elapsed<40u) return;
+    if (elapsed>100u) elapsed=100u;
     s->last = now;
     const unsigned cap = s->courtyard ? (full ? LW_SNOW_FLAKES : 9u) : (full ? 11u : 5u);
-    s->flakes_visible = 0;
-    for (unsigned i = 0; i < LW_SNOW_FLAKES; ++i) {
-        lv_obj_t *o = s->flakes[i];
-        if (!o) continue;
-        if (i >= cap) { lv_obj_add_flag(o, LV_OBJ_FLAG_HIDDEN); continue; }
-        const unsigned depth = snow_depth(i);
-        /* Per-depth speed and smooth, phase-shifted drift rather than a
-         * synchronized left/right step. A capped delta skips catch-up after
-         * a long frame; positions wrap only once on this bounded step. */
-        const unsigned speed = s->courtyard ? 19u + depth * 17u + i % 7u : 15u + i % 5u;
-        const unsigned drift = wind > 600u ? 600u : wind;
-        const unsigned turn = (unsigned)((now / (19u + i % 11u) + s->phase[i]) % 64u);
-        const int sway = (int)(turn < 32u ? turn : 63u - turn) - 16;
-        const int wind_px16 = ((int)drift * (s->courtyard ? 2 + (int)depth : 1) / 30);
-        s->x[i] += (int16_t)(wind_px16 * dt / 50);
-        s->y[i] += (int16_t)((int)speed * dt / 50);
-        if (s->y[i] >= (s->courtyard ? 609 : 187) * LW_SNOW_SUBPIXEL)
-            snow_reset_flake(s, i, false);
-        const int left = s->courtyard ? -24 : 85;
-        const int width = s->courtyard ? 1072 : 103;
-        if (s->x[i] >= (left + width) * LW_SNOW_SUBPIXEL)
-            s->x[i] -= (int16_t)(width * LW_SNOW_SUBPIXEL);
-        const int x = s->x[i] / LW_SNOW_SUBPIXEL +
-                      sway * (s->courtyard ? 1 + (int)depth : 1) / 3;
-        const int y = s->y[i] / LW_SNOW_SUBPIXEL;
-        /* Snow is outdoors: fit the actual two glass apertures, including
-         * the flake's footprint, and never paint over mullions or curtains. */
-        const int side = snow_side(s->courtyard, i);
-        const bool masked = !s->courtyard &&
-            (s->y[i] < 0 || x + side > 189 || y + side > 187 ||
-             (x + side > 119 && x <= 136) ||
-             (y + side > 36 && y <= 45) ||
-             (y + side > 110 && y <= 121) || x < (y < 92 ? 85 - y / 12 : 75 - (y - 92) / 4));
-        if (s->y[i] < 0 || masked) { lv_obj_add_flag(o, LV_OBJ_FLAG_HIDDEN); continue; }
-        lv_obj_set_pos(o,x,y);
-        lv_obj_remove_flag(o,LV_OBJ_FLAG_HIDDEN);
-        ++s->flakes_visible;
+    const lw_env_state_t *env = lw_v52_environment();
+    const unsigned base = env ? env->wind_speed : 0u;
+    /* Treat screen-right as east: meteorological bearings name where the
+     * wind comes FROM, and north/south wind has little x component. Unknown
+     * bearings retain a light rightward prevailing wind in this painting.
+     * Use the same weather and gust strength as the foliage. */
+    const int projection = env && env->wind_dir_deg != LW_ENV_DIR_UNKNOWN ?
+        -snow_wave((uint32_t)env->wind_dir_deg*256u/360u) : 50;
+    const int air = 3+projection*((int)(base/34u)+(int)(gust/5u)+3)/63;
+    s->pending_ms += elapsed;
+    while (s->pending_ms>=LW_SNOW_STEP_MS) {
+        s->phase_ms += LW_SNOW_STEP_MS;
+        s->pending_ms -= LW_SNOW_STEP_MS;
+        for (unsigned i=0; i<cap; ++i) snow_step(s,i,air);
     }
+    s->flakes_visible = 0;
+    for (unsigned i=0; i<LW_SNOW_FLAKES; ++i) snow_render(s,i,cap);
     if (!s->courtyard) return;
     if (!s->exhaling && (int32_t)(now - s->next_breath) >= 0) {
         s->exhaling=true; s->breathe=now; ++s->breaths;
