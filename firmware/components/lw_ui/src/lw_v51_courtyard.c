@@ -696,6 +696,15 @@ static void pose(actor_t *actor, const clip_t *clip, unsigned frame, int x, int 
  * are byte-identical to the original rain animation's source art. */
 static wet_plate_t identify_wet_plate(const lv_image_dsc_t *image)
 {
+    lw_v52_wet_layout_t layout;
+    if (lw_v52_weather_art_wet_layout(image, &layout)) {
+        switch (layout) {
+        case LW_V52_WET_BAKED: return WET_BAKED;
+        case LW_V52_WET_LIVE: return WET_LIVE;
+        case LW_V52_WET_LIVE_ALIGNED: return WET_LIVE_ALIGNED;
+        case LW_V52_WET_UNKNOWN: return WET_BAKED_UNKNOWN;
+        }
+    }
     uint32_t hash = UINT32_C(2166136261);
     for (unsigned y = 19; y < HEIGHT; y += 23) for (unsigned x = 11; x < WIDTH; x += 17) {
         hash = (hash ^ u16(image->data + ((size_t)y * WIDTH + x) * 2u)) * UINT32_C(16777619);

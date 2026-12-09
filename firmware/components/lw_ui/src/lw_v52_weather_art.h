@@ -19,3 +19,9 @@ const lv_image_dsc_t *lw_v52_weather_art_get(bool courtyard, lw_env_art_t weathe
 bool lw_v52_weather_art_is_loaded(const lv_image_dsc_t *image);
 lw_file_cache_t *lw_v52_weather_art_cache(void);
 lw_file_cache_stats_t lw_v52_weather_art_stats(void);
+/* An explicit card contract when present. Missing/malformed legacy cards
+ * return false; a declared but mismatched paint returns UNKNOWN. */
+typedef enum {
+    LW_V52_WET_UNKNOWN, LW_V52_WET_BAKED, LW_V52_WET_LIVE, LW_V52_WET_LIVE_ALIGNED
+} lw_v52_wet_layout_t;
+bool lw_v52_weather_art_wet_layout(const lv_image_dsc_t *image, lw_v52_wet_layout_t *layout);

@@ -1,43 +1,211 @@
 #!/usr/bin/env python3
-"""Compose the public V5.2 weather demo card without touching a real SD card."""
+"""Compose and verify the public V5.2 weather demo card without touching a real SD card."""
 # SPDX-License-Identifier: MIT
 import argparse
 from pathlib import Path
+import hashlib
+import json
+import re
 import shutil
+import struct
+import tempfile
+import zlib
 
 ROOT = Path(__file__).resolve().parents[1]
+MANIFEST = "card-assets.json"
+WET_INDEX = "weather/wet-layout.bin"
+WET_MODES = {"unknown": 0, "baked": 1, "live": 2, "live-aligned": 3}
+WET_PLATES = tuple(f"weather/courtyard-{sky}-{part}.lwr"
+                   for sky in ("rain", "storm") for part in ("day", "night"))
+# Reviewed exact paints used by the public package. Unknown replacements are
+# inventoried but not automatically certified by a conventional filename.
+APPROVED_PUBLIC_LAYOUTS = {
+    "6e369f60c0e08accf880d6c83fbc4cec7498faa5d032068332e96fda54735934": "baked",
+    "324823163dce564482e90c64453131d00c9fbe73572755dc719968c12eb7efc8": "baked",
+    "d2f45c86cd51afe6aded30408bcb62eb37f9d1cdfbc34555a469b672060ec1e0": "live",
+    "74820eb710e14ff80c62ec2f845fb17faec6c3d1ab0ef27562dafac8688dd3b2": "live",
+    "f6661a068d9846fc69b3aae3a348e7ba37a4e6dc0e4e5dfe7f6fab488d2de0fb": "live-aligned",
+    "a2a13b844fa1acafbc52e97b6f6846d9f7ced151ddc8b605dcb2ed67ffc82675": "live-aligned",
+}
+KINDS = {
+    ".lwr": "scene-plate", ".lwfa": "animation", ".lwn": "sprite-normals",
+    ".wav": "audio", ".lwcx": "device-content", ".lwph": "photo", ".lwp": "animation",
+    ".ttf": "font", ".bin": "binary", ".txt": "text",
+}
+SCENE = re.compile(r"(?:weather/)?(room|courtyard)-(?:(clear|cloudy|overcast|rain|storm)-)?(day|night)(?:-(.*))?\.(lwr|lwfa)")
+# Geometry for authored assets added after the source-production manifest.
+# Keyed by filename because these files are explicitly fixed to the V5.2 canvas.
+FIXED_ORIGINS = {
+    "weather/shelter-day.lwfa": [350, 325],
+    "weather/shelter-night.lwfa": [350, 325],
+    "weather/room-glass-rain.lwfa": [68, 20],
+}
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("destination", type=Path, help="new output directory; will contain littleworld/")
-    args = parser.parse_args()
-    out = args.destination.resolve()
-    if out.exists():
-        parser.error("destination already exists; choose a new directory")
+
+def _hash_file(path):
+    digest = hashlib.sha256()
+    crc = size = 0
+    with path.open("rb") as stream:
+        while chunk := stream.read(128 * 1024):
+            digest.update(chunk)
+            crc = zlib.crc32(chunk, crc)
+            size += len(chunk)
+    return {"bytes": size, "sha256": digest.hexdigest(), "crc32": f"{crc:08x}"}
+
+
+def _inventory(card):
+    report = {}
+    for path in sorted(card.rglob("*")):
+        if path.is_file():
+            rel = path.relative_to(card).as_posix()
+            if rel != MANIFEST:
+                report[rel] = _hash_file(path)
+    return report
+
+
+def _wet_index(inventory, layouts):
+    content = bytearray(b"LWWP0001")
+    for name in WET_PLATES:
+        entry = inventory.get(name)
+        mode = WET_MODES[layouts.get(name, "unknown")] if entry else 0
+        content.extend(struct.pack("<IB3x", int(entry["crc32"], 16) if entry else 0, mode))
+    return bytes(content)
+
+
+def write_manifests(card, provenance, layouts, author_metadata):
+    """Derive release integrity from actual card bytes, not from guessed input hashes."""
+    index = card / WET_INDEX
+    index.parent.mkdir(parents=True, exist_ok=True)
+    inventory = _inventory(card)
+    if layouts is None:
+        layouts = {name: APPROVED_PUBLIC_LAYOUTS.get(inventory[name]["sha256"], "unknown")
+                   for name in WET_PLATES if name in inventory}
+    index.write_bytes(_wet_index(inventory, layouts))
+    inventory[WET_INDEX] = _hash_file(index)
+    resources = []
+    for name, stamps in sorted(inventory.items()):
+        source_fields = author_metadata.get(name, {})
+        row = {
+            "file": name,
+            "type": "runtime-compatibility-index" if name == WET_INDEX else KINDS.get(Path(name).suffix, "other"),
+            **stamps,
+            "origin": provenance.get(name, "generated" if name == WET_INDEX else "existing-card"),
+        }
+        if match := SCENE.fullmatch(name):
+            scene, sky, daypart, layer, kind = match.groups()
+            row.update(scene=scene, weather=sky or "clear", daypart=daypart)
+            if layer:
+                row["layer"] = layer
+            if kind == "lwr":
+                row.update(dimensions=[1024, 600], position=[0, 0], anchor=[0, 0])
+        if row["type"] != "scene-plate":
+            for field in ("position", "anchor", "dimensions", "frames", "frame_interval_ms"):
+                if source_fields.get(field) is not None:
+                    row[field] = source_fields[field]
+        if name in FIXED_ORIGINS:
+            row.update(position=FIXED_ORIGINS[name], anchor=[0, 0])
+        if name in WET_PLATES:
+            row["pet_layout"] = layouts.get(name, "unknown")
+        resources.append(row)
+    manifest = {
+        "format": "littleworld-tf-assets/1",
+        "canvas": [1024, 600],
+        "runtime_compatibility": {
+            "base": "Little World V5.1 LWCX card",
+            "weather_overlay": "V5.2",
+            "wet_plates": WET_INDEX,
+            "without_wet_index": "legacy sampled wet-plate signatures",
+        },
+        "resources": resources,
+    }
+    (card / MANIFEST).write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+
+def verify_manifests(card):
+    """Read-only verification of actual, missing, modified and unlisted files."""
+    manifest = json.loads((card / MANIFEST).read_text(encoding="utf-8"))
+    if manifest.get("format") != "littleworld-tf-assets/1":
+        raise ValueError("unsupported card manifest format")
+    records = manifest["resources"]
+    expected = {row["file"]: row for row in records}
+    if len(expected) != len(records):
+        raise ValueError("duplicate card manifest paths")
+    observed = _inventory(card)
+    problems = [f"missing {name}" for name in sorted(expected.keys() - observed.keys())]
+    problems.extend(f"unlisted {name}" for name in sorted(observed.keys() - expected.keys()))
+    problems.extend(f"mismatch {name}" for name in sorted(observed.keys() & expected.keys())
+                    if any(expected[name].get(key) != value for key, value in observed[name].items()))
+    layouts = {name: expected[name].get("pet_layout", "unknown") for name in WET_PLATES if name in expected}
+    if WET_INDEX in observed:
+        index = _wet_index(observed, layouts)
+        index_entry = observed[WET_INDEX]
+        if index_entry["bytes"] != len(index) or index_entry["sha256"] != hashlib.sha256(index).hexdigest():
+            problems.append(f"layout inconsistent with final plates: {WET_INDEX}")
+    return problems
+
+
+def compose(target):
     base = ROOT / "dist" / "littleworld-v51-sd" / "littleworld"
     weather = ROOT / "dist" / "littleworld-v52-weather" / "littleworld"
     if not (base / "content.lwcx").is_file() or not (weather / "weather").is_dir():
-        parser.error("public base card and V5.2 weather overlay are required")
-    target = out / "littleworld"
+        raise ValueError("public base card and V5.2 weather overlay are required")
+    author_metadata = {r["file"]: r for r in json.loads(
+        (ROOT / "docs/v52/weather-assets.json").read_text(encoding="utf-8"))["resources"]}
     shutil.copytree(base, target)
+    provenance = {path.relative_to(target).as_posix(): "v5.1-base"
+                  for path in target.rglob("*") if path.is_file()}
     for folder in ("weather", "sfx"):
         for source in sorted((weather / folder).rglob("*")):
             if not source.is_file():
                 continue
-            name = target / folder / source.relative_to(weather / folder)
+            rel = f"{folder}/{source.relative_to(weather / folder).as_posix()}"
+            name = target / rel
             # Keep the baked-pet ordinary-rain paintings. For thunderstorms
             # use the exact overlay paintings matched to rain.lwfa and live pets.
-            paired_storm = folder == "weather" and source.name in {
-                "courtyard-storm-day.lwr", "courtyard-storm-night.lwr"}
+            paired_storm = rel in WET_PLATES[2:]
             if name.exists() and not paired_storm:
+                provenance[rel] = ("v5.1-baked-rain-kept" if rel in WET_PLATES[:2]
+                                   else "v5.1-base-kept-over-overlay")
                 continue
             name.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(source, name)
+            provenance[rel] = "v5.2-storm-paired-with-rain-motion" if paired_storm else "v5.2-overlay"
     # The original flash-shadow faces match only identified storm paintings.
     rain_clip = ROOT / "assets-src" / "courtyard-rain-2026-12-07" / "runtime" / "rain.lwfa"
     if not (target / "weather" / "rain.lwfa").exists() and rain_clip.is_file():
         shutil.copy2(rain_clip, target / "weather" / "rain.lwfa")
-    print(target)
+        provenance["weather/rain.lwfa"] = "courtyard-rain-author-motion"
+    write_manifests(target, provenance, None, author_metadata)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    command = parser.add_mutually_exclusive_group(required=True)
+    command.add_argument("destination", type=Path, nargs="?", help="new output directory; will contain littleworld/")
+    command.add_argument("--verify", type=Path, metavar="LITTLEWORLD", help="read-only check of an already composed littleworld directory")
+    args = parser.parse_args()
+    try:
+        if args.verify is not None:
+            problems = verify_manifests(args.verify.resolve())
+            if problems:
+                for problem in problems:
+                    print(problem)
+                return 1
+            print("card manifest verified")
+            return 0
+        out = args.destination.resolve()
+        if out.exists():
+            parser.error("destination already exists; choose a new directory")
+        out.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix=".weather-card-", dir=out.parent) as scratch:
+            tmp = Path(scratch) / "card"
+            compose(tmp / "littleworld")
+            tmp.rename(out)
+        print(out / "littleworld")
+        return 0
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        parser.error(str(exc))
+
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

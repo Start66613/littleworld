@@ -39,8 +39,8 @@
 #define ENTRIES 64
 #define QUEUE 24
 #define MAX_FRAME (4u*1024u*1024u)
-typedef struct { char file[128]; uint64_t offset; size_t bytes; uint32_t generation; } cache_key_t;
-typedef struct { cache_key_t key; uint8_t *data; uint64_t used; unsigned state; unsigned pins; } entry_t;
+typedef struct { char file[128]; uint64_t offset; size_t bytes; uint32_t generation; bool checksum; } cache_key_t;
+typedef struct { cache_key_t key; uint8_t *data; uint64_t used; unsigned state; unsigned pins; uint32_t crc; } entry_t;
 struct lw_file_cache {
     char root[512]; entry_t entries[ENTRIES]; cache_key_t queue[QUEUE]; unsigned head,count;
     uint32_t generation; uint64_t clock; bool stop,active; lw_file_cache_stats_t stats;
@@ -108,7 +108,7 @@ static bool make_key(lw_file_cache_t *c,const char *file,uint64_t offset,size_t 
     memset(key,0,sizeof(*key)); strcpy(key->file,file); key->offset=offset; key->bytes=bytes; return true;
 }
 static bool same(const cache_key_t *a,const cache_key_t *b)
-{ return a->offset==b->offset && a->bytes==b->bytes && a->generation==b->generation && !strcmp(a->file,b->file); }
+{ return a->offset==b->offset && a->bytes==b->bytes && a->generation==b->generation && a->checksum==b->checksum && !strcmp(a->file,b->file); }
 static bool read_current(lw_file_cache_t *c, const cache_key_t *key)
 {
     lock(c);
@@ -167,6 +167,24 @@ static entry_t *reserve(lw_file_cache_t *c,const cache_key_t *key)
     if (c->stats.resident_bytes>c->stats.peak_bytes) c->stats.peak_bytes=c->stats.resident_bytes;
     return slot;
 }
+static uint32_t range_crc32(const uint8_t *data, size_t bytes)
+{
+    /* A nibble table keeps the optional manifest integrity check bounded
+     * without adding a second pass to regular sprite cache reads. */
+    static const uint32_t table[16] = {
+        0x00000000u, 0x1db71064u, 0x3b6e20c8u, 0x26d930acu,
+        0x76dc4190u, 0x6b6b51f4u, 0x4db26158u, 0x5005713cu,
+        0xedb88320u, 0xf00f9344u, 0xd6d6a3e8u, 0xcb61b38cu,
+        0x9b64c2b0u, 0x86d3d2d4u, 0xa00ae278u, 0xbdbdf21cu,
+    };
+    uint32_t crc = UINT32_MAX;
+    for (size_t i = 0; i < bytes; ++i) {
+        crc ^= data[i];
+        crc = table[crc & 15u] ^ (crc >> 4);
+        crc = table[crc & 15u] ^ (crc >> 4);
+    }
+    return ~crc;
+}
 static bool load_key(lw_file_cache_t *c,cache_key_t key,void *dst)
 {
     lock(c);
@@ -184,6 +202,7 @@ static bool load_key(lw_file_cache_t *c,cache_key_t key,void *dst)
     c->stats.misses++; entry_t *e=reserve(c,&key); unlock(c);
     if (!e) return dst ? read_file(c,&key,dst,false) : false;
     bool ok=read_file(c,&key,e->data,dst==NULL);
+    if (ok && key.checksum) e->crc = range_crc32(e->data,key.bytes);
     lock(c); c->stats.loading--;
     if (ok && dst) memcpy(dst,e->data,key.bytes);
     if (ok && key.generation==c->generation && !c->stop) { e->state=2; if (!dst) c->stats.prefetched++; }
@@ -191,16 +210,18 @@ static bool load_key(lw_file_cache_t *c,cache_key_t key,void *dst)
     unlock(c); return ok;
 }
 static const uint8_t *borrow(lw_file_cache_t *c, const char *relative, uint64_t offset,
-                             size_t bytes, bool allow_read)
+                             size_t bytes, bool allow_read, uint32_t *crc)
 {
     if (!c) return NULL;
     cache_key_t key;
     if (!make_key(c,relative,offset,bytes,&key)) return NULL;
+    key.checksum = crc != NULL;
     lock(c); key.generation=c->generation;
     for (unsigned i=0;i<ENTRIES;i++) {
         entry_t *e=&c->entries[i];
         if (e->state==2 && same(&e->key,&key)) {
             e->pins++; e->used=++c->clock; c->stats.hits++; c->stats.borrows++;
+            if (crc) *crc=e->crc;
             const uint8_t *data=e->data; unlock(c); return data;
         }
     }
@@ -223,11 +244,16 @@ static const uint8_t *borrow(lw_file_cache_t *c, const char *relative, uint64_t 
 }
 const uint8_t *lw_file_cache_borrow(lw_file_cache_t *c, const char *relative, uint64_t offset, size_t bytes)
 {
-    return borrow(c, relative, offset, bytes, true);
+    return borrow(c, relative, offset, bytes, true, NULL);
 }
 const uint8_t *lw_file_cache_borrow_ready(lw_file_cache_t *c, const char *relative, uint64_t offset, size_t bytes)
 {
-    return borrow(c, relative, offset, bytes, false);
+    return borrow(c, relative, offset, bytes, false, NULL);
+}
+const uint8_t *lw_file_cache_borrow_ready_crc(lw_file_cache_t *c,const char *relative,
+                                              uint64_t offset,size_t bytes,uint32_t *crc)
+{
+    return crc ? borrow(c, relative, offset, bytes, false, crc) : NULL;
 }
 void lw_file_cache_unborrow(lw_file_cache_t *c,const void *data)
 {
@@ -325,15 +351,20 @@ lw_file_cache_t *lw_file_cache_open_async(const char *root,size_t budget)
 
 bool lw_file_cache_read(lw_file_cache_t *c,const char *file,uint64_t offset,void *dst,size_t bytes)
 { cache_key_t key; return dst && make_key(c,file,offset,bytes,&key) && load_key(c,key,dst); }
-bool lw_file_cache_prefetch(lw_file_cache_t *c,const char *file,uint64_t offset,size_t bytes)
+static bool prefetch(lw_file_cache_t *c,const char *file,uint64_t offset,size_t bytes,bool checksum)
 {
     cache_key_t key; if (!make_key(c,file,offset,bytes,&key)) return false;
+    key.checksum=checksum;
     lock(c); key.generation=c->generation;
     for (unsigned i=0;i<ENTRIES;i++) if (c->entries[i].state && same(&c->entries[i].key,&key)) { unlock(c); return true; }
     for (unsigned i=0;i<c->count;i++) if (same(&c->queue[(c->head+i)%QUEUE],&key)) { unlock(c); return true; }
     if (c->count==QUEUE || c->stop) { c->stats.queue_drops++; unlock(c); return false; }
     c->queue[(c->head+c->count)%QUEUE]=key; c->count++; unlock(c); signal_worker(c); return true;
 }
+bool lw_file_cache_prefetch(lw_file_cache_t *c,const char *file,uint64_t offset,size_t bytes)
+{ return prefetch(c,file,offset,bytes,false); }
+bool lw_file_cache_prefetch_crc(lw_file_cache_t *c,const char *file,uint64_t offset,size_t bytes)
+{ return prefetch(c,file,offset,bytes,true); }
 void lw_file_cache_invalidate(lw_file_cache_t *c)
 {
     if (!c) return;

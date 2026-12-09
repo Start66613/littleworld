@@ -31,6 +31,13 @@ const uint8_t *lw_file_cache_borrow(lw_file_cache_t *,const char *relative,uint6
 const uint8_t *lw_file_cache_borrow_ready(lw_file_cache_t *,const char *relative,uint64_t offset,size_t bytes);
 void lw_file_cache_unborrow(lw_file_cache_t *,const void *data);
 bool lw_file_cache_prefetch(lw_file_cache_t *,const char *relative,uint64_t offset,size_t bytes);
+/* Optional whole-range CRC32, computed by the read-ahead worker before
+ * publishing the entry. Use the matching CRC-ready borrow; no owner-thread
+ * I/O or hashing, and the same byte budget applies. */
+bool lw_file_cache_prefetch_crc(lw_file_cache_t *,const char *relative,uint64_t offset,size_t bytes);
+const uint8_t *lw_file_cache_borrow_ready_crc(lw_file_cache_t *,const char *relative,
+                                              uint64_t offset,size_t bytes,uint32_t *crc);
+
 /* Invalidates READY data immediately; in-flight old-generation results are discarded. */
 void lw_file_cache_invalidate(lw_file_cache_t *);
 lw_file_cache_stats_t lw_file_cache_stats(lw_file_cache_t *);
