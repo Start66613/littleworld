@@ -15,6 +15,8 @@ typedef struct {
  * choices distinct; there is no durable storage or background worker. */
 static struct {
     wardrobe_slot_t slot[2][2];
+    uint32_t recent_at[2][2];
+    unsigned recent_available[2][2];
     bool enabled[2], temp_valid;
     float temperature;
     uint32_t sequence;
@@ -96,11 +98,20 @@ lw_outfit_t lw_v52_wardrobe_pick(unsigned actor, bool yard, unsigned available, 
 {
     const lw_wardrobe_context_t ctx = current(yard);
     if (actor > 1u) return LW_OUTFIT_BASE;
+    wardrobe.recent_at[actor][yard] = now_ms;
+    wardrobe.recent_available[actor][yard] = available;
     wardrobe_slot_t *slot = &wardrobe.slot[actor][yard];
     if (wardrobe.enabled[actor] && choice_valid(slot, ctx, eligible(ctx, available), now_ms))
         return slot->outfit;
     slot->chosen = false;
     return lw_wardrobe_local(ctx, available);
+}
+
+unsigned lw_v52_wardrobe_recent_available(unsigned actor, bool yard, uint32_t now_ms)
+{
+    if (actor > 1u || now_ms - wardrobe.recent_at[actor][yard] > 1800u)
+        return LW_OUTFIT_BIT(LW_OUTFIT_BASE);
+    return wardrobe.recent_available[actor][yard] | LW_OUTFIT_BIT(LW_OUTFIT_BASE);
 }
 
 void lw_v52_wardrobe_ai_enable(unsigned actor, bool enabled)

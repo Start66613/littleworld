@@ -25,6 +25,8 @@
 #include "lw_v52_wardrobe.h"
 #include "lw_v52_scene_audio.h"
 #include "lw_v52_duo_life.h"
+#include "lw_v52_resident_brain.h"
+#include "lw_v52_resident_link.h"
 
 LV_FONT_DECLARE(lw_font_18);
 LV_FONT_DECLARE(lw_font_22);
@@ -63,11 +65,18 @@ static struct {
     bool backup_request_rejected;
     unsigned weather_choice, more_flags;
     lv_obj_t *more_error;
-    lw_v52_life_t life;
+    lw_v52_life_t life; /* Read-only access to the player’s legacy template diary. */
+    lw_resident_brain_t resident_brain;
     lv_obj_t *life_bubble, *life_line, *life_speech_panel, *life_speech_dot[2];
     lv_obj_t *life_rows[4], *life_dates[4], *life_page_number;
-    unsigned life_page;
-    const char *life_last_line;
+    unsigned life_page, life_diary_actor;
+    unsigned life_last_speaker;
+    char life_last_line[160];
+    uint32_t life_day, life_dialogue_offered, life_link_started, life_link_wardrobe_due;
+    lw_resident_link_request_t life_link_pending;
+    unsigned life_link_actor;
+    bool life_link_waiting;
+    lv_obj_t *life_diary_title;
     lv_obj_t *photo, *caption, *photo_detail, *album_list, *letter_scroll, *viewer_bar;
     lv_obj_t *time, *date, *status, *anniversary, *next, *slider_values[2];
     lv_timer_t *timer;
@@ -1086,18 +1095,28 @@ static void life_speech_place(const char *line, unsigned speaker, bool night)
      * outside of the speaker's head: the room clock is above the hair, and the
      * rainy courtyard has an umbrella in the same overhead space. */
     const bool yard = ui.current == LW_V5_COURTYARD;
-    const int head_edge = yard ? (speaker ? 640 : 429) : (speaker ? 617 : 414);
-    const int y = yard ? (speaker ? 163 : 157) : (speaker ? 181 : 158);
-    const int x = speaker ? head_edge : head_edge - width - MARK_SPACE;
-    const int panel_x = speaker ? MARK_SPACE : 0;
+    int head_edge = yard ? (speaker ? 640 : 429) : (speaker ? 617 : 414);
+    int y = yard ? (speaker ? 163 : 157) : (speaker ? 181 : 158);
+    bool placing_right = speaker != 0;
+    int16_t head_x, head_y;
+    if (!yard && lw_v51_room_resident_head(speaker, &head_x, &head_y)) {
+        if ((placing_right && head_x + width + 34 >= WIDTH) ||
+            (!placing_right && head_x - width - 34 < 0)) placing_right = !placing_right;
+        head_edge = head_x + (placing_right ? 18 : -18);
+        y = head_y > height + 20 ? head_y - height - 4 : head_y + 8;
+    }
+    const int candidate_x = placing_right ? head_edge : head_edge - width - MARK_SPACE;
+    const int x = candidate_x < 7 ? 7 :
+        candidate_x > WIDTH - width - MARK_SPACE - 7 ? WIDTH - width - MARK_SPACE - 7 : candidate_x;
+    const int panel_x = placing_right ? MARK_SPACE : 0;
     lv_obj_set_pos(ui.life_bubble, x, y);
     lv_obj_set_size(ui.life_bubble, width + MARK_SPACE, height + 6);
     lv_obj_set_pos(ui.life_speech_panel, panel_x, 0);
     lv_obj_set_size(ui.life_speech_panel, width, height);
     lv_obj_set_pos(ui.life_line, PAD_X, PAD_Y);
     lv_obj_set_width(ui.life_line, text_width);
-    lv_obj_set_pos(ui.life_speech_dot[0], speaker ? 5 : width + 2, height / 2 + 2);
-    lv_obj_set_pos(ui.life_speech_dot[1], speaker ? 0 : width + 10, height / 2 + 9);
+    lv_obj_set_pos(ui.life_speech_dot[0], placing_right ? 5 : width + 2, height / 2 + 2);
+    lv_obj_set_pos(ui.life_speech_dot[1], placing_right ? 0 : width + 10, height / 2 + 9);
     const lv_color_t fill = lv_color_hex(night ? 0x392c38 : 0xfff3e3);
     lv_obj_set_style_bg_color(ui.life_speech_panel, fill, 0);
     lv_obj_set_style_bg_color(ui.life_speech_dot[0], fill, 0);
@@ -1106,56 +1125,218 @@ static void life_speech_place(const char *line, unsigned speaker, bool night)
     update_label(ui.life_line, line);
 }
 
+static bool life_visible(void)
+{
+    return ui.life_bubble != NULL && ui.overlay == NULL && ui.blank == NULL &&
+           !lw_v51_controls_active() && !lw_v51_gift_active() && !lw_v51_memoir_active() &&
+           (ui.current != LW_V5_COURTYARD || lw_v51_courtyard_ready());
+}
+
 static void life_tick(void)
 {
-    const bool visible = ui.life_bubble != NULL && ui.overlay == NULL &&
-        ui.blank == NULL && !lw_v51_controls_active() && !lw_v51_gift_active() &&
-        !lw_v51_memoir_active() && (ui.current != LW_V5_COURTYARD || lw_v51_courtyard_ready());
+    const bool visible = life_visible();
+    const bool yard = ui.current == LW_V5_COURTYARD;
+    lw_ui_clock_t clock;
+    ui.life_day = lw_ui_clock_read(&clock) && clock.trusted ?
+        (uint32_t)clock.year * 10000u + clock.month * 100u + clock.day : 0u;
+    lw_resident_brain_tick(&ui.resident_brain, 1000u, ui.life_day, yard ? 1u : 0u, visible);
     if (!visible) {
-        lw_v52_life_suspend(&ui.life);
-        ui.life_last_line = NULL;
+        ui.life_last_line[0] = '\0';
         if (ui.life_bubble) lv_obj_add_flag(ui.life_bubble, LV_OBJ_FLAG_HIDDEN);
         return;
     }
-    lw_ui_clock_t clock;
-    const uint32_t day = lw_ui_clock_read(&clock) && clock.trusted ?
-        (uint32_t)clock.year * 10000 + clock.month * 100 + clock.day : 0;
-    const lw_env_state_t *env = lw_environment_shared();
-    const lw_v52_life_weather_t weather = env->sky == LW_ENV_SKY_SNOW ? LW_V52_LIFE_SNOW :
-        env->art >= LW_ENV_ART_RAIN ? LW_V52_LIFE_RAIN :
-        env->art == LW_ENV_ART_CLEAR ? LW_V52_LIFE_CLEAR : LW_V52_LIFE_OTHER;
-    lw_v52_life_tick(&ui.life, 1000, (lw_v52_life_context_t){
-        .scene = ui.current == LW_V5_COURTYARD ? LW_V52_LIFE_YARD : LW_V52_LIFE_ROOM,
-        .weather = weather, .night = env->night, .day = day
-    });
+
+    if (!yard && ui.room_mounted) {
+        lw_v51_room_event_t event;
+        while (lw_v51_room_event_poll(&event)) {
+            if (event.action == LW_V51_ROOM_EVENT_READ_AND_RETURN &&
+                event.object == LW_V51_ROOM_OBJECT_BOOKSHELF)
+                (void)lw_resident_brain_observe(&ui.resident_brain, event.actor,
+                                                LW_BRAIN_BOOK_RETURNED, 0u);
+        }
+    }
     unsigned speaker = 0;
-    const char *line = lw_v52_life_dialogue(&ui.life, &speaker);
-    if (!line) { ui.life_last_line = NULL; lv_obj_add_flag(ui.life_bubble, LV_OBJ_FLAG_HIDDEN); return; }
-    if (line == ui.life_last_line && !lv_obj_has_flag(ui.life_bubble, LV_OBJ_FLAG_HIDDEN)) return;
-    if (ui.room_mounted) lw_v51_room_life_react();
-    ui.life_last_line = line;
+    const char *line = lw_resident_brain_line(&ui.resident_brain, &speaker);
+    if (!line || speaker > 1u) {
+        ui.life_last_line[0] = '\0';
+        lv_obj_add_flag(ui.life_bubble, LV_OBJ_FLAG_HIDDEN);
+        return;
+    }
+    const lw_env_state_t *env = lw_environment_shared();
+    const bool moved_speaker = !yard && ui.room_mounted;
+    const bool new_line = speaker != ui.life_last_speaker ||
+        strcmp(line, ui.life_last_line) != 0 || lv_obj_has_flag(ui.life_bubble, LV_OBJ_FLAG_HIDDEN);
+    if (!new_line && !moved_speaker) return;
+    ui.life_last_speaker = speaker;
+    if (new_line) snprintf(ui.life_last_line, sizeof(ui.life_last_line), "%s", line);
     life_speech_place(line, speaker, env->night);
     lv_obj_remove_flag(ui.life_bubble, LV_OBJ_FLAG_HIDDEN);
-    if (env->quality == LW_ENV_QUALITY_FULL) lv_obj_fade_in(ui.life_bubble, 130, 0);
+    if (new_line && env->quality == LW_ENV_QUALITY_FULL)
+        lv_obj_fade_in(ui.life_bubble, 130, 0);
+}
+
+static uint8_t life_link_weather(void)
+{
+    const lw_env_state_t *env = lw_environment_shared();
+    if (!env || env->sky == LW_ENV_SKY_UNKNOWN) return LW_RESIDENT_LINK_UNKNOWN;
+    if (env->sky == LW_ENV_SKY_SNOW) return LW_RESIDENT_LINK_SNOW;
+    if (env->art == LW_ENV_ART_STORM && env->rain >= 100u) return LW_RESIDENT_LINK_STORM;
+    if (env->art == LW_ENV_ART_RAIN && env->rain >= 100u) return LW_RESIDENT_LINK_RAIN;
+    if (env->art == LW_ENV_ART_CLOUDY) return LW_RESIDENT_LINK_CLOUDY;
+    if (env->art == LW_ENV_ART_CLEAR) return LW_RESIDENT_LINK_CLEAR;
+    return LW_RESIDENT_LINK_UNKNOWN;
+}
+
+static bool life_link_sayable(const char *line)
+{
+    const unsigned char *p = (const unsigned char *)line;
+    if (!*p) return false;
+    while (*p) {
+        const unsigned char first = *p++;
+        uint32_t letter = first;
+        unsigned extra = 0;
+        if (first >= 0xc2u && first <= 0xdfu) { letter = first & 0x1fu; extra = 1; }
+        else if (first >= 0xe0u && first <= 0xefu) { letter = first & 0x0fu; extra = 2; }
+        else if (first >= 0x80u) return false;
+        for (unsigned i = 0; i < extra; ++i) {
+            if ((*p & 0xc0u) != 0x80u) return false;
+            letter = (letter << 6) | (*p++ & 0x3fu);
+        }
+        lv_font_glyph_dsc_t glyph;
+        if (!lv_font_get_glyph_dsc(&lw_font_device_18, &glyph, letter, 0u)) return false;
+    }
+    return true;
+}
+
+static bool life_link_offer(lw_resident_link_request_t req, uint32_t now)
+{
+    if (!lw_resident_link_submit(&req)) return false;
+    ui.life_link_started = now;
+    ui.life_link_pending = req;
+    ui.life_link_waiting = true;
+    return true;
+}
+
+static void life_link_tick(void)
+{
+    if (!lw_resident_link_enabled()) return;
+    const bool visible = life_visible() && !lw_v51_room_dock_visible();
+    const bool yard = ui.current == LW_V5_COURTYARD;
+    const uint8_t weather = life_link_weather();
+    const uint32_t now = lv_tick_get();
+    lw_resident_link_reply_t reply;
+    while (lw_resident_link_poll(&reply)) {
+        const lw_resident_link_request_t *pending = &ui.life_link_pending;
+        if (!ui.life_link_waiting || reply.role != pending->role || reply.kind != pending->kind ||
+            reply.id != pending->id) continue;
+        ui.life_link_waiting = false;
+        if (!visible || reply.role > 1u || reply.source != LW_RESIDENT_LINK_MODEL ||
+            pending->scene != (uint8_t)yard || pending->weather != weather) continue;
+        switch (reply.kind) {
+        case LW_RESIDENT_LINK_ACTION:
+            if (!yard && ui.room_mounted && reply.choice < LW_RESIDENT_ACTIVITY_COUNT)
+                (void)lw_v51_room_decision_accept(reply.role, reply.id,
+                                                  (lw_resident_activity_t)reply.choice);
+            break;
+        case LW_RESIDENT_LINK_WARDROBE:
+            if (reply.choice < LW_OUTFIT_COUNT) {
+                const unsigned ready = lw_v52_wardrobe_recent_available(reply.role, yard, now);
+                (void)lw_v52_wardrobe_ai_accept(reply.role, yard, ready, now, reply.id,
+                                                (lw_outfit_t)reply.choice);
+            }
+            break;
+        case LW_RESIDENT_LINK_DIALOGUE:
+            if (life_link_sayable(reply.line))
+                (void)lw_resident_brain_model_line(&ui.resident_brain, reply.id, ui.life_day,
+                                                   reply.role, reply.line);
+            break;
+        default:
+            break;
+        }
+    }
+    if (!visible) { ui.life_link_waiting = false; return; }
+    if (ui.life_link_waiting && now - ui.life_link_started <= 2350u) return;
+    ui.life_link_waiting = false;
+
+    unsigned responder = 0;
+    const lw_resident_brain_event_t *spoken = lw_resident_brain_offer_reply(&ui.resident_brain, &responder);
+    if (spoken && spoken->kind == LW_BRAIN_BOOK_RETURNED && responder < 2u &&
+        !yard && spoken->id != ui.life_dialogue_offered) {
+        /* The only integrated report is a completed, visible bookshelf cycle.
+         * Export its finite action ID, never the history, diary or prompt text. */
+        const lw_resident_link_request_t req = {.id = spoken->id, .role = (uint8_t)responder,
+            .kind = LW_RESIDENT_LINK_DIALOGUE, .scene = 0u, .weather = weather,
+            .event = LW_RESIDENT_LINK_EVENT_READ_AND_RETURN};
+        if (life_link_offer(req, now)) ui.life_dialogue_offered = spoken->id;
+        return;
+    }
+
+    for (unsigned i = 0; !yard && ui.room_mounted && i < 2u; ++i) {
+        const unsigned actor = (i + ui.life_link_actor) % 2u;
+        lw_resident_decision_query_t q;
+        if (!lw_v51_room_decision_begin(actor, &q)) continue;
+        const lw_resident_link_request_t req = {.id = q.id, .options = q.allowed,
+            .role = (uint8_t)actor, .kind = LW_RESIDENT_LINK_ACTION, .scene = 0u,
+            .weather = weather, .event = LW_RESIDENT_LINK_EVENT_NONE};
+        if (life_link_offer(req, now)) {
+            ui.life_link_actor = actor ^ 1u;
+            return;
+        }
+    }
+    if ((int32_t)(now - ui.life_link_wardrobe_due) < 0) return;
+    ui.life_link_wardrobe_due = now + 3000u;
+    for (unsigned i = 0; i < 2u; ++i) {
+        const unsigned actor = (i + ui.life_link_actor) % 2u;
+        const unsigned ready = lw_v52_wardrobe_recent_available(actor, yard, now);
+        lw_wardrobe_query_t q;
+        if (!lw_v52_wardrobe_ai_begin(actor, yard, ready, now, &q)) continue;
+        const lw_resident_link_request_t req = {.id = q.id, .options = q.choices,
+            .role = (uint8_t)actor, .kind = LW_RESIDENT_LINK_WARDROBE, .scene = (uint8_t)yard,
+            .weather = weather, .event = LW_RESIDENT_LINK_EVENT_NONE};
+        if (life_link_offer(req, now)) {
+            ui.life_link_actor = actor ^ 1u;
+            return;
+        }
+    }
 }
 
 static void life_diary_refresh(void)
 {
-    const unsigned pages = ui.life.count ? (ui.life.count + 3u) / 4u : 1u;
-    if (ui.life_page >= pages) ui.life_page = pages - 1;
+    const bool legacy = ui.life_diary_actor > 1u;
+    const unsigned count = legacy ? ui.life.count :
+        lw_resident_brain_diary_count(&ui.resident_brain, ui.life_diary_actor);
+    const unsigned pages = count ? (count + 3u) / 4u : 1u;
+    if (ui.life_page >= pages) ui.life_page = pages - 1u;
     char number[36];
-    snprintf(number, sizeof(number), "%u / %u", ui.life_page+1, pages);
+    snprintf(number, sizeof(number), "%u / %u", ui.life_page+1u, pages);
     update_label(ui.life_page_number, number);
-    for (unsigned i=0;i<4;++i) {
-        const lw_v52_life_entry_t *e=lw_v52_life_diary_at(&ui.life,ui.life_page*4u+i);
-        char date[42];
-        if (e)
-            snprintf(date,sizeof(date),"%04u-%02u-%02u  %s", (unsigned)e->day/10000u,
-                (unsigned)e->day/100u%100u, (unsigned)e->day%100u, e->speaker?"角色 B":"角色 A");
-        else date[0]='\0';
-        update_label(ui.life_dates[i],date);
-        update_label(ui.life_rows[i],e?lw_v52_life_diary_text(e):i==0?"今天还没写日记。":"");
+    update_label(ui.life_diary_title, legacy ? "旧日记" :
+                                          ui.life_diary_actor ? "角色 B 的日记" : "角色 A 的日记");
+    for (unsigned i = 0; i < 4u; ++i) {
+        const unsigned index = ui.life_page * 4u + i;
+        uint32_t day = 0;
+        const char *entry = NULL;
+        unsigned actor = ui.life_diary_actor;
+        if (legacy) {
+            const lw_v52_life_entry_t *e = lw_v52_life_diary_at(&ui.life, index);
+            if (e) { day = e->day; actor = e->speaker; entry = lw_v52_life_diary_text(e); }
+        } else {
+            entry = lw_resident_brain_diary(&ui.resident_brain, actor, index, &day);
+        }
+        char date[42] = "";
+        if (entry && day)
+            snprintf(date, sizeof(date), "%04u-%02u-%02u  %s", (unsigned)day/10000u,
+                (unsigned)day/100u%100u, (unsigned)day%100u, actor ? "角色 B" : "角色 A");
+        update_label(ui.life_dates[i], date);
+        update_label(ui.life_rows[i], entry ? entry : i == 0u ? "还没有新日记。" : "");
     }
+}
+
+static void life_diary_select(lv_event_t *event)
+{
+    ui.life_diary_actor = (unsigned)(uintptr_t)lv_event_get_user_data(event);
+    ui.life_page = 0;
+    life_diary_refresh();
 }
 
 static void life_diary_move(lv_event_t *event)
@@ -1171,19 +1352,24 @@ static void life_diary_close(lv_event_t *event)
     (void)event;
     ui.controls[LW_V5_CANCEL]=ui.controls[LW_V5_LIFE_PREVIOUS]=ui.controls[LW_V5_LIFE_NEXT]=NULL;
     ui.life_page_number=NULL;
+    ui.life_diary_title=NULL;
     dismiss_sheet();
 }
 
 static void life_diary_open(void)
 {
     if (ui.overlay || ui.blank || lw_v51_controls_active()) return;
-    lw_v52_life_suspend(&ui.life);
+    lw_resident_brain_tick(&ui.resident_brain, 0u, ui.life_day,
+                           ui.current == LW_V5_COURTYARD ? 1u : 0u, false);
     ui.life_page=0;
     ui.overlay=box(ui.page,0,0,WIDTH,HEIGHT,INK,0);
     lv_obj_set_style_bg_opa(ui.overlay,LV_OPA_40,0);
     lv_obj_add_flag(ui.overlay,LV_OBJ_FLAG_CLICKABLE);
     lv_obj_t *panel=box(ui.overlay,128,57,768,486,SHEET,30);
-    label(panel,"角色日记",&lw_font_device_22,35,23,660,INK);
+    ui.life_diary_title = label(panel,"角色日记",&lw_font_device_22,35,23,285,INK);
+    button(panel,"角色 A",358,17,110,39,MAT,INK,life_diary_select,0);
+    button(panel,"角色 B",477,17,110,39,MAT,INK,life_diary_select,1);
+    button(panel,"旧日记",596,17,136,39,MAT,INK,life_diary_select,2);
     for (unsigned i=0;i<4;++i) {
         const int y=76+(int)i*78;
         lv_obj_t *row=box(panel,35,y,698,67,0xf2e8df,18);
@@ -1223,7 +1409,7 @@ static void room_action(lw_v51_room_action_t action)
     }
     case LW_V51_ROOM_CONTROL: lw_v51_controls_open(ui.root, ui.system, &control_hooks); break;
     case LW_V51_ROOM_COURTYARD: lw_v5_show(LW_V5_COURTYARD); break;
-    case LW_V51_ROOM_TOUCH: lw_v52_life_nudge(&ui.life); break;
+    case LW_V51_ROOM_TOUCH: lw_resident_brain_nudge(&ui.resident_brain); break;
     }
 }
 
@@ -1273,6 +1459,7 @@ static void tick(lv_timer_t *timer)
         sync_weather(1);
         sync_persistence();
         life_tick();
+        life_link_tick();
         update_room_music();
         lw_v51_controls_refresh();
         if (!ui.room_mounted) (void)lw_v5_photos_wall_take();
@@ -2206,6 +2393,13 @@ static bool start(lw_system_t *system, const char *resource_root, bool home_mode
     load_preferences();
     if (home_mode) {
         lw_v52_life_init(&ui.life, lv_tick_get() ^ UINT32_C(0x6f6d6509));
+        lw_resident_brain_init(&ui.resident_brain);
+        if (lw_resident_link_start_configured(resource_root)) {
+            for (unsigned actor = 0; actor < 2u; ++actor) {
+                lw_v51_room_decision_enable(actor, true);
+                lw_v52_wardrobe_ai_enable(actor, true);
+            }
+        }
         ui.weather_choice = load_weather();
         ui.more_flags = load_more_flags();
         lw_v52_scene_audio_set_enabled(!(ui.more_flags & MORE_MUTE_YARD));
@@ -2292,3 +2486,17 @@ size_t lw_v5_photo_bytes(void)
     return image != NULL ? image->data_size : 0;
 }
 bool lw_v5_photo_paused(void) { return ui.paused; }
+
+#ifndef ESP_PLATFORM
+unsigned lw_v51_resident_book_entries(unsigned actor)
+{
+    unsigned count = 0;
+    if (actor > 1u) return 0;
+    const unsigned entries = lw_resident_brain_diary_count(&ui.resident_brain, actor);
+    for (unsigned i = 0; i < entries; ++i) {
+        const lw_resident_brain_event_t *event = lw_resident_brain_memory(&ui.resident_brain, actor, i);
+        if (event && event->actor == actor && event->kind == LW_BRAIN_BOOK_RETURNED) ++count;
+    }
+    return count;
+}
+#endif

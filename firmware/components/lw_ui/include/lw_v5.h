@@ -59,3 +59,8 @@ const char *lw_v5_resource_root(void);
 unsigned lw_v5_photo_index(void);
 size_t lw_v5_photo_bytes(void);
 bool lw_v5_photo_paused(void);
+
+#ifndef ESP_PLATFORM
+/* Native acceptance test: observes only completed actor-owned bookshelf facts. */
+unsigned lw_v51_resident_book_entries(unsigned actor);
+#endif

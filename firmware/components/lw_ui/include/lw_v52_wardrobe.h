@@ -45,6 +45,8 @@ void lw_v52_wardrobe_observe_temperature(bool valid, float temperature_c);
 /* Renderers supply only art validated/ready for this actor and scene;
  * the base outfit is the built-in fallback. Switch at a safe pose boundary. */
 lw_outfit_t lw_v52_wardrobe_pick(unsigned actor, bool yard, unsigned available, uint32_t now_ms);
+/* Recent validated art from the current renderer, not a static list of outfits. */
+unsigned lw_v52_wardrobe_recent_available(unsigned actor, bool yard, uint32_t now_ms);
 
 /* Optional adapter on the UI thread. Disabled by default; enabling one actor
  * never enables the other. Adapter owns schedule, endpoint and authentication.
