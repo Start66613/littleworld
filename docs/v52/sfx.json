@@ -1,127 +1,355 @@
 {
-  "note": "Sounds pulled from the free CC0 library bundled with the Meowa CLI (audio sfx-download). Every file was converted to 22050 Hz mono 16-bit, which is the only shape the ES8311 path on the 7B board accepts.",
-  "total_bytes": 725668,
+  "total_bytes": 2031640,
   "total_credits": 0,
+  "format": "PCM s16le / 22050 Hz / mono",
   "items": [
     {
-      "file": "weather/birds.wav",
-      "source": "pf_birdChirp",
-      "bytes": 29868,
-      "seconds": 0.68,
-      "license": "CC0",
-      "credits": 0
+      "file": "sfx/cat-meow-2.wav",
+      "bytes": 29150,
+      "seconds": 0.66,
+      "peak_dbfs": -12.4,
+      "loop": false,
+      "trim_seconds": [
+        0,
+        0.66
+      ],
+      "source_page": "https://freesound.org/people/Sadiquecat/sounds/814891/",
+      "author": "Sadiquecat",
+      "license": "CC0-1.0",
+      "input": "perran-2.mp3",
+      "source_sha256": "1d7bb96035392061d621a0c28c1b9e427c46c9e328b367345bf92fc46468300b",
+      "source_url": "https://cdn.freesound.org/previews/814/814891_5287430-hq.mp3",
+      "sha256": "eb15e125f3d68f47d7cbde23b0e27644d663039408bb994a4c0840ec5ac6fe2b",
+      "animal_identity": "Perran"
     },
     {
-      "file": "weather/rain.wav",
-      "source": "pf_rainLoop",
-      "bytes": 132378,
-      "seconds": 3.0,
-      "license": "CC0",
-      "credits": 0
-    },
-    {
-      "file": "weather/thunder.wav",
-      "source": "pf_thunderFar",
-      "bytes": 112786,
-      "seconds": 2.56,
-      "license": "CC0",
-      "credits": 0
-    },
-    {
-      "file": "weather/wind.wav",
-      "source": "pf_windLoop",
-      "bytes": 132378,
-      "seconds": 3.0,
-      "license": "CC0",
-      "credits": 0
+      "file": "sfx/cat-meow-3.wav",
+      "bytes": 15478,
+      "seconds": 0.35,
+      "peak_dbfs": -13.6,
+      "loop": false,
+      "trim_seconds": [
+        6.58,
+        6.93
+      ],
+      "source_page": "https://freesound.org/people/Sadiquecat/sounds/752020/",
+      "author": "Sadiquecat",
+      "license": "CC0-1.0",
+      "input": "perran-pet.mp3",
+      "source_sha256": "2bc3f719d166a0776b0d8128580d7e6b736457cbef92fc25a1f4c711a01e4c58",
+      "source_url": "https://cdn.freesound.org/previews/752/752020_5287430-hq.mp3",
+      "sha256": "27f0283d4ffad302c168a33129447c7f921d5b5b8f33317b1e2455474304e5a9",
+      "animal_identity": "Perran"
     },
     {
       "file": "sfx/cat-meow.wav",
-      "source": "pf_catMeow",
-      "bytes": 25998,
-      "seconds": 0.59,
-      "license": "CC0",
-      "credits": 0
+      "bytes": 15038,
+      "seconds": 0.34,
+      "peak_dbfs": -12.8,
+      "loop": false,
+      "trim_seconds": [
+        0.04,
+        0.38
+      ],
+      "source_page": "https://freesound.org/people/Sadiquecat/sounds/752020/",
+      "author": "Sadiquecat",
+      "license": "CC0-1.0",
+      "input": "perran-pet.mp3",
+      "source_sha256": "2bc3f719d166a0776b0d8128580d7e6b736457cbef92fc25a1f4c711a01e4c58",
+      "source_url": "https://cdn.freesound.org/previews/752/752020_5287430-hq.mp3",
+      "sha256": "e08218c9b19bf9dbbf7299a6ff485daa68a961ff04b698a5586d82d7471cadef",
+      "animal_identity": "Perran"
     },
     {
       "file": "sfx/click.wav",
-      "source": "pf_click",
-      "bytes": 3198,
-      "seconds": 0.07,
-      "license": "CC0",
-      "credits": 0
+      "bytes": 5336,
+      "seconds": 0.12,
+      "peak_dbfs": -18.4,
+      "loop": false,
+      "trim_seconds": [
+        0,
+        0.12
+      ],
+      "source_page": "https://freesound.org/people/Troube/sounds/686544/",
+      "author": "Troube",
+      "license": "CC0-1.0",
+      "input": "click.mp3",
+      "source_sha256": "3b7dc575dfa1e49f4268048493f41a91cd075bd12fd756cf789cf48e64a7fa9f",
+      "source_url": "https://cdn.freesound.org/previews/686/686544_12843138-hq.mp3",
+      "sha256": "5fbbfb49ebea93637e74fed995651230618a40fb0e96da36744dc27ccacbf434"
+    },
+    {
+      "file": "sfx/dog-bark-2.wav",
+      "bytes": 12834,
+      "seconds": 0.29,
+      "peak_dbfs": -16.5,
+      "loop": false,
+      "trim_seconds": [
+        2.02,
+        2.31
+      ],
+      "source_page": "https://freesound.org/people/Glitchedtones/sounds/372571/",
+      "author": "Glitchedtones",
+      "license": "CC0-1.0",
+      "input": "shih-series-1.mp3",
+      "source_sha256": "4e037b9024ba8554b43bbe441ca4afc276322c225454dbc1767c09aa8fd2fd00",
+      "source_url": "https://cdn.freesound.org/previews/372/372571_3294528-hq.mp3",
+      "sha256": "88602371729d6a794d8500d86fb9b47862e6a0252f6635bfd08c674f7dae0b38",
+      "animal_identity": "Glitchedtones Shih Tzu, one continuous take 372571"
+    },
+    {
+      "file": "sfx/dog-bark-3.wav",
+      "bytes": 12392,
+      "seconds": 0.28,
+      "peak_dbfs": -16.6,
+      "loop": false,
+      "trim_seconds": [
+        3.68,
+        3.96
+      ],
+      "source_page": "https://freesound.org/people/Glitchedtones/sounds/372571/",
+      "author": "Glitchedtones",
+      "license": "CC0-1.0",
+      "input": "shih-series-1.mp3",
+      "source_sha256": "4e037b9024ba8554b43bbe441ca4afc276322c225454dbc1767c09aa8fd2fd00",
+      "source_url": "https://cdn.freesound.org/previews/372/372571_3294528-hq.mp3",
+      "sha256": "b662aa0cc19b73638d4e8c6e3d4ac2f27a3c1c70b2f326e45b50305a178d07b8",
+      "animal_identity": "Glitchedtones Shih Tzu, one continuous take 372571"
     },
     {
       "file": "sfx/dog-bark.wav",
-      "source": "pf_dogBark",
-      "bytes": 39832,
-      "seconds": 0.9,
-      "license": "CC0",
-      "credits": 0
+      "bytes": 11906,
+      "seconds": 0.269,
+      "peak_dbfs": -15.6,
+      "loop": false,
+      "trim_seconds": [
+        0.396,
+        0.665
+      ],
+      "source_page": "https://freesound.org/people/Glitchedtones/sounds/372571/",
+      "author": "Glitchedtones",
+      "license": "CC0-1.0",
+      "input": "shih-series-1.mp3",
+      "source_sha256": "4e037b9024ba8554b43bbe441ca4afc276322c225454dbc1767c09aa8fd2fd00",
+      "source_url": "https://cdn.freesound.org/previews/372/372571_3294528-hq.mp3",
+      "sha256": "7f3703fab32fe26a990029e25a0aef4da6cdf204a8bec885dd9a4577de6c21ff",
+      "animal_identity": "Glitchedtones Shih Tzu, one continuous take 372571"
     },
     {
       "file": "sfx/door-close.wav",
-      "source": "pf_doorClose",
-      "bytes": 41100,
-      "seconds": 0.93,
-      "license": "CC0",
-      "credits": 0
+      "bytes": 25180,
+      "seconds": 0.57,
+      "peak_dbfs": -11.1,
+      "loop": false,
+      "trim_seconds": [
+        2.18,
+        2.75
+      ],
+      "source_page": "https://freesound.org/people/doppido01/sounds/805974/",
+      "author": "doppido01",
+      "license": "CC0-1.0",
+      "input": "door.mp3",
+      "source_sha256": "de55289a6da5d95b9597eaeba2f8fbab26d1241670d67555faf5265f0bd28692",
+      "source_url": "https://cdn.freesound.org/previews/805/805974_17333067-hq.mp3",
+      "sha256": "f9c011d9e9cf94b296d99fbf7d13c28b3e46a11fa9fa8271eb5cf6fb6e44434f"
     },
     {
       "file": "sfx/door-open.wav",
-      "source": "pf_doorOpen",
-      "bytes": 62886,
-      "seconds": 1.43,
-      "license": "CC0",
-      "credits": 0
+      "bytes": 50760,
+      "seconds": 1.15,
+      "peak_dbfs": -11.7,
+      "loop": false,
+      "trim_seconds": [
+        0,
+        1.15
+      ],
+      "source_page": "https://freesound.org/people/doppido01/sounds/805974/",
+      "author": "doppido01",
+      "license": "CC0-1.0",
+      "input": "door.mp3",
+      "source_sha256": "de55289a6da5d95b9597eaeba2f8fbab26d1241670d67555faf5265f0bd28692",
+      "source_url": "https://cdn.freesound.org/previews/805/805974_17333067-hq.mp3",
+      "sha256": "c59669ead196e60556843cdd6a01e440baf5f510924226580b90d55c2dccaf2b"
     },
     {
       "file": "sfx/notify.wav",
-      "source": "pf_notify",
-      "bytes": 42624,
-      "seconds": 0.97,
-      "license": "CC0",
-      "credits": 0
+      "bytes": 31796,
+      "seconds": 0.72,
+      "peak_dbfs": -14.0,
+      "loop": false,
+      "trim_seconds": [
+        0,
+        0.72
+      ],
+      "source_page": "https://freesound.org/people/Qvantor/sounds/878249/",
+      "author": "Qvantor",
+      "license": "CC0-1.0",
+      "input": "notify.mp3",
+      "source_sha256": "c77cc5b681fa5ce2dbc5eb4c56294aeec2e039b1deef101c8867a11bb9b58d11",
+      "source_url": "https://cdn.freesound.org/previews/878/878249_19512113-hq.mp3",
+      "sha256": "f1fe60aec1400ba0f7d4c8be88716279644a4c67cce8ccbb571b9d4e7131e7ae"
     },
     {
       "file": "sfx/rain-drop.wav",
-      "source": "pf_rainDrop",
-      "bytes": 2400,
-      "seconds": 0.05,
-      "license": "CC0",
-      "credits": 0
+      "bytes": 11952,
+      "seconds": 0.27,
+      "peak_dbfs": -19.6,
+      "loop": false,
+      "trim_seconds": [
+        3.07,
+        3.34
+      ],
+      "source_page": "https://freesound.org/people/DigPro120/sounds/558850/",
+      "author": "DigPro120",
+      "license": "CC0-1.0",
+      "input": "rain-drop.mp3",
+      "source_sha256": "614041e5cc6f3b064b799d1c60486a12a3633b22d3449a408fc565765904932f",
+      "source_url": "https://cdn.freesound.org/previews/558/558850_7414526-hq.mp3",
+      "sha256": "1ebfd0653086f28cba7d92f54314756f1fa3efbf4b579da412a7d624bee75621"
     },
     {
       "file": "sfx/slime-hop.wav",
-      "source": "pf_magicMissile",
-      "bytes": 16634,
-      "seconds": 0.38,
-      "license": "CC0",
-      "credits": 0
+      "bytes": 9746,
+      "seconds": 0.22,
+      "peak_dbfs": -14.9,
+      "loop": false,
+      "trim_seconds": [
+        1.18,
+        1.4
+      ],
+      "source_page": "https://freesound.org/people/sarooptech/sounds/718438/",
+      "author": "sarooptech",
+      "license": "CC0-1.0",
+      "input": "slime-hop.mp3",
+      "source_sha256": "e49e6480827555a6189324f4c6bc9ec35f0340093542d2761d7d5d40b29698ab",
+      "source_url": "https://cdn.freesound.org/previews/718/718438_7949809-hq.mp3",
+      "sha256": "a0e69a95c046bbc22391fc798de9e079247229a772358b76b579602459e35fbe"
     },
     {
       "file": "sfx/splash.wav",
-      "source": "pf_splash",
-      "bytes": 35832,
-      "seconds": 0.81,
-      "license": "CC0",
-      "credits": 0
+      "bytes": 28268,
+      "seconds": 0.64,
+      "peak_dbfs": -12.0,
+      "loop": false,
+      "trim_seconds": [
+        0.6,
+        1.24
+      ],
+      "source_page": "https://freesound.org/people/grassyassy/sounds/847184/",
+      "author": "grassyassy",
+      "license": "CC0-1.0",
+      "input": "splash-backup.mp3",
+      "source_sha256": "aee3a5568fe1e538522fc10fd26f840f6faced6092a6e79275871124d4d2d042",
+      "source_url": "https://cdn.freesound.org/previews/847/847184_15839257-hq.mp3",
+      "sha256": "2facc548513ff755852c9af37d10a0dc6081801451de04f14e49a62762c4fae5"
     },
     {
       "file": "sfx/step-water.wav",
-      "source": "pf_stepWater",
-      "bytes": 6836,
-      "seconds": 0.16,
-      "license": "CC0",
-      "credits": 0
+      "bytes": 23858,
+      "seconds": 0.54,
+      "peak_dbfs": -13.6,
+      "loop": false,
+      "trim_seconds": [
+        0.1,
+        0.64
+      ],
+      "source_page": "https://freesound.org/people/RomanKolachnik/sounds/672203/",
+      "author": "RomanKolachnik",
+      "license": "CC0-1.0",
+      "input": "step-water.mp3",
+      "source_sha256": "cbf5b48a293dbdbf4515b957f7f490685219116f12964be5d919b87625053c1a",
+      "source_url": "https://cdn.freesound.org/previews/672/672203_14677358-hq.mp3",
+      "sha256": "d6139ff750d23b362abe0bbb0212be8b849b2ead3f5333ac3e968d8a5743260b"
     },
     {
       "file": "sfx/water-drop.wav",
-      "source": "pf_waterDrop",
-      "bytes": 40918,
-      "seconds": 0.93,
-      "license": "CC0",
-      "credits": 0
+      "bytes": 14818,
+      "seconds": 0.335,
+      "peak_dbfs": -16.5,
+      "loop": false,
+      "trim_seconds": [
+        0.265,
+        0.6
+      ],
+      "source_page": "https://freesound.org/people/sandome/sounds/68328/",
+      "author": "sandome",
+      "license": "CC0-1.0",
+      "input": "water-drop.mp3",
+      "source_sha256": "d26a32d12a50ad19a6e580d68e7ca3b9e541edfbcf9481deab76fc4517bd3a5f",
+      "source_url": "https://cdn.freesound.org/previews/68/68328_973966-hq.mp3",
+      "sha256": "a3454a552b5694eb5c4603b8e99badd988e487893aa8ae42eb4cab93dd0016ae"
+    },
+    {
+      "file": "weather/birds.wav",
+      "bytes": 13682,
+      "seconds": 0.309,
+      "peak_dbfs": -14.0,
+      "loop": false,
+      "trim_seconds": [
+        0,
+        0.33
+      ],
+      "source_page": "https://freesound.org/people/alegemaate/sounds/233255/",
+      "author": "alegemaate",
+      "license": "CC0-1.0",
+      "input": "birds.mp3",
+      "source_sha256": "36de4c49c3f73249e05c0279ec284b0f32afc24f418a7659ca198e1e60a6968a",
+      "source_url": "https://cdn.freesound.org/previews/233/233255_2531187-hq.mp3",
+      "sha256": "ee6ac49dbbd4ce41e659b7bc41a0d59480351c0b87a22da73e54891d4539c922"
+    },
+    {
+      "file": "weather/rain.wav",
+      "bytes": 710054,
+      "seconds": 16.1,
+      "peak_dbfs": -15.9,
+      "loop": true,
+      "trim_seconds": [
+        3.2,
+        20.3
+      ],
+      "source_page": "https://freesound.org/people/soundrecorder7/sounds/167034/",
+      "author": "soundrecorder7",
+      "license": "CC0-1.0",
+      "input": "rain.mp3",
+      "source_sha256": "e96de7229dd13c42798e8bdad265123d4e1d1377135c9c54c829fe4c7cd3ed55",
+      "source_url": "https://cdn.freesound.org/previews/167/167034_2328971-hq.mp3",
+      "sha256": "e87db1d962883c02ccbc5ba65a34903b1ff7f3e3fc75965c7eb6aa3fd435618c"
+    },
+    {
+      "file": "weather/thunder.wav",
+      "bytes": 343438,
+      "seconds": 7.787,
+      "peak_dbfs": -7.3,
+      "loop": false,
+      "trim_seconds": [
+        0.46,
+        8.25
+      ],
+      "source_page": "https://freesound.org/people/Fission9/sounds/581124/",
+      "author": "Fission9",
+      "license": "CC0-1.0",
+      "input": "thunder-twin.mp3",
+      "source_sha256": "8036733e48a347e0a36d249f4b783dafaf09d7a69ab3962f43e51ac8c0af796c",
+      "source_url": "https://cdn.freesound.org/previews/581/581124_9395330-hq.mp3",
+      "sha256": "f3f75be9070cad77510d66aad830b88f8e166c57831be44404ab6dbe14f8204f"
+    },
+    {
+      "file": "weather/wind.wav",
+      "bytes": 665954,
+      "seconds": 15.1,
+      "peak_dbfs": -18.4,
+      "loop": true,
+      "trim_seconds": [
+        1.2,
+        17.3
+      ],
+      "source_page": "https://freesound.org/people/Borgory/sounds/751473/",
+      "author": "Borgory",
+      "license": "CC0-1.0",
+      "input": "wind.mp3",
+      "source_sha256": "94d8015169027ae21efdb88c7ed54b410cd516f9d59a9b6ac9cba0d073ae6def",
+      "source_url": "https://cdn.freesound.org/previews/751/751473_801011-hq.mp3",
+      "sha256": "7ca63b19613de805438723eee39f526b0c6804af54a45e21f3e2df7e7609aa62"
     }
   ]
 }

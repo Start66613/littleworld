@@ -4,7 +4,7 @@
 
 #include <string.h>
 
-enum { DETAIL_NONE, DETAIL_BIRDS, DETAIL_RAIN, DETAIL_DRIP };
+enum { DETAIL_NONE, DETAIL_BIRDS, DETAIL_RAIN };
 enum { MIN_DETAIL_GAP = 4200, MIN_PUDDLE_GAP = 2300, MIN_THUNDER_GAP = 9000 };
 
 static struct {
@@ -38,9 +38,13 @@ static bool detail_clear(uint32_t now)
 void lw_v52_scene_audio_tick(const lw_env_state_t *env, bool night, uint32_t now)
 {
     const lw_env_art_t art = env ? env->art : LW_ENV_ART_CLEAR;
-    sound.wet = art == LW_ENV_ART_RAIN || art == LW_ENV_ART_STORM;
+    /* Match the visible rain threshold used by lw_v52_effects_update.
+     * The caller has already reconciled this sample with the presented plate. */
+    const bool snow = env && env->sky == LW_ENV_SKY_SNOW;
+    sound.wet = env && !snow && env->rain >= 100u &&
+                (art == LW_ENV_ART_RAIN || art == LW_ENV_ART_STORM);
     sound.full = !env || env->quality == LW_ENV_QUALITY_FULL;
-    sound.standing_water = env && env->puddles >= 100u;
+    sound.standing_water = env && !snow && env->puddles >= 100u;
     const bool enabled = user_enabled && (!env || env->quality != LW_ENV_QUALITY_OFF);
     if (!enabled) {
         if (sound.active) lw_v52_scene_audio_stop();
@@ -52,20 +56,22 @@ void lw_v52_scene_audio_tick(const lw_env_state_t *env, bool night, uint32_t now
     }
     lw_sfx_loop(sound.wet ? "rain" : "wind");
 
-    const bool thunder = art == LW_ENV_ART_STORM && env && env->thunder_level > 0;
+    const bool thunder = sound.wet && art == LW_ENV_ART_STORM && env->thunder_level > 0;
     if (thunder && !sound.struck &&
         (!sound.has_thunder || after(now, sound.last_thunder, MIN_THUNDER_GAP))) {
-        if (lw_sfx_play("thunder")) {
+        /* Weather details are invalidated by a loop change or scene exit.
+         * A normal action request would continue in the dry scene. */
+        if (lw_sfx_play_detail("thunder")) {
+            sound.struck = true;
             sound.last_thunder = now;
             sound.has_thunder = true;
         }
     }
-    sound.struck = thunder;
+    if (!thunder) sound.struck = false;
 
     unsigned detail = DETAIL_NONE;
     if (sound.full) {
         if (sound.wet) detail = DETAIL_RAIN;
-        else if (env && env->wetness >= 180u && env->seconds_since_rain < 120u) detail = DETAIL_DRIP;
         else if (!night && (art == LW_ENV_ART_CLEAR || art == LW_ENV_ART_CLOUDY)) detail = DETAIL_BIRDS;
     }
     if (detail != sound.detail) {
@@ -75,7 +81,7 @@ void lw_v52_scene_audio_tick(const lw_env_state_t *env, bool night, uint32_t now
     if (detail == DETAIL_NONE || (int32_t)(now - sound.next_detail) < 0) return;
     sound.next_detail = now + delay_seconds(detail, false) * 1000u;
     if (!detail_clear(now)) return;
-    const char *name = detail == DETAIL_RAIN ? "rain-drop" : detail == DETAIL_DRIP ? "water-drop" : "birds";
+    const char *name = detail == DETAIL_RAIN ? "rain-drop" : "birds";
     if (lw_sfx_play_detail(name)) {
         sound.last_detail = now;
         sound.has_detail = true;

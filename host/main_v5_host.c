@@ -16,6 +16,7 @@
 #include "lw_ui_clock.h"
 #include "lw_v5.h"
 #include "lw_v51_room.h"
+#include "lw_v52_resident_motion.h"
 #include "lw_v5_reminders_ui.h"
 #include "v5_host_test.h"
 
@@ -197,6 +198,79 @@ bool v5_host_restart(const char *root)
     return s_home_mode ? lw_v51_start(&s_system, root, &mock_services) : lw_v5_start(&s_system, root);
 }
 
+/* Exercise the real V5.1 desktop. The with-pack run uses synthetic art
+ * generated in a disposable test directory, not in a distributable card. */
+static int resident_test(bool with_fixture, bool with_book)
+{
+    if (!v5_host_enter_resident_room()) {
+        fputs("Resident fixture unable to dismiss first-boot gift\n", stderr);
+        return 1;
+    }
+    v5_host_test_clock((lw_date_t){2026, 11, 28}, 10, 27, true);
+    v5_host_test_advance(1500); /* settle the launch night -> day backdrop before offering an action */
+    bool visible[2] = {false, false};
+    bool moved[2] = {false, false};
+    bool returned[2] = {false, false};
+    bool decision_attempted = false, decision_ok = false, decision_arrived = false;
+    lw_resident_decision_query_t query;
+    int decision_x = -1;
+    bool book_tapped = false, head_visible = false;
+    unsigned shelf_samples = 0;
+    const bool initially_disabled = !lw_v51_room_decision_begin(0, &query);
+    lw_v51_room_decision_enable(0, true);
+    for (unsigned t = 0; t < 380; ++t) {
+        v5_host_test_advance(100);
+        if (!book_tapped) book_tapped = lw_v51_room_request_bookshelf();
+        int16_t head_x, head_y;
+        if (lw_v51_room_resident_head(1, &head_x, &head_y) && head_x >= 575 && head_y <= 490)
+            head_visible = true;
+        for (unsigned a = 0; a < 2; ++a) {
+            int x, y;
+            unsigned phase;
+            if (!lw_v51_room_resident_state(a, &x, &y, &phase)) continue;
+            visible[a] = true;
+            if (a == 1 && phase == LW_RESIDENT_ACTIVITY && x == LW_RESIDENT_SHELF_X) ++shelf_samples;
+            if (a == 0 && !decision_attempted && lw_v51_room_decision_begin(a, &query)) {
+                decision_attempted = true;
+                const lw_resident_activity_t choice = query.suggested == LW_RESIDENT_RUG ?
+                    LW_RESIDENT_WINDOW : LW_RESIDENT_RUG;
+                decision_x = choice == LW_RESIDENT_RUG ? 325 : 207;
+                decision_ok = !lw_v51_room_decision_begin(1, &query) &&
+                    lw_v51_room_decision_accept(a, query.id, choice) &&
+                    !lw_v51_room_decision_accept(a, query.id, choice);
+            }
+            if (a == 0 && phase == LW_RESIDENT_ACTIVITY && x == decision_x && !returned[a])
+                decision_arrived = true;
+            if (phase == LW_RESIDENT_WALK && y >= 389 &&
+                ((a == 0 && x < 455) || (a == 1 && x > 575))) moved[a] = true;
+            if (moved[a] && phase == LW_RESIDENT_SEATED &&
+                x == (a == 0 ? 455 : 575) && y == 367) returned[a] = true;
+        }
+    }
+    /* Only the app's normal life tick consumes the room events; do not drain
+     * them here before it can place a completed action in the actor's diary. */
+    const unsigned actor_a_books = lw_v51_resident_book_entries(0);
+    const unsigned actor_b_books = lw_v51_resident_book_entries(1);
+    const bool ok = initially_disabled && (head_visible == with_fixture) &&
+        (book_tapped == with_book) && actor_a_books == 0u && actor_b_books == (with_book ? 1u : 0u) &&
+        (with_fixture ? visible[0] && visible[1] && moved[0] && moved[1] && returned[0] && returned[1] &&
+                        decision_ok && decision_arrived :
+                        !visible[0] && !visible[1] && lw_v51_room_has_pair() &&
+                        !lw_v51_room_decision_begin(0, &query));
+    lw_v51_room_decision_enable(0, false);
+    lw_ui_clock_t tc;
+    const bool trusted = lw_ui_clock_read(&tc) && tc.trusted;
+    lw_v51_room_event_t pending_event;
+    const bool left_pending = lw_v51_room_event_poll(&pending_event);
+    printf("Resident book: tapped=%d diary A/B=%u/%u clock=%d shelf=%u queued=%d\n",
+        book_tapped, actor_a_books, actor_b_books, trusted, shelf_samples, left_pending);
+    printf("Resident decision: offered=%d accepted=%d arrived=%d\n", decision_attempted, decision_ok, decision_arrived);
+    printf("Resident check: fixture=%d visible=%d/%d walked=%d/%d reseated=%d/%d : %s\n",
+           with_fixture, visible[0], visible[1], moved[0], moved[1], returned[0], returned[1],
+           ok ? "pass" : "FAIL");
+    return ok && !left_pending ? 0 : 1;
+}
+
 int main(int argc, char **argv)
 {
     const char *root = getenv("LW_RESOURCE_ROOT");
@@ -205,9 +279,12 @@ int main(int argc, char **argv)
     bool capture_real = false;
     bool home_test = argc == 4 && !strcmp(argv[1], "--home-test");
     bool weather_test = argc == 4 && !strcmp(argv[1], "--weather-test");
+    const bool resident_book = argc == 4 && !strcmp(argv[1], "--resident-test-book");
+    const bool resident_fixture = resident_book || (argc == 4 && !strcmp(argv[1], "--resident-test-with"));
+    const bool resident_mode = resident_fixture || (argc == 4 && !strcmp(argv[1], "--resident-test-without"));
     s_perf_trace = argc == 4 && !strcmp(argv[1], "--home-perf");
-    s_home_mode = s_perf_trace || home_test || weather_test || argc == 1 || (argc >= 2 && !strcmp(argv[1], "--window"));
-    if (argc == 4 && (s_perf_trace || home_test || weather_test || !strcmp(argv[1], "--test") || !strcmp(argv[1], "--render"))) {
+    s_home_mode = s_perf_trace || home_test || weather_test || resident_mode || argc == 1 || (argc >= 2 && !strcmp(argv[1], "--window"));
+    if (argc == 4 && (s_perf_trace || home_test || weather_test || resident_mode || !strcmp(argv[1], "--test") || !strcmp(argv[1], "--render"))) {
         s_test = true;
         render_only = !strcmp(argv[1], "--render");
         root = argv[2];
@@ -221,7 +298,7 @@ int main(int argc, char **argv)
             root = argv[2];
         }
     } else if (argc != 1) {
-        fputs("Usage: LittleWorldAnniversary --window [content-root] | --home-test ROOT|- OUT | --weather-test ROOT|- OUT | --home-perf ROOT|- OUT | --capture ROOT|- OUT | --render ROOT|- OUT | --test ROOT|- OUT\n", stderr);
+        fputs("Usage: LittleWorldAnniversary --window [content-root] | --home-test ROOT|- OUT | --weather-test ROOT|- OUT | --home-perf ROOT|- OUT | --resident-test-with[out] ROOT|- OUT | --capture ROOT|- OUT | --render ROOT|- OUT | --test ROOT|- OUT\n", stderr);
         return 2;
     }
 
@@ -286,6 +363,8 @@ int main(int argc, char **argv)
             printf("Host local clock %04d-%02u-%02u %02u:%02u\n",
                    clock.year, clock.month, clock.day, clock.hour, clock.minute);
         }
+    } else if (resident_mode) {
+        result = resident_test(resident_fixture, resident_book);
     } else if (s_perf_trace) {
         result = v51_host_perf(out, &s_system);
     } else if (weather_test) {

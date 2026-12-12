@@ -3,6 +3,7 @@
 #include "lw_device_tf.h"
 
 #include <errno.h>
+#include <fcntl.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
@@ -49,14 +50,29 @@ static bool remove_file(const char *name)
     return path_for(path, name) && (unlink(path) == 0 || errno == ENOENT);
 }
 
+/* A FILE allocates a newlib stream lock even for tiny marker reads. On
+ * ESP32-P4 the card and hosted radio compete for internal RAM, and newlib
+ * aborts rather than returning an error if it cannot make that lock. The
+ * filesystem's descriptor operations already use its own synchronization. */
 static bool read_exact(const char *name, void *data, size_t size)
 {
     char path[PATH_MAXIMUM];
     if (!path_for(path, name)) return false;
-    FILE *file = fopen(path, "rb");
-    if (!file) return false;
-    const bool valid = fread(data, 1, size, file) == size && fgetc(file) == EOF && !ferror(file);
-    return fclose(file) == 0 && valid;
+    const int fd = open(path, O_RDONLY);
+    if (fd < 0) return false;
+    size_t done = 0;
+    while (done < size) {
+        const ssize_t got = read(fd, (uint8_t *)data + done, size - done);
+        if (got < 0 && errno == EINTR) continue;
+        if (got <= 0) break;
+        done += (size_t)got;
+    }
+    uint8_t extra;
+    ssize_t tail = -1;
+    if (done == size) {
+        do { tail = read(fd, &extra, 1); } while (tail < 0 && errno == EINTR);
+    }
+    return close(fd) == 0 && done == size && tail == 0;
 }
 
 static bool write_exact(const char *name, const void *data, size_t size)
@@ -68,11 +84,20 @@ static bool write_exact(const char *name, const void *data, size_t size)
         struct stat info;
         if (stat(directory, &info) != 0 || !S_ISDIR(info.st_mode)) return false;
     }
-    FILE *file = fopen(path, "wb");
-    if (!file) return false;
-    const bool saved = fwrite(data, 1, size, file) == size &&
-                       fflush(file) == 0 && fsync(fileno(file)) == 0;
-    return fclose(file) == 0 && saved;
+    const int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    if (fd < 0) return false;
+    size_t done = 0;
+    while (done < size) {
+        const ssize_t sent = write(fd, (const uint8_t *)data + done, size - done);
+        if (sent < 0 && errno == EINTR) continue;
+        if (sent <= 0) break;
+        done += (size_t)sent;
+    }
+    int flushed = -1;
+    if (done == size) {
+        do { flushed = fsync(fd); } while (flushed != 0 && errno == EINTR);
+    }
+    return close(fd) == 0 && done == size && flushed == 0;
 }
 
 static void put32(uint8_t *p, uint32_t v)

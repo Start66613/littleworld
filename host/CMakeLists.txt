@@ -54,6 +54,9 @@ add_executable(LittleWorldAnniversary
     ${LW_COMPONENTS}/lw_ui/src/lw_v51_pinyin_dict.c
     ${LW_COMPONENTS}/lw_ui/src/lw_v52_lighting.c
     ${LW_COMPONENTS}/lw_ui/src/lw_v51_room.c
+    ${LW_COMPONENTS}/lw_ui/src/lw_v52_resident_motion.c
+    ${LW_COMPONENTS}/lw_ui/src/lw_v52_resident_interaction.c
+    ${LW_COMPONENTS}/lw_ui/src/lw_v52_resident_link.c
     ${LW_COMPONENTS}/lw_ui/src/lw_v52_effects.c
     ${LW_COMPONENTS}/lw_ui/src/lw_v52_scene_audio.c
     ${LW_COMPONENTS}/lw_ui/src/lw_v52_wardrobe.c
@@ -245,7 +248,7 @@ if(BUILD_TESTING)
     add_test(NAME weather-wardrobe-chooser COMMAND V52WardrobeTests)
     add_executable(V52ResidentMotionTests ../tests/host/test_lw_v52_resident_motion.c
         ${LW_COMPONENTS}/lw_ui/src/lw_v52_resident_motion.c)
-    target_include_directories(V52ResidentMotionTests PRIVATE ${LW_COMPONENTS}/lw_ui/src)
+    target_include_directories(V52ResidentMotionTests PRIVATE ${LW_COMPONENTS}/lw_ui/src ${LW_COMPONENTS}/lw_ui/include)
     if(MSVC)
         target_compile_options(V52ResidentMotionTests PRIVATE /W4 /utf-8)
     endif()
@@ -253,7 +256,7 @@ if(BUILD_TESTING)
     add_executable(V52ResidentInteractionTests ../tests/host/test_lw_v52_resident_interaction.c
         ${LW_COMPONENTS}/lw_ui/src/lw_v52_resident_interaction.c
         ${LW_COMPONENTS}/lw_ui/src/lw_v52_resident_motion.c)
-    target_include_directories(V52ResidentInteractionTests PRIVATE ${LW_COMPONENTS}/lw_ui/src)
+    target_include_directories(V52ResidentInteractionTests PRIVATE ${LW_COMPONENTS}/lw_ui/src ${LW_COMPONENTS}/lw_ui/include)
     if(MSVC)
         target_compile_options(V52ResidentInteractionTests PRIVATE /W4 /utf-8)
     endif()

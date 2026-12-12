@@ -21,3 +21,5 @@ void v5_host_test_advance(unsigned elapsed);
 unsigned v5_host_test_chimes(void);
 bool v5_host_restart(const char *root);
 bool v5_host_wait_for_courtyard(void);
+
+bool v5_host_enter_resident_room(void);

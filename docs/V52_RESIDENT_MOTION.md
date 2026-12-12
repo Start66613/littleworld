@@ -1,13 +1,13 @@
 # V5.2 客厅住户活动：路径原型及美术接入边界
 
-当前提供的是 **可运行的路径原型，不是客厅已上线的双人走路功能**。接入所需素材不齐时应保留原来的沙发、呼吸、眨眼、季节换装和光照，不让坐姿图滑动或凭空消失。
+当前客厅已接入**由完整素材驱动**的双人运行时。公开卡没有完整素材，故不会在公开卡或现有私有卡上启用双人行走。接入所需素材不齐时应保留原来的沙发、呼吸、眨眼、季节换装和光照，不让坐姿图滑动或凭空消失。
 
 ## 已验证的路线
 
 以 1024×600 客厅画面左上角为原点，位置代表角色双脚底部中心，不是整张图片的左上角：
 
 - 男角色从沙发左座 (455, 367) 起身，到 (455, 418) 再沿沙发前方走；可在靠窗的地板 (207, 418) 或地毯左侧 (325, 490) 停留。
-- 女角色从沙发右座 (575, 367) 起身，到 (575, 418) 再沿右边地板走；可在靠书柜的地板 (804, 418) 或地毯右侧 (692, 480) 停留。
+- 女角色从沙发右座 (575, 367) 起身，到 (575, 418) 再沿右边地板走；可在靠书柜的地板 (836, 418) 或地毯右侧 (692, 480) 停留。
 - 走路、起坐和停留有独立计时；两人路线的 x 范围分开，站位避开边柜、沙发底部、狗窝和默认待办区域。不表示已实现拿书或与宠物交互；目前只是到达这些位置。
 
 ## 现有素材与缺口
@@ -29,7 +29,7 @@
 
 ```sh
 cc -std=c11 -Wall -Wextra -Wconversion -Werror -pedantic \
-  -fsanitize=undefined -o /tmp/lw-resident-motion-test \
+  -fsanitize=undefined -I firmware/components/lw_ui/include -o /tmp/lw-resident-motion-test \
   firmware/components/lw_ui/src/lw_v52_resident_motion.c \
   tests/host/test_lw_v52_resident_motion.c
 /tmp/lw-resident-motion-test
@@ -45,3 +45,37 @@ python3 tools/extract_desktoppet_walk.py /path/to/DesktopPet /tmp/lw-qianqian-pu
   --verify-report reports/pixel-duo/qianqian-analysis.json \
   --verify-idle assets/visual-v4/characters/qianqian/original-idle.webp
 ```
+
+## 客厅实装资源（仅适配已验收常服）
+
+应用从 TF 卡 `weather/room-residents-base.lwm` 加载一套完整常服，只有成对素材全部可用、场景已就绪、全动效且未显示任何季节装时才显示。雨雪和加载中的场景、缺素材/坏头/短读均保留正式成对座姿。两位角色不会在设置、场景离开或熄屏时跨秒跳步。跨客厅/庭院保存当前会话的离座路程，庭院仍使用现有独立角色图层；还未做跨门走路或书本道具。伸手、站读、坐读和上架尚未发布。
+
+二进制格式：
+
+- 8 字节：ASCII `LWM1`，2 个角色，9 个片段，两个保留零字节。
+- 18 个 8 字节片段条目，先男后女：宽、高、脚底锚点 x/y、帧数、16 位小端帧间隔（ms）、保留零字节。片段顺序：坐姿、起身、坐回、下/左/右/上走、正面站立、背面站立。起身与坐回各至少三帧，总时长分别为 560 与 520ms；每方向步态至少四帧。宽为偶数，范围 2–160；高 1–192。
+- 数据按条目顺序逐帧拼接，每帧小端 RGB565 像素后紧跟 A8 平面。每帧必须有非空且不全透明的主体。运行时整组预取验收，数据总量上限 2500 KiB（共享缓存还要留给场景和天气）。加载时不产生人物跳跃。
+- 单个正面服装步态可先验收或用于单向原型，不应填进背向或侧向，也不能据此把新服装改成 `base`。待同服装所有正式片段齐备，再新增按已核对服装 ID 选择的完整包；当前文件名只接受与常服一致的锚点和剪影。
+
+### Optional resident action provider
+
+A provider may enable each role explicitly and call lw_v51_room_decision_begin on the UI thread, then submit the matching role, request ID and allowed action with lw_v51_room_decision_accept. Ask only while seated; one request per seated episode, 2.4 seconds to accept, and no scheduler wait. The deterministic local choice remains the fallback. Leaving the scene, pausing, opening the dock or changing the visible weather or lighting invalidates offers. The room never accepts coordinates, commands, dialogue, or model credentials. No provider or network transport is bundled. Observe Books approaches the shelf and can start standing reading when the independently validated book sidecar is ready.
+
+## Optional bookshelf: standing pickup, read, replace
+
+With the real room pack loaded, actor 1 may reach (836,418) and play the
+authored pickup, standing reading and replacement. A tap on the independent
+shelf prop picks that destination at the next scheduled departure without
+skipping the walk. The other resident keeps moving. Opening the dock,
+pausing, or changing the visible scene/weather/lighting aborts the cycle.
+Only fully replacing the book emits a completion event.
+
+The `weather/room-resident-book.lwb` sidecar starts with ASCII `LWB1`,
+the byte 4 and three zero bytes. Four LWM1-style 8-byte headers describe
+a tight static shelf book (screen anchor 923,357), pickup, standing reading,
+and replace (all actor clips share foot anchor 836,418). The shelf prop is
+one frame; each actor sequence 4-16 frames at 65-300ms. RGB565+A8 as in
+LWM1. Both formats support even widths 2-160 and heights 1-240. LWB1
+is capped at 800 KiB; the LWM1 2500 KiB cap remains. Native full-scale
+walk/transition assets above that cap need lossless streaming, not a
+silent scale change. Simulator fixtures are never production art.

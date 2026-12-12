@@ -6,6 +6,11 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#ifndef _WIN32
+#include <errno.h>
+#include <fcntl.h>
+#include <unistd.h>
+#endif
 #ifdef ESP_PLATFORM
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -122,8 +127,10 @@ static bool read_file(lw_file_cache_t *c,const cache_key_t *key,void *dst,bool r
     char path[648]; if (!lw_path_join(path,sizeof(path),c->root,key->file)) return false;
     /* Injected read failure: reported exactly like a missing file, so the
      * caller keeps whatever frame is already on screen. */
-    bool injected=lw_fault_should_fail(LW_FAULT_CACHE_READ);
-    FILE *f=injected ? NULL : fopen(path,"rb"); bool ok=false;
+    const bool injected=lw_fault_should_fail(LW_FAULT_CACHE_READ);
+    bool ok=false;
+#if defined(_WIN32)
+    FILE *f=injected ? NULL : fopen(path,"rb");
     if (f) {
         if (fseek(f,(long)key->offset,SEEK_SET)==0) {
             size_t done=0;
@@ -137,6 +144,28 @@ static bool read_file(lw_file_cache_t *c,const cache_key_t *key,void *dst,bool r
         }
         fclose(f);
     }
+#else
+    /* Bypass newlib's per-FILE mutex allocation. On a mounted card a
+     * transient failure must remain an ordinary cache miss, not abort(). */
+    const int fd=injected ? -1 : open(path,O_RDONLY);
+    if (fd>=0) {
+        off_t at;
+        do { at=lseek(fd,(off_t)key->offset,SEEK_SET); } while (at<0 && errno==EINTR);
+        if (at==(off_t)key->offset) {
+            size_t done=0;
+            while (done<key->bytes && (!read_ahead || read_current(c,key))) {
+                size_t chunk=key->bytes-done;
+                if (read_ahead && chunk>128u*1024u) chunk=128u*1024u;
+                const ssize_t got=read(fd,(uint8_t *)dst+done,chunk);
+                if (got<0 && errno==EINTR) continue;
+                if (got<=0) break;
+                done+=(size_t)got;
+            }
+            ok=done==key->bytes;
+        }
+        (void)close(fd);
+    }
+#endif
     lock(c);
     c->stats.reads++;
     if (!ok && (!read_ahead || (key->generation==c->generation && !c->stop))) c->stats.failures++;
@@ -310,7 +339,15 @@ static lw_file_cache_t *open_cache(const char *root,size_t budget,bool validate_
     struct stat info;
     if (!root || !*root || strlen(root)>=512 || !budget || budget>16u*1024u*1024u) return NULL;
     if (validate_root && (stat(root,&info) || !(info.st_mode&S_IFDIR))) return NULL;
-    lw_file_cache_t *c=calloc(1,sizeof(*c)); if (!c) return NULL;
+#ifdef ESP_PLATFORM
+    /* Cache keys/queues are plain data; FreeRTOS handles and task stacks
+     * keep their own internal allocations. Preserve internal RAM for them
+     * and other system users, irrespective of the malloc size threshold. */
+    lw_file_cache_t *c=heap_caps_calloc(1,sizeof(*c),MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
+#else
+    lw_file_cache_t *c=calloc(1,sizeof(*c));
+#endif
+    if (!c) return NULL;
     strcpy(c->root,root); c->stats.budget_bytes=budget; c->stats.metadata_bytes=sizeof(*c);
 #ifdef ESP_PLATFORM
     c->mutex=xSemaphoreCreateMutex(); c->event=xSemaphoreCreateBinary(); c->done=xSemaphoreCreateBinary();

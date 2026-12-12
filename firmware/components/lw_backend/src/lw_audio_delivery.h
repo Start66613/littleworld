@@ -30,6 +30,20 @@ static inline bool lw_audio_finish_wait(lw_audio_delivery_t *d, uint64_t sequenc
     return true;
 }
 
+enum { LW_AUDIO_PET_TAKES = 3 };
+
+/* Probe following takes in order; the most recently heard take is tried last
+ * if files are missing. Callers only advance after successful delivery. */
+static inline unsigned lw_audio_pet_candidate(unsigned next, unsigned attempt)
+{
+    return (next + attempt) % LW_AUDIO_PET_TAKES;
+}
+
+static inline void lw_audio_pet_delivered(unsigned *next, unsigned index)
+{
+    *next = lw_audio_pet_candidate(index, 1u);
+}
+
 static inline unsigned lw_audio_retry_ms(unsigned *failures)
 {
     unsigned shift = *failures > 4u ? 4u : *failures;

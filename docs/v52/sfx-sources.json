@@ -1,0 +1,174 @@
+{
+  "birds": {
+    "page": "https://freesound.org/people/alegemaate/sounds/233255/",
+    "author": "alegemaate",
+    "download": "https://cdn.freesound.org/previews/233/233255_2531187-hq.mp3",
+    "license": "CC0-1.0",
+    "sha256": "36de4c49c3f73249e05c0279ec284b0f32afc24f418a7659ca198e1e60a6968a"
+  },
+  "cat": {
+    "page": "https://freesound.org/people/Sadiquecat/sounds/752020/",
+    "author": "Sadiquecat",
+    "download": "https://cdn.freesound.org/previews/752/752020_5287430-hq.mp3",
+    "license": "CC0-1.0",
+    "sha256": "2bc3f719d166a0776b0d8128580d7e6b736457cbef92fc25a1f4c711a01e4c58",
+    "input": "perran-pet.mp3",
+    "trim": [
+      0.04,
+      0.38
+    ],
+    "animal_identity": "Perran"
+  },
+  "click": {
+    "page": "https://freesound.org/people/Troube/sounds/686544/",
+    "author": "Troube",
+    "download": "https://cdn.freesound.org/previews/686/686544_12843138-hq.mp3",
+    "license": "CC0-1.0",
+    "sha256": "3b7dc575dfa1e49f4268048493f41a91cd075bd12fd756cf789cf48e64a7fa9f"
+  },
+  "dog": {
+    "page": "https://freesound.org/people/Glitchedtones/sounds/372571/",
+    "author": "Glitchedtones",
+    "download": "https://cdn.freesound.org/previews/372/372571_3294528-hq.mp3",
+    "license": "CC0-1.0",
+    "sha256": "4e037b9024ba8554b43bbe441ca4afc276322c225454dbc1767c09aa8fd2fd00",
+    "input": "shih-series-1.mp3",
+    "trim": [
+      0.396,
+      0.665
+    ],
+    "animal_identity": "Glitchedtones Shih Tzu, one continuous take 372571"
+  },
+  "door": {
+    "page": "https://freesound.org/people/doppido01/sounds/805974/",
+    "author": "doppido01",
+    "download": "https://cdn.freesound.org/previews/805/805974_17333067-hq.mp3",
+    "license": "CC0-1.0",
+    "sha256": "de55289a6da5d95b9597eaeba2f8fbab26d1241670d67555faf5265f0bd28692"
+  },
+  "notify": {
+    "page": "https://freesound.org/people/Qvantor/sounds/878249/",
+    "author": "Qvantor",
+    "download": "https://cdn.freesound.org/previews/878/878249_19512113-hq.mp3",
+    "license": "CC0-1.0",
+    "sha256": "c77cc5b681fa5ce2dbc5eb4c56294aeec2e039b1deef101c8867a11bb9b58d11"
+  },
+  "rain": {
+    "page": "https://freesound.org/people/soundrecorder7/sounds/167034/",
+    "author": "soundrecorder7",
+    "download": "https://cdn.freesound.org/previews/167/167034_2328971-hq.mp3",
+    "license": "CC0-1.0",
+    "sha256": "e96de7229dd13c42798e8bdad265123d4e1d1377135c9c54c829fe4c7cd3ed55"
+  },
+  "rain-drop": {
+    "page": "https://freesound.org/people/DigPro120/sounds/558850/",
+    "author": "DigPro120",
+    "download": "https://cdn.freesound.org/previews/558/558850_7414526-hq.mp3",
+    "license": "CC0-1.0",
+    "sha256": "614041e5cc6f3b064b799d1c60486a12a3633b22d3449a408fc565765904932f"
+  },
+  "slime-hop": {
+    "page": "https://freesound.org/people/sarooptech/sounds/718438/",
+    "author": "sarooptech",
+    "download": "https://cdn.freesound.org/previews/718/718438_7949809-hq.mp3",
+    "license": "CC0-1.0",
+    "sha256": "e49e6480827555a6189324f4c6bc9ec35f0340093542d2761d7d5d40b29698ab"
+  },
+  "splash": {
+    "page": "https://freesound.org/people/grassyassy/sounds/847184/",
+    "author": "grassyassy",
+    "download": "https://cdn.freesound.org/previews/847/847184_15839257-hq.mp3",
+    "license": "CC0-1.0",
+    "sha256": "aee3a5568fe1e538522fc10fd26f840f6faced6092a6e79275871124d4d2d042",
+    "input": "splash-backup.mp3",
+    "trim": [
+      0.6,
+      1.24
+    ]
+  },
+  "step-water": {
+    "page": "https://freesound.org/people/RomanKolachnik/sounds/672203/",
+    "author": "RomanKolachnik",
+    "download": "https://cdn.freesound.org/previews/672/672203_14677358-hq.mp3",
+    "license": "CC0-1.0",
+    "sha256": "cbf5b48a293dbdbf4515b957f7f490685219116f12964be5d919b87625053c1a"
+  },
+  "thunder": {
+    "page": "https://freesound.org/people/Fission9/sounds/581124/",
+    "author": "Fission9",
+    "download": "https://cdn.freesound.org/previews/581/581124_9395330-hq.mp3",
+    "license": "CC0-1.0",
+    "sha256": "8036733e48a347e0a36d249f4b783dafaf09d7a69ab3962f43e51ac8c0af796c",
+    "input": "thunder-twin.mp3",
+    "trim": [
+      0.46,
+      8.25
+    ]
+  },
+  "water-drop": {
+    "page": "https://freesound.org/people/sandome/sounds/68328/",
+    "author": "sandome",
+    "download": "https://cdn.freesound.org/previews/68/68328_973966-hq.mp3",
+    "license": "CC0-1.0",
+    "sha256": "d26a32d12a50ad19a6e580d68e7ca3b9e541edfbcf9481deab76fc4517bd3a5f"
+  },
+  "wind": {
+    "page": "https://freesound.org/people/Borgory/sounds/751473/",
+    "author": "Borgory",
+    "download": "https://cdn.freesound.org/previews/751/751473_801011-hq.mp3",
+    "license": "CC0-1.0",
+    "sha256": "94d8015169027ae21efdb88c7ed54b410cd516f9d59a9b6ac9cba0d073ae6def"
+  },
+  "cat-2": {
+    "page": "https://freesound.org/people/Sadiquecat/sounds/814891/",
+    "author": "Sadiquecat",
+    "download": "https://cdn.freesound.org/previews/814/814891_5287430-hq.mp3",
+    "license": "CC0-1.0",
+    "sha256": "1d7bb96035392061d621a0c28c1b9e427c46c9e328b367345bf92fc46468300b",
+    "input": "perran-2.mp3",
+    "trim": [
+      0,
+      0.66
+    ],
+    "animal_identity": "Perran"
+  },
+  "cat-3": {
+    "page": "https://freesound.org/people/Sadiquecat/sounds/752020/",
+    "author": "Sadiquecat",
+    "download": "https://cdn.freesound.org/previews/752/752020_5287430-hq.mp3",
+    "license": "CC0-1.0",
+    "sha256": "2bc3f719d166a0776b0d8128580d7e6b736457cbef92fc25a1f4c711a01e4c58",
+    "input": "perran-pet.mp3",
+    "trim": [
+      6.58,
+      6.93
+    ],
+    "animal_identity": "Perran"
+  },
+  "dog-2": {
+    "page": "https://freesound.org/people/Glitchedtones/sounds/372571/",
+    "author": "Glitchedtones",
+    "download": "https://cdn.freesound.org/previews/372/372571_3294528-hq.mp3",
+    "license": "CC0-1.0",
+    "sha256": "4e037b9024ba8554b43bbe441ca4afc276322c225454dbc1767c09aa8fd2fd00",
+    "input": "shih-series-1.mp3",
+    "trim": [
+      2.02,
+      2.31
+    ],
+    "animal_identity": "Glitchedtones Shih Tzu, one continuous take 372571"
+  },
+  "dog-3": {
+    "page": "https://freesound.org/people/Glitchedtones/sounds/372571/",
+    "author": "Glitchedtones",
+    "download": "https://cdn.freesound.org/previews/372/372571_3294528-hq.mp3",
+    "license": "CC0-1.0",
+    "sha256": "4e037b9024ba8554b43bbe441ca4afc276322c225454dbc1767c09aa8fd2fd00",
+    "input": "shih-series-1.mp3",
+    "trim": [
+      3.68,
+      3.96
+    ],
+    "animal_identity": "Glitchedtones Shih Tzu, one continuous take 372571"
+  }
+}

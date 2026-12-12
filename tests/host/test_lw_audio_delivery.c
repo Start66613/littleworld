@@ -6,6 +6,21 @@
 
 int main(void)
 {
+    unsigned cat = 0, dog = 0;
+    for (unsigned i = 0; i < 8; ++i) {
+        const unsigned take = lw_audio_pet_candidate(cat, 0);
+        assert(take == i % LW_AUDIO_PET_TAKES);
+        lw_audio_pet_delivered(&cat, take);
+    }
+    assert(dog == 0);
+    lw_audio_pet_delivered(&dog, 0);
+    /* A missing take #2 falls through to #3; with just #1 it tries #1 last. */
+    assert(lw_audio_pet_candidate(dog, 0) == 1);
+    assert(lw_audio_pet_candidate(dog, 1) == 2);
+    assert(lw_audio_pet_candidate(dog, 2) == 0);
+    lw_audio_pet_delivered(&dog, 2);
+    assert(dog == 0 && cat == 2);
+
     unsigned failures = 0;
     const unsigned delays[] = {500, 1000, 2000, 4000, 8000, 8000, 8000};
     for (unsigned i = 0; i < sizeof(delays) / sizeof(delays[0]); ++i)

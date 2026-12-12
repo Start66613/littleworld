@@ -281,7 +281,7 @@
 Meowa CLI 的 `audio` 子系统自带 **405 条 CC0 合成音效**，`audio sfx-download` 离线渲染免费
 （返回 `charged: 0`）。取回来的 17 条是 44100 Hz 立体声，而板子的喇叭路径只吃
 **22050 Hz 单声道 16 bit**，所以统一用 `tools/convert_sfx.py`（ffmpeg + `-ac 1 -ar 22050
--c:a pcm_s16le`）转码，落库清单见 `docs/v52/sfx.json`。
+-c:a pcm_s16le`）转码，落库清单见 `docs/v52/sfx.json`。该段记录的是历史版本；15 段旧音效已由可追溯的 CC0 素材替换，来源及 SHA256 见 `docs/v52/sfx-sources.json`。
 
 | 类 | 文件 | 用途 |
 |---|---|---|

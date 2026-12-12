@@ -8,6 +8,9 @@
 #include <string.h>
 
 #ifdef ESP_PLATFORM
+#include <errno.h>
+#include <fcntl.h>
+#include <unistd.h>
 #include "sdkconfig.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -50,6 +53,7 @@ static struct {
     bool available;
 } s;
 static SemaphoreHandle_t s_wake;
+static StaticSemaphore_t s_wake_storage;
 static portMUX_TYPE s_mux = portMUX_INITIALIZER_UNLOCKED;
 static TaskHandle_t s_task;
 #if !CONFIG_LW_BOOT_MODE_V5
@@ -86,7 +90,7 @@ static bool parse_wav(const uint8_t *data, unsigned len, const uint8_t **pcm,
     return false;
 }
 
-static FILE *open_clip(const sound_request_t *request, const char *folder)
+static int open_clip(const sound_request_t *request, const char *folder)
 {
     char path[ROOT_BYTES + NAME_BYTES + 16];
     const size_t length = strlen(request->root);
@@ -94,8 +98,8 @@ static FILE *open_clip(const sound_request_t *request, const char *folder)
     const int written = snprintf(path, sizeof(path), "%s%s%s/%s.wav", request->root,
                                  separator, folder, request->name);
     if (written < 0 || written >= (int)sizeof(path))
-        return NULL;
-    return fopen(path, "rb");
+        return -1;
+    return open(path, O_RDONLY);
 }
 
 /* Only the audio worker opens the card. Ambient clips are packaged in weather/
@@ -105,17 +109,25 @@ static uint8_t *read_clip(const sound_request_t *request, unsigned *len)
     const char *name = request->name;
     const bool weather = strcmp(name, "birds") == 0 || strcmp(name, "wind") == 0 ||
                          strcmp(name, "rain") == 0 || strcmp(name, "thunder") == 0;
-    FILE *file = weather ? open_clip(request, "weather") : NULL;
-    if (file == NULL) file = open_clip(request, "sfx");
-    if (file == NULL) return NULL;
-    const long size = fseek(file, 0, SEEK_END) == 0 ? ftell(file) : -1;
+    int fd = weather ? open_clip(request, "weather") : -1;
+    if (fd < 0) fd = open_clip(request, "sfx");
+    if (fd < 0) return NULL;
+    /* stdio allocates a per-file newlib lock from the constrained internal
+     * heap; use VFS reads, keeping the WAV buffer in PSRAM. */
+    const off_t size = lseek(fd, 0, SEEK_END);
     uint8_t *data = NULL;
-    if (size > 0 && size <= 4 * 1024 * 1024 && fseek(file, 0, SEEK_SET) == 0) {
+    if (size > 0 && size <= 4 * 1024 * 1024 && lseek(fd, 0, SEEK_SET) == 0) {
         data = heap_caps_malloc((size_t)size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
         if (data == NULL) data = malloc((size_t)size);
     }
-    const size_t got = data != NULL ? fread(data, 1, (size_t)size, file) : 0;
-    fclose(file);
+    size_t got = 0;
+    while (data != NULL && got < (size_t)size) {
+        const ssize_t count = read(fd, data + got, (size_t)size - got);
+        if (count < 0 && errno == EINTR) continue;
+        if (count <= 0) break;
+        got += (size_t)count;
+    }
+    close(fd);
     if (data == NULL || got != (size_t)size) {
         free(data);
         return NULL;
@@ -245,15 +257,49 @@ static bool next_request(sound_request_t *request, ambient_retry_t *retry, TickT
     return name != NULL;
 }
 
+static bool play_pet(const sound_request_t *request, unsigned *next)
+{
+    for (unsigned attempt = 0; attempt < LW_AUDIO_PET_TAKES; ++attempt) {
+        const unsigned take = lw_audio_pet_candidate(*next, attempt);
+        sound_request_t variant = *request;
+        if (take) (void)snprintf(variant.name, sizeof(variant.name), "%s-%u",
+                                 request->name, take + 1u);
+        unsigned len = 0, bytes = 0, rate = 0;
+        const uint8_t *pcm = NULL;
+        uint8_t *data = read_clip(&variant, &len);
+        const bool valid = data && parse_wav(data, len, &pcm, &bytes, &rate)
+#if CONFIG_LW_BOOT_MODE_V5
+                           && rate == 22050u
+#endif
+                           ;
+        if (!valid) {
+            free(data);
+            continue;
+        }
+        const bool ok = stream(request, pcm, bytes, rate);
+        free(data);
+        if (ok && request_current(request->generation, request->ambient_revision, request->kind))
+            lw_audio_pet_delivered(next, take);
+        return ok; /* Do not double-play on driver failure after a partial clip. */
+    }
+    return false;
+}
+
 static void sfx_task(void *arg)
 {
     (void)arg;
     ambient_retry_t retry = {0};
+    unsigned next_cat = 0, next_dog = 0;
     for (;;) {
         sound_request_t request;
         TickType_t wait;
         if (!next_request(&request, &retry, &wait)) {
             (void)xSemaphoreTake(s_wake, wait);
+            continue;
+        }
+        if (request.kind == ACTION &&
+            (strcmp(request.name, "cat-meow") == 0 || strcmp(request.name, "dog-bark") == 0)) {
+            (void)play_pet(&request, request.name[0] == 'c' ? &next_cat : &next_dog);
             continue;
         }
         unsigned len = 0, bytes = 0, rate = 0;
@@ -299,7 +345,7 @@ void lw_sfx_init(const char *root)
     }
     portEXIT_CRITICAL(&s_mux);
     if (!*root) return;
-    if (!s_wake) s_wake = xSemaphoreCreateBinary();
+    if (!s_wake) s_wake = xSemaphoreCreateBinaryStatic(&s_wake_storage);
     /* Do not consume internal display/Wi-Fi RAM for the worker's stack. */
     if (s_wake && !s_task &&
         xTaskCreateWithCaps(sfx_task, "lw_sfx", 4096, NULL, 3, &s_task,

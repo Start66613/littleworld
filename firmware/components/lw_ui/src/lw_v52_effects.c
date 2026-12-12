@@ -3,6 +3,7 @@
 #include "lw_lwfa.h"
 #include "lw_v52_loop_clock.h"
 #include "lw_v52_gust_clock.h"
+#include "lw_v52_wind_view.h"
 #include "lw_v52_glass_water.h"
 #include "lw_v52_snow_view.h"
 #include "lw_v52_rain_motion.h"
@@ -49,6 +50,7 @@ static struct {
     int16_t x[DROPS], y[DROPS];
     uint8_t drop_shift[DROPS];
     lw_v52_gust_t gust;
+    lw_wind_view_t wind;
     lw_v52_rain_motion_t rain;
     unsigned gust_strength, gust_count, rain_ticks;
     bool gust_active, umbrella, water_aligned;
@@ -148,7 +150,10 @@ void lw_v52_effects_mount(lv_obj_t *parent, bool courtyard)
         lv_obj_add_flag(view.drop[i], LV_OBJ_FLAG_HIDDEN);
         reset_particle(i);
     }
-    if (courtyard) lw_v52_rain_motion_mount(&view.rain, parent);
+    if (courtyard) {
+        lw_wind_mount(&view.wind, parent, view.updated);
+        lw_v52_rain_motion_mount(&view.rain, parent);
+    }
     else gw_mount(&view.glass, parent);
     lw_snow_mount(&view.snow, parent, courtyard);
     view.flash = lv_obj_create(parent);
@@ -463,7 +468,10 @@ void lw_v52_effects_rebase(uint32_t suspended_ms)
     if (!view.parent) return;
     view.updated = view.particle_updated = view.plant_updated = lv_tick_get();
     if (view.gust.armed) view.gust.started += suspended_ms;
-    if (view.courtyard) lw_v52_rain_motion_rebase(&view.rain, view.updated);
+    if (view.courtyard) {
+        view.wind.updated = view.updated - LW_WIND_STEP_MS;
+        lw_v52_rain_motion_rebase(&view.rain, view.updated);
+    }
     else view.glass.clock = view.updated - GLASS_DELAY;
     for (unsigned i = 0; i < LOOP_COUNT; ++i) {
         loop_t *loop = &view.loop[i];
@@ -551,6 +559,14 @@ void lw_v52_effects_update(const lw_env_state_t *env, bool background_ready, boo
         }
     }
     update_plants(env, environmental && !view.winter_plate, now);
+    if (view.courtyard) {
+        const bool right = env->wind_dir_deg == LW_ENV_DIR_UNKNOWN ? (view.gust.random & 1u) != 0 :
+                           env->wind_dir_deg <= 180u;
+        const unsigned count = env->quality == LW_ENV_QUALITY_FULL && env->rain < 100u ?
+                               LW_WIND_STREAKS : 2u;
+        lw_wind_update(&view.wind, now, view.gust_strength, view.gust.random,
+                       now - view.gust.started, night, right, count);
+    }
     lw_snow_update(&view.snow, environmental && env->sky == LW_ENV_SKY_SNOW,
                    env->quality == LW_ENV_QUALITY_FULL, view.winter_plate, night, view.gust_strength, now);
     if (!environmental || env->rain < 100u) {
@@ -575,6 +591,7 @@ lw_v52_effects_sample_t lw_v52_effects_sample(void)
     lw_v52_effects_sample_t out = {.art = view.weather, .active = view.active,
                                   .night = view.night, .updated = view.updated,
                                   .gust_strength = view.gust_strength, .gust_count = view.gust_count,
+                                  .wind_streaks = view.wind.visible,
                                   .rain_ticks = view.rain_ticks, .snow = view.snow.flakes_visible, .breaths = view.snow.breaths,
                                   .umbrella_drips = view.rain.visible_drips, .ripples = view.rain.visible_ripples};
     if (!view.parent) return out;
@@ -587,7 +604,10 @@ lw_v52_effects_sample_t lw_v52_effects_sample(void)
 void lw_v52_effects_unmount(void)
 {
     if (!view.parent) return;
-    if (view.courtyard) lw_v52_rain_motion_unmount(&view.rain);
+    if (view.courtyard) {
+        if (view.wind.object) lv_obj_delete(view.wind.object);
+        lw_v52_rain_motion_unmount(&view.rain);
+    }
     else gw_release(&view.glass);
     for (unsigned i = 0; i < LOOP_COUNT; ++i) reset_loop(&view.loop[i]);
     for (unsigned i = 0; i < PLANTS; ++i) {

@@ -2,7 +2,7 @@
  * SPDX-License-Identifier: MIT */
 #include "lw_v52_resident_interaction.h"
 
-enum { BOOK_ACTOR = 1, SHELF_X = 804, SHELF_Y = 418, SOFA_EDGE_X = 575, SOFA_EDGE_Y = 389, ARRIVAL_TOLERANCE = 4 };
+enum { BOOK_ACTOR = 1, SOFA_EDGE_X = 575, SOFA_EDGE_Y = 389, ARRIVAL_TOLERANCE = 4 };
 
 static uint16_t required(lw_book_mode_t mode)
 {
@@ -28,7 +28,7 @@ static bool pose_at(const lw_resident_pose_t *pose, lw_resident_phase_t phase,
 
 static bool shelf(const lw_resident_pose_t *pose)
 {
-    return pose_at(pose, LW_RESIDENT_ACTIVITY, LW_RESIDENT_UP, SHELF_X, SHELF_Y);
+    return pose_at(pose, LW_RESIDENT_ACTIVITY, LW_RESIDENT_UP, LW_RESIDENT_SHELF_X, LW_RESIDENT_SHELF_Y);
 }
 
 void lw_book_abort(lw_book_interaction_t *book)

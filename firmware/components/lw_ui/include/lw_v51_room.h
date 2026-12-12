@@ -3,6 +3,7 @@
 
 #include "lw_ui_clock.h"
 #include "lw_v52_wardrobe.h"
+#include "lw_v52_resident_decision.h"
 #include "lvgl.h"
 
 typedef enum {
@@ -35,6 +36,33 @@ bool lw_v51_room_dock_visible(void);
 /* A separating observation: visible preview does not imply a committed open. */
 bool lw_v51_room_dock_position(int *translate_y);
 bool lw_v51_room_has_pair(void);
+
+typedef enum { LW_V51_ROOM_EVENT_READ_AND_RETURN } lw_v51_room_event_action_t;
+typedef enum { LW_V51_ROOM_OBJECT_BOOKSHELF } lw_v51_room_object_t;
+typedef struct {
+    uint8_t actor;
+    lw_v51_room_event_action_t action;
+    lw_v51_room_object_t object;
+} lw_v51_room_event_t;
+/* Finished visible actions only; drain on the UI thread. */
+bool lw_v51_room_event_poll(lw_v51_room_event_t *out);
+/* Visible actor horizontal anchor and upper edge of the tight rendered clip. */
+bool lw_v51_room_resident_head(unsigned actor, int16_t *x, int16_t *y);
+/* Optional user action, accepted only in the room with complete clothes/prop art. */
+bool lw_v51_room_request_bookshelf(void);
+/* Brief UI/app overlays pause actors and cancel pending object acts only.
+ * Do not use this for the second-by-second render budget or screen power. */
+void lw_v51_room_residents_occlude(bool occluded);
+
+/* Optional provider interface; off per role by default. UI-thread only.
+ * The caller schedules any provider work off-thread and marshals the result
+ * back here. No waiting, authentication, network or model text in the room. */
+void lw_v51_room_decision_enable(unsigned role, bool enabled);
+bool lw_v51_room_decision_begin(unsigned role, lw_resident_decision_query_t *out);
+bool lw_v51_room_decision_accept(unsigned role, uint32_t id, lw_resident_activity_t action);
+#ifndef ESP_PLATFORM
+bool lw_v51_room_resident_state(unsigned role, int *x, int *y, unsigned *phase);
+#endif
 bool lw_v51_room_has_full_scene(void);
 const char *lw_v51_room_reaction_asset(void);
 unsigned lw_v51_room_pair_frame(void);

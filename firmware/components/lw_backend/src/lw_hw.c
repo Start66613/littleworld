@@ -19,6 +19,7 @@
 #include "lw_audio_delivery.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "freertos/idf_additions.h"
 #include "freertos/semphr.h"
 #endif
 
@@ -65,11 +66,18 @@ static esp_codec_dev_handle_t s_speaker;
  * and this floor only decides whether the BSP fallback is worth trying. */
 #define LW_AUDIO_MIN_DMA_BLOCK (8u * 1024u)
 
-/* Descriptors the small path asks for. 96 frames at 22050 Hz is 4.3 ms a
- * buffer, which is short enough to stay inside one PSRAM block but long enough
- * that the player task does not have to wake up every millisecond. */
+/* V5 shares the speaker with TF reads and the LVGL compositor. Four 192-frame
+ * stereo buffers provide about 35 ms of buffering for 3072 B of DMA payload.
+ * Leave the older pre-V5 mono output profile unchanged. */
+#if CONFIG_LW_BOOT_MODE_V5
+#define LW_AUDIO_DESC 4
+#define LW_AUDIO_FRAMES 192
+#define LW_AUDIO_SLOT_MODE I2S_SLOT_MODE_STEREO
+#else
 #define LW_AUDIO_DESC 3
 #define LW_AUDIO_FRAMES 96
+#define LW_AUDIO_SLOT_MODE I2S_SLOT_MODE_MONO
+#endif
 
 /* Speaker, transmit only.
  *
@@ -96,7 +104,7 @@ static esp_codec_dev_handle_t lw_speaker_small(void)
 
     const i2s_std_config_t std_cfg = {
         .clk_cfg = I2S_STD_CLK_DEFAULT_CONFIG(22050),
-        .slot_cfg = I2S_STD_PHILIP_SLOT_DEFAULT_CONFIG(I2S_DATA_BIT_WIDTH_16BIT, I2S_SLOT_MODE_MONO),
+        .slot_cfg = I2S_STD_PHILIPS_SLOT_DEFAULT_CONFIG(I2S_DATA_BIT_WIDTH_16BIT, LW_AUDIO_SLOT_MODE),
         .gpio_cfg = {
             .mclk = BSP_I2S_MCLK,
             .bclk = BSP_I2S_SCLK,
@@ -213,6 +221,7 @@ lw_hw_caps_t lw_hw_begin(bool enable_audio)
         }
         if (s_speaker != NULL && esp_codec_dev_set_out_vol(s_speaker, 40) == ESP_OK) {
             s_audio = true;
+            ESP_LOGI(TAG, "ES8311 speaker configured");
         } else {
             s_speaker = NULL;
             ESP_LOGW(TAG, "ES8311 speaker path unavailable; volume UI stays a preference only");
@@ -331,6 +340,22 @@ static void take_music(unsigned *offset, int16_t *pcm, unsigned bytes)
     }
 }
 
+/* All game sources stay mono. Always send complete Philips I2S frames with
+ * the same sample in each slot, so the codec can read either slot without
+ * relying on esp_codec_dev's implicit mono-to-slot negotiation. */
+static bool room_speaker_write(const int16_t *mono, size_t samples)
+{
+    static int16_t stereo[2 * 256]; /* Owned only by the speaker worker. */
+    if (samples == 0 || samples > sizeof(stereo) / (2 * sizeof(stereo[0]))) return false;
+    for (size_t i = 0; i < samples; ++i) {
+        const int16_t sample = (int16_t)((int32_t)mono[i] * 3 / 4);
+        stereo[2 * i] = sample;
+        stereo[2 * i + 1] = sample;
+    }
+    return esp_codec_dev_write(s_speaker, stereo,
+                               (int)(samples * 2 * sizeof(stereo[0]))) == ESP_CODEC_DEV_OK;
+}
+
 static bool write_chime(bool reminder)
 {
     enum { chunk = 126 };
@@ -348,7 +373,7 @@ static bool write_chime(bool reminder)
                 float release = (float)(samples - t) / samples;
                 pcm[i] = (int16_t)(level * attack * release * sinf(step * (float)t));
             }
-            if (esp_codec_dev_write(s_speaker, pcm, (int)(count * sizeof(pcm[0]))) != ESP_CODEC_DEV_OK) {
+            if (!room_speaker_write(pcm, count)) {
                 return false;
             }
         }
@@ -361,9 +386,13 @@ static bool write_chime(bool reminder)
 static void room_audio_task(void *arg)
 {
     (void)arg;
-    esp_codec_dev_sample_info_t format = {.sample_rate = AUDIO_RATE, .channel = 1, .bits_per_sample = 16};
+    esp_codec_dev_sample_info_t format = {
+        .sample_rate = AUDIO_RATE, .channel = 2, .bits_per_sample = 16,
+        .channel_mask = ESP_CODEC_DEV_MAKE_CHANNEL_MASK(0) | ESP_CODEC_DEV_MAKE_CHANNEL_MASK(1),
+    };
     int16_t pcm[256];
     bool opened = false;
+    unsigned logged_sources = 0;
     unsigned offset = 0;
     TickType_t failure_at = 0;
     bool cooling_down = false;
@@ -377,7 +406,7 @@ static void room_audio_task(void *arg)
         if (cooling_down && elapsed >= retry) cooling_down = false;
         const bool wants_music = atomic_load(&s_room_music);
         const bool buffered = (wants_music && !cooling_down) || effect_waiting();
-        const TickType_t wait = buffered ? 0 : opened ? pdMS_TO_TICKS(45) :
+        const TickType_t wait = buffered ? 0 : opened ? pdMS_TO_TICKS(150) :
                                 wants_music && cooling_down ? retry - elapsed : portMAX_DELAY;
         (void)xTaskNotifyWait(0, UINT32_MAX, &commands, wait);
         const bool playing = atomic_load(&s_room_music) && !cooling_down;
@@ -390,16 +419,24 @@ static void room_audio_task(void *arg)
             offset = 0;
             continue;
         }
-        if (!opened) opened = esp_codec_dev_open(s_speaker, &format) == ESP_CODEC_DEV_OK;
         if (!opened) {
-            if (got_effect) finish_effect(effect.sequence, false);
-            if (!cooling_down) ESP_LOGW(TAG, "room speaker could not open");
-            failure_at = xTaskGetTickCount();
-            cooling_down = true;
-            continue;
+            const int err = esp_codec_dev_open(s_speaker, &format);
+            if (err != ESP_CODEC_DEV_OK) {
+                /* esp_codec_dev_open sets its open flag before codec setup.
+                 * Clear the partial state so the next retry actually opens. */
+                (void)esp_codec_dev_close(s_speaker);
+                if (got_effect) finish_effect(effect.sequence, false);
+                if (!cooling_down) ESP_LOGW(TAG, "room speaker open failed (%d)", err);
+                failure_at = xTaskGetTickCount();
+                cooling_down = true;
+                continue;
+            }
+            opened = true;
         }
         bool ok = true;
+        bool wrote = false;
         if (chime) {
+            wrote = true;
             ok = write_chime((commands & AUDIO_ALERT) != 0);
         } else if (got_effect) {
             if (effect_current(effect.sequence) && effect.current(effect.ticket)) {
@@ -407,20 +444,22 @@ static void room_audio_task(void *arg)
                 if (playing) {
                     take_music(&offset, pcm, bytes);
                     for (unsigned i = 0; i < bytes / sizeof(pcm[0]); ++i) {
-                        const int mixed = ((int)pcm[i] * 3 + (int)effect.pcm[i] * 2) / 4;
-                        pcm[i] = mixed > INT16_MAX ? INT16_MAX : mixed < INT16_MIN ? INT16_MIN : (int16_t)mixed;
+                        /* Convex mix: simultaneous loud cues cannot clip. */
+                        pcm[i] = (int16_t)(((int32_t)pcm[i] * 3 + (int32_t)effect.pcm[i] * 2) / 5);
                     }
                 } else {
                     memcpy(pcm, effect.pcm, bytes);
                 }
-                ok = esp_codec_dev_write(s_speaker, pcm, (int)bytes) == ESP_CODEC_DEV_OK;
+                wrote = true;
+                ok = room_speaker_write(pcm, bytes / sizeof(pcm[0]));
             }
             finish_effect(effect.sequence, ok);
         } else if (playing) {
             unsigned count = s_music_bytes - offset;
             if (count > sizeof(pcm)) count = sizeof(pcm);
             take_music(&offset, pcm, count);
-            ok = esp_codec_dev_write(s_speaker, pcm, (int)count) == ESP_CODEC_DEV_OK;
+            wrote = true;
+            ok = room_speaker_write(pcm, count / sizeof(pcm[0]));
         }
         if (!ok) {
             if (chime && got_effect) finish_effect(effect.sequence, false);
@@ -432,6 +471,12 @@ static void room_audio_task(void *arg)
             cooling_down = true;
         } else {
             cooling_down = false;
+            const unsigned source = chime ? AUDIO_TAP : got_effect ? AUDIO_EFFECT : AUDIO_CHANGE;
+            if (wrote && !(logged_sources & source)) {
+                logged_sources |= source;
+                ESP_LOGI(TAG, "room speaker accepted PCM (%s, stereo 22050 Hz)",
+                         chime ? "chime" : got_effect ? "effect" : "music");
+            }
         }
     }
 }
@@ -445,10 +490,29 @@ static TaskHandle_t wake_audio(void)
     worker = atomic_load(&s_room_audio);
     if (worker == NULL) {
         if (s_effect_ack == NULL) s_effect_ack = xSemaphoreCreateBinaryStatic(&s_effect_ack_storage);
-        if (s_effect_ack && xTaskCreate(room_audio_task, "lw_room_audio", 4096, NULL, 4, &worker) == pdPASS)
+        BaseType_t created = pdFAIL;
+        if (s_effect_ack) {
+            /* The codec/I2S worker performs no flash writes. Keep its stack
+             * out of the internal heap shared with the panel and hosted Wi-Fi. */
+#if CONFIG_SPIRAM
+            created = xTaskCreateWithCaps(room_audio_task, "lw_room_audio", 4096, NULL, 4, &worker,
+                                          MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+#endif
+            if (created != pdPASS)
+                created = xTaskCreate(room_audio_task, "lw_room_audio", 4096, NULL, 4, &worker);
+        }
+        if (created == pdPASS) {
             atomic_store(&s_room_audio, worker);
-        else
+            ESP_LOGI(TAG, "room audio worker started");
+        } else {
+            static bool warned;
             worker = NULL;
+            if (!warned) {
+                warned = true;
+                ESP_LOGW(TAG, "room audio worker allocation failed (largest internal block %u B)",
+                         (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+            }
+        }
     }
     atomic_flag_clear(&s_room_audio_starting);
     return worker;
