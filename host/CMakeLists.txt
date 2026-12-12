@@ -212,6 +212,14 @@ endif()
 set(LW_V5_SAMPLE_ROOT "${CMAKE_CURRENT_LIST_DIR}/../dist/littleworld-v5-sd/littleworld" CACHE PATH "Public sample card directory")
 set(LW_V51_SAMPLE_ROOT "${CMAKE_CURRENT_LIST_DIR}/../dist/littleworld-v51-sd/littleworld" CACHE PATH "Our Little Home public sample card directory")
 if(BUILD_TESTING)
+    add_executable(V6BankTests ../tests/host/test_v6_bank.c ${LW_COMPONENTS}/lw_ui/src/lw_v6_bank.c
+        ${LW_COMPONENTS}/lw_core/src/lw_state.c ${LW_COMPONENTS}/lw_core/src/lw_time.c
+        ${LW_COMPONENTS}/lw_core/src/lw_pet.c ${LW_COMPONENTS}/lw_core/src/lw_platform.c)
+    target_include_directories(V6BankTests PRIVATE ${LW_COMPONENTS}/lw_ui/src ${LW_COMPONENTS}/lw_core/include)
+    if(MSVC)
+        target_compile_options(V6BankTests PRIVATE /utf-8 /W4)
+    endif()
+    add_test(NAME v6-motion-bounds COMMAND V6BankTests)
     add_executable(V52LightingTests "../tests/host/test_lw_v52_lighting.c"
         ${LW_COMPONENTS}/lw_ui/src/lw_v52_lighting.c)
     target_include_directories(V52LightingTests PRIVATE ${LW_COMPONENTS}/lw_ui/src)
