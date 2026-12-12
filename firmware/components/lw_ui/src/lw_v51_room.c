@@ -3,6 +3,7 @@
 #include "lw_lwfa.h"
 #include "lw_v52_pet_habits.h"
 #include "lw_v52_cat_life.h"
+#include "lw_v6_runtime.h"
 #include "lw_v52_cat_nap.inc"
 #include "lw_v52_pet_shadow.h"
 #include "lw_pixel_utils.h"
@@ -685,6 +686,7 @@ static void tap_at(lv_point_t at)
         lw_sfx_play("click");
         return;
     }
+    if (lw_v6_hall_tap(at.x,at.y)) return;
     if (room_book_tap(at)) return;
     /* The wall thumbnail is decoration, not a hidden second album entry. */
     if (inside(at, FRAME_X, FRAME_Y, FRAME_W, FRAME_H) || inside(at, 401, 126, 130, 30))
@@ -1787,10 +1789,35 @@ static bool room_pet_route(lw_cat_life_t *cat, uint32_t now, uint32_t step)
     return cat->phase != CAT_AWAY;
 }
 
+lw_light_scene_t lw_v6_hall_light(void)
+{
+    const lw_env_state_t *env=lw_v52_environment();
+    lw_light_scene_t light=room_pet_lights(env && env->sky==LW_ENV_SKY_SNOW);
+    /* Fur needs the extra diffuse bounce. The resident sprites have much
+     * lighter skin and clothing, with a standing head closer to the lamp. */
+    bool dark=room.variant==ROOM_DARK;
+    if (dark) {
+        light.ambient_r=120;light.ambient_g=118;light.ambient_b=148;
+        light.lamp[0].intensity=room.lamp_warm?335:245;
+    } else {
+        light.lamp[0].intensity=(uint16_t)(light.lamp[0].intensity*3u/4u);
+        light.lamp[2].intensity=(uint16_t)(light.lamp[2].intensity*3u/5u);
+    }
+    return light;
+}
+
 static void room_pet_tick(void)
 {
     room_pet_t *pet = &room.pet;
     const uint32_t now = lv_tick_get();
+    if (lw_v6_cat_touching()) {
+        if (room.bed.shown) room_bed_hide(&room.bed,lw_v52_weather_art_cache());
+        if (pet->object) visible(pet->object,false);
+        lw_pet_shadow_hide(&pet->shadow);
+        pet->present=false;
+        pet->updated=now;
+        return;
+    }
     if (!pet->object || pet->unavailable || now - pet->created < ROOM_PET_DELAY_MS) return;
     if (!room.scene_image) {
         if (room.bed.shown) room_bed_hide(&room.bed,lw_v52_weather_art_cache());
@@ -1987,6 +2014,11 @@ static void motion_tick(lv_timer_t *timer)
                         presented.quality != LW_ENV_QUALITY_OFF, lv_tick_get());
     lw_v52_effects_update(&presented, room.scene_image != NULL,
                           !room.weather_pending || room.visible_weather == room.weather);
+    if (lw_v6_active()) {
+        drift_mote();
+        room_pet_tick();
+        return;
+    }
     if (room.motion_suspended) {
         room.motion_suspended = false;
         /* The scene keeps the same waking pose after dark. This is a desk
@@ -2101,11 +2133,11 @@ bool lw_v51_room_mount(lv_obj_t *parent, const char *root, bool courtyard_availa
 
     room.seat_contact.object=image(room.container,416,268,NULL);
     visible(room.seat_contact.object,false);
-    if (assets.default_pair.data != NULL) {
+    if (!lw_v6_active() && assets.default_pair.data != NULL) {
         room.pair_image = image(room.container, PAIR_ANCHOR_X - PAIR_SOURCE_X,
                                 PAIR_ANCHOR_Y - PAIR_SOURCE_Y, &assets.default_pair);
     }
-    if (assets.pack_ready) {
+    if (!lw_v6_active() && assets.pack_ready) {
         room.pair = lw_sprite_create(room.container, PAIR_ANCHOR_X, PAIR_ANCHOR_Y, LV_SCALE_NONE);
         if (room.pair != NULL) {
             lw_sprite_set_external_clock(room.pair, true);
@@ -2126,6 +2158,7 @@ bool lw_v51_room_mount(lv_obj_t *parent, const char *root, bool courtyard_availa
         room.winter.blink.object[i] = image(room.container, 0, 0, NULL);
         visible(room.winter.blink.object[i], false);
     }
+    lw_v6_hall_plane(room.container);
     lw_pet_shadow_mount(&room.pet.shadow, room.container);
     room.pet.object = image(room.container, 0, 0, NULL);
     room.bed.object = image(room.container,0,0,NULL);

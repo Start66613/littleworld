@@ -19,6 +19,8 @@
 #include "lw_v52_resident_motion.h"
 #include "lw_v5_reminders_ui.h"
 #include "v5_host_test.h"
+#include "lw_v6_runtime.h"
+#include "v6_host.h"
 
 void host_platform_init(const char *isolated_path);
 const char *host_platform_dir(void);
@@ -277,14 +279,22 @@ int main(int argc, char **argv)
     const char *out = NULL;
     bool render_only = false;
     bool capture_real = false;
+    bool life_check=argc>=4 && !strcmp(argv[1],"--life-check");
+    bool life_run=life_check || (argc>=4 && !strcmp(argv[1],"--life-run"));
+    bool life_window=argc>=3 && !strcmp(argv[1],"--life-window");
     bool home_test = argc == 4 && !strcmp(argv[1], "--home-test");
     bool weather_test = argc == 4 && !strcmp(argv[1], "--weather-test");
     const bool resident_book = argc == 4 && !strcmp(argv[1], "--resident-test-book");
     const bool resident_fixture = resident_book || (argc == 4 && !strcmp(argv[1], "--resident-test-with"));
     const bool resident_mode = resident_fixture || (argc == 4 && !strcmp(argv[1], "--resident-test-without"));
     s_perf_trace = argc == 4 && !strcmp(argv[1], "--home-perf");
-    s_home_mode = s_perf_trace || home_test || weather_test || resident_mode || argc == 1 || (argc >= 2 && !strcmp(argv[1], "--window"));
-    if (argc == 4 && (s_perf_trace || home_test || weather_test || resident_mode || !strcmp(argv[1], "--test") || !strcmp(argv[1], "--render"))) {
+    s_home_mode = life_run || life_window || s_perf_trace || home_test || weather_test || resident_mode || argc == 1 || (argc >= 2 && !strcmp(argv[1], "--window"));
+    if (life_run) {
+        s_test=true;
+        root=argv[2];out=argv[3];
+    } else if (life_window) {
+        root=argv[2];
+    } else if (argc == 4 && (s_perf_trace || home_test || weather_test || resident_mode || !strcmp(argv[1], "--test") || !strcmp(argv[1], "--render"))) {
         s_test = true;
         render_only = !strcmp(argv[1], "--render");
         root = argv[2];
@@ -298,7 +308,7 @@ int main(int argc, char **argv)
             root = argv[2];
         }
     } else if (argc != 1) {
-        fputs("Usage: LittleWorldAnniversary --window [content-root] | --home-test ROOT|- OUT | --weather-test ROOT|- OUT | --home-perf ROOT|- OUT | --resident-test-with[out] ROOT|- OUT | --capture ROOT|- OUT | --render ROOT|- OUT | --test ROOT|- OUT\n", stderr);
+        fputs("Usage: LittleWorldAnniversary --life-window ROOT [OBSERVE_DIR] | --life-run ROOT OUT [SECONDS SPEED SEED WMO HOUR FPS] | --life-check ROOT OUT | --window [content-root] | --home-test ROOT|- OUT | --weather-test ROOT|- OUT | --home-perf ROOT|- OUT | --resident-test-with[out] ROOT|- OUT | --capture ROOT|- OUT | --render ROOT|- OUT | --test ROOT|- OUT\n", stderr);
         return 2;
     }
 
@@ -313,13 +323,19 @@ int main(int argc, char **argv)
         return 2;
     }
     host_platform_init(out ? state : NULL);
+    lw_v6_host_setup(host_platform_dir(),life_run,
+        life_run?(unsigned)v6_host_param(argc,argv,6,61212,1,2147483647):0,
+        life_run?(unsigned)v6_host_param(argc,argv,5,12,1,100):1,
+        life_window || (life_run && !life_check));
     lw_host_display_init();
     lw_ui_clock_attach(&s_day);
     lw_ui_clock_attach_editor(set_manual, lv_tick_get);
     lw_day_init(&s_day, NULL);
     if (s_test) {
         lv_tick_set_cb(test_tick);
-        v5_host_test_clock((lw_date_t){2026, 11, 28}, 20, 27, true);
+        if (life_run) v6_host_conditions(v6_host_param(argc,argv,7,0,-1,99),
+                                         v6_host_param(argc,argv,8,10,0,23));
+        else v5_host_test_clock((lw_date_t){2026, 11, 28}, 20, 27, true);
     } else {
         sync_local(NULL);
         lv_timer_create(sync_local, 1000, NULL);
@@ -351,7 +367,10 @@ int main(int argc, char **argv)
         printf("Little World Anniversary Edition. State: %s\n", host_platform_dir());
     }
     int result;
-    if (capture_real) {
+    if (life_window && argc>=4) v6_host_monitor(argv[3]);
+    if (life_run) {
+        result=v6_host_run(out,argc,argv,life_check);
+    } else if (capture_real) {
         char path[768];
         lw_ui_clock_t clock;
         bool read = lw_ui_clock_read(&clock);
@@ -374,6 +393,7 @@ int main(int argc, char **argv)
     } else {
         result = out ? v5_host_test(root, out, render_only) : lw_host_run_window();
     }
+    v6_host_monitor_end();
     lw_v5_stop();
     return result;
 }

@@ -159,7 +159,7 @@ static bool ensure_timer(void)
     return poll_timer != NULL;
 }
 
-static bool attach_font(lv_obj_t *owner, const lw_v6_library_t *library)
+bool lw_v6_reader_hold(lv_obj_t *owner, const lw_v6_library_t *library)
 {
     const char *root = library->root;
     if (!root[0] || !ensure_timer()) return false;
@@ -721,7 +721,7 @@ bool lw_v6_reader_open(lv_obj_t *parent, const lw_v6_library_t *library)
     view.overlay = surface(parent, 0, 0, 1024, 600, C_PARCHMENT, 0);
     lv_obj_add_flag(view.overlay, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_event_cb(view.overlay, overlay_deleted, LV_EVENT_DELETE, NULL);
-    if (!attach_font(view.overlay, library)) {
+    if (!lw_v6_reader_hold(view.overlay, library)) {
         lw_v6_reader_close();
         return false;
     }
@@ -755,7 +755,7 @@ lv_obj_t *lw_v6_reader_preview(lv_obj_t *parent, const lw_v6_library_t *library,
         page->length > LW_V6_LIBRARY_PAGE_BYTES || page->text[page->length] != '\0' ||
         page->book_id != entry->id || page->revision != entry->revision) return NULL;
     lv_obj_t *card = surface(parent, 0, 0, 506, 216, C_PAPER, 1);
-    if (!attach_font(card, library)) {
+    if (!lw_v6_reader_hold(card, library)) {
         lv_obj_delete(card);
         return NULL;
     }

@@ -14,3 +14,6 @@ const lv_font_t *lw_v6_reader_font(void);
 lv_obj_t *lw_v6_reader_preview(lv_obj_t *parent, const lw_v6_library_t *library,
                                const lw_v6_library_entry_t *entry,
                                const lw_v6_library_page_t *page);
+
+/* Optionally pin the same bounded glyph atlas for other native V6 views. */
+bool lw_v6_reader_hold(lv_obj_t *owner, const lw_v6_library_t *library);

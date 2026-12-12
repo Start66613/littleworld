@@ -57,10 +57,14 @@ set(LW6_SOURCES
     ${LW6}/lw_v6_memory.c
     ${LW6}/lw_v6_store.c
     ${LW6}/lw_v6_planner.c
-    ${LW6}/lw_v6_life.c)
+    ${LW6}/lw_v6_life.c
+    ${LW6}/lw_v6_io.c
+    ${LW6}/lw_v6_cast.c
+    ${LW6}/lw_v6_journal.c
+    ${LW6}/lw_v6_runtime.c)
 add_executable(LittleWorldAnniversary
     ${LW6_SOURCES}
-    main_v5_host.c v5_host_test.c v51_host_perf.c host_display.c host_platform.c
+    main_v5_host.c v6_host.c v5_host_test.c v51_host_perf.c host_display.c host_platform.c
     ${LW_COMPONENTS}/lw_ui/src/lw_assets.c
     ${LW_COMPONENTS}/lw_ui/src/lw_pack.c
     ${LW_COMPONENTS}/lw_ui/src/lw_sprite.c

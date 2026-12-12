@@ -21,6 +21,7 @@
 #include "lw_v51_ime.h"
 #include "lw_v51_motion.h"
 #include "lw_v51_room.h"
+#include "lw_v6_runtime.h"
 #include "lw_v52_weather_icons.h"
 #include "lw_v52_wardrobe.h"
 #include "lw_v52_scene_audio.h"
@@ -1005,7 +1006,8 @@ static void update_room_music(void)
     const lw_content_home_t *home = &lw_content_get()->home;
     const bool page_music = ui.current == LW_V5_LETTER ? home->letter_music :
         lw_v51_gift_active() ? home->gift_music :
-        (ui.current == LW_V5_HOME || ui.current == LW_V5_COURTYARD) && home->ambient_music;
+        (ui.current == LW_V5_HOME || ui.current == LW_V5_COURTYARD ||
+         ui.current == LW_V5_KITCHEN || ui.current == LW_V5_BEDROOM) && home->ambient_music;
     const bool allowed = ui.system != NULL && !ui.system->prefs.muted &&
                          ui.system->prefs.volume && ui.blank == NULL;
     const bool wanted = allowed && (ui.manual_music || (!ui.music_disabled && !(ui.more_flags & MORE_NO_AUTOMUSIC) && page_music));
@@ -1410,7 +1412,7 @@ static void room_action(lw_v51_room_action_t action)
         ui.system != NULL && !ui.system->prefs.muted && ui.system->prefs.volume) ui.services.touch();
     switch (action) {
     case LW_V51_ROOM_ALBUM: lw_v5_show(LW_V5_ALBUM); break;
-    case LW_V51_ROOM_DIARY: life_diary_open(); break;
+    case LW_V51_ROOM_DIARY: if (!lw_v6_journal_open()) life_diary_open(); break;
     case LW_V51_ROOM_MEMOIR: lw_v51_memoir_open(); break;
     case LW_V51_ROOM_LETTER: lw_v5_show(LW_V5_LETTER); break;
     case LW_V51_ROOM_REMINDERS: lw_v5_reminders_open(); break;
@@ -1421,6 +1423,7 @@ static void room_action(lw_v51_room_action_t action)
         if (ui.current == LW_V5_HOME && lw_ui_clock_read(&clock) && clock.trusted &&
             clock.phase >= LW_DAY_PHASE_NIGHT && !ui.prefs.night_auto) {
             ui.lamp_warm = !ui.lamp_warm;
+            lw_v6_lamp(0,ui.lamp_warm);
             update_room(false);
         } else {
             control_action(LW_V51_CONTROL_NIGHT);
@@ -1428,7 +1431,10 @@ static void room_action(lw_v51_room_action_t action)
         break;
     }
     case LW_V51_ROOM_CONTROL: lw_v51_controls_open(ui.root, ui.system, &control_hooks); break;
-    case LW_V51_ROOM_COURTYARD: lw_v5_show(LW_V5_COURTYARD); break;
+    case LW_V51_ROOM_COURTYARD:
+        if (lw_v6_active()) (void)lw_v6_switch(LW_V6_SPACE_YARD);
+        else lw_v5_show(LW_V5_COURTYARD);
+        break;
     case LW_V51_ROOM_TOUCH: lw_resident_brain_nudge(&ui.resident_brain); break;
     }
 }
@@ -1448,7 +1454,9 @@ static void update_room(bool rotate)
     }
     lw_ui_clock_t clock;
     const bool present = lw_ui_clock_read(&clock);
-    if (present && clock.trusted && ui.lamp_warm) {
+    if (lw_v6_active()) {
+        ui.lamp_warm=present && clock.trusted && clock.phase>=LW_DAY_PHASE_NIGHT && lw_v6_lamp_on(0);
+    } else if (present && clock.trusted && ui.lamp_warm) {
         if (clock.phase >= LW_DAY_PHASE_NIGHT) clock.phase = LW_DAY_PHASE_DUSK;
         else ui.lamp_warm = false;
     }
@@ -1478,8 +1486,10 @@ static void tick(lv_timer_t *timer)
     if (ui.home_mode) {
         sync_weather(1);
         sync_persistence();
-        life_tick();
-        life_link_tick();
+        if (!lw_v6_active()) {
+            life_tick();
+            life_link_tick();
+        }
         update_room_music();
         lw_v51_controls_refresh();
         if (!ui.room_mounted) (void)lw_v5_photos_wall_take();
@@ -1491,7 +1501,7 @@ static void tick(lv_timer_t *timer)
         lv_tick_elaps(ui.last_switch) >= ui.prefs.interval * 1000u) {
         photo_step(1);
     }
-    if (!ui.prefs.night_auto) return;
+    if (!ui.prefs.night_auto || lw_v6_overlay()) return;
     lw_ui_clock_t clock;
     if (!lw_ui_clock_read(&clock) || !clock.trusted) return;
     if (!night_due(clock)) {
@@ -1514,13 +1524,15 @@ static void change_backlight(bool night)
 
 static void courtyard_return(void)
 {
-    lw_v5_show(ui.courtyard_return);
+    if (lw_v6_active()) (void)lw_v6_switch(LW_V6_SPACE_LIVING);
+    else lw_v5_show(ui.courtyard_return);
 }
 
 static void paint_page(lw_v5_page_t page)
 {
     const bool previous_dim = ui.page != NULL && dim_backlight(ui.current);
     if (ui.page != NULL) {
+        lw_v6_detach();
         if (ui.current == LW_V5_COURTYARD) lw_v51_courtyard_close();
         if (ui.room_mounted) {
             lw_v5_photos_wall_cancel();
@@ -1564,6 +1576,7 @@ static void paint_page(lw_v5_page_t page)
     case LW_V5_LETTER: paint_letter(); break;
     case LW_V5_SETTINGS: paint_settings(); break;
     case LW_V5_NIGHT: paint_night(); break;
+    case LW_V5_KITCHEN: case LW_V5_BEDROOM: break;
     case LW_V5_COURTYARD: {
         lw_ui_clock_t clock;
         const bool night = ui.courtyard_return == LW_V5_NIGHT ||
@@ -1575,7 +1588,12 @@ static void paint_page(lw_v5_page_t page)
         break;
     }
     }
-    if (ui.home_mode) life_widgets();
+    if (lw_v6_active()) {
+        if (!lw_v6_attach(ui.page,page) && (page==LW_V5_KITCHEN || page==LW_V5_BEDROOM)) {
+            paint_page(LW_V5_HOME);
+            return;
+        }
+    } else if (ui.home_mode) life_widgets();
     ui.last_switch = lv_tick_get();
     refresh_data();
     update_room_music();
@@ -1583,7 +1601,14 @@ static void paint_page(lw_v5_page_t page)
 
 void lw_v5_show(lw_v5_page_t page)
 {
-    if (ui.root == NULL || page < LW_V5_HOME || page > LW_V5_COURTYARD || page == ui.current) return;
+    if (ui.root == NULL || page < LW_V5_HOME || page > LW_V5_BEDROOM || page == ui.current) return;
+    if (page==LW_V5_KITCHEN || page==LW_V5_BEDROOM) {
+        (void)lw_v6_switch(page==LW_V5_KITCHEN?LW_V6_SPACE_KITCHEN:LW_V6_SPACE_BEDROOM);
+        return;
+    }
+    if (lw_v6_active() && page==LW_V5_COURTYARD) {
+        (void)lw_v6_switch(LW_V6_SPACE_YARD);return;
+    }
     if (page == LW_V5_COURTYARD && (!ui.courtyard_available ||
         (ui.current != LW_V5_HOME && ui.current != LW_V5_NIGHT))) return;
     if (page == LW_V5_COURTYARD) {
@@ -2395,6 +2420,25 @@ static void open_editor(lv_event_t *event)
     enter_sheet(panel, event);
 }
 
+static bool blocked_for_life(void)
+{
+    return ui.blank || ui.overlay || lw_v51_controls_active() ||
+           lw_v51_gift_active() || lw_v51_memoir_active() ||
+           (ui.room_mounted && lw_v51_room_dock_visible());
+}
+static void activate_life(void)
+{
+    ui.lamp_warm=lw_v6_lamp_on(0);
+    if (ui.current==LW_V5_HOME || ui.current==LW_V5_NIGHT || ui.current==LW_V5_COURTYARD)
+        paint_page(ui.current);
+}
+static void present_life(lw_v5_page_t page)
+{
+    if (page==LW_V5_COURTYARD) ui.courtyard_return=ui.current==LW_V5_NIGHT?LW_V5_NIGHT:LW_V5_HOME;
+    if (page==LW_V5_HOME && ui.current==LW_V5_COURTYARD) page=ui.courtyard_return;
+    paint_page(page);
+}
+
 static bool start(lw_system_t *system, const char *resource_root, bool home_mode,
                   const lw_v51_services_t *services)
 {
@@ -2414,13 +2458,20 @@ static bool start(lw_system_t *system, const char *resource_root, bool home_mode
     if (home_mode) {
         lw_v52_life_init(&ui.life, lv_tick_get() ^ UINT32_C(0x6f6d6509));
         lw_resident_brain_init(&ui.resident_brain);
-        if (lw_resident_link_start_configured(resource_root)) {
+        lw_v6_hooks_t hooks={blocked_for_life,activate_life,life_diary_open,present_life};
+        if (!lw_v6_runtime_begin(ui.root,resource_root,ui.courtyard_available,hooks) &&
+            lw_resident_link_start_configured(resource_root)) {
             for (unsigned actor = 0; actor < 2u; ++actor) {
                 lw_v51_room_decision_enable(actor, true);
                 lw_v52_wardrobe_ai_enable(actor, true);
             }
         }
         ui.weather_choice = load_weather();
+#ifndef ESP_PLATFORM
+        /* Isolated native experiments use the injected weather service.
+         * Never change a user's persisted setting or enable device GNSS/IP. */
+        if (lw_v6_host_testing()) ui.weather_choice=0;
+#endif
         ui.more_flags = load_more_flags();
         lw_v52_scene_audio_set_enabled(!(ui.more_flags & MORE_MUTE_YARD));
         lw_env_neutral(lw_environment_shared());
@@ -2460,6 +2511,7 @@ void lw_v5_stop(void)
     lw_sfx_set_enabled(false);
     if (ui.root == NULL) return;
     if (ui.home_mode) {
+        lw_v6_runtime_stop();
         lw_weather_set_enabled(false);
         lw_v51_controls_close();
         lw_v51_courtyard_close();

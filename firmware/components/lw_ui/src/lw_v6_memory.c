@@ -73,7 +73,7 @@ void lw_life_init_state(lw_life_state_t *s, uint32_t seed)
     s->schema = 1;
     s->sky = LW_LIFE_UNKNOWN;
     s->daylight = 255;
-    s->lamps = 0x0f;
+    s->lamps = 0x0c;
     /* Deliberately fictional temperaments. No inference from personal data. */
     static const uint8_t starting[2][LW_V6_TOPIC_COUNT] = {
         {43,45,51,47,66,39,35}, {43,62,40,49,46,57,35}
@@ -435,7 +435,10 @@ bool lw_life_record(lw_life_state_t *s, lw_life_event_t *e,
     }
     lw_life_event_t fact = *e;
     fact.id = s->sequence + 1u;
-    fact.minute = s->minute; fact.day = s->day; fact.world_s = s->world_s;
+    fact.flags|=s->shared_flags & LW_RECEIPT_LOCAL_SKY;
+    fact.minute = s->minute;
+    fact.day = (s->shared_flags & LW_LIFE_UNTRUSTED_DAY) ? 0 : s->day;
+    fact.world_s = s->world_s;
     fact.room = p->room; fact.weather = s->sky;
     fact.x = p->x; fact.y = p->y;
     fact.witnesses = (uint8_t)(shared ? LW_LIFE_SHARED : (1u << e->actor));
@@ -535,7 +538,8 @@ void lw_life_diary(const lw_life_state_t *s, unsigned a, lw_life_diary_t *out)
             if (e->day!=s->day || !(e->witnesses & (1u<<a)) ||
                 (e->action == LW_V6_ADVICE_READ) != (pass == 0)) continue;
             if (!out->count && e->weather != LW_LIFE_UNKNOWN)
-                sentence(out,a?"%02u:%02u，天气是%s。":"%02u:%02u，窗外的天气是%s。",
+                sentence(out,(e->flags&LW_RECEIPT_LOCAL_SKY)?"%02u:%02u，小家的天气是%s。":
+                    a?"%02u:%02u，天气是%s。":"%02u:%02u，窗外的天气是%s。",
                         e->minute/60,e->minute%60,lw_life_sky_name(e->weather));
             if (narrate(out,e)) out->evidence[out->count++] = e->id;
             if (out->count>=8 || out->bytes>=675) return;

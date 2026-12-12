@@ -258,6 +258,8 @@ void lw_life_observe(lw_life_t *w,uint32_t day,unsigned minute,unsigned sky,
     const bool invalid=!lw_life_valid_day(day) || day<w->state.day;
     if (!w->day_invalid && invalid) ++w->day_faults;
     w->day_invalid=invalid;
+    if (invalid) w->state.shared_flags|=LW_LIFE_UNTRUSTED_DAY;
+    else w->state.shared_flags&=(uint8_t)~LW_LIFE_UNTRUSTED_DAY;
     if (!invalid && day>w->state.day) lw_life_new_day(&w->state,day);
     bool changed=w->state.sky!=sky;
     w->state.minute=(uint16_t)minute;
@@ -345,7 +347,14 @@ static void arrive(lw_life_t *w,unsigned a)
     case LW_V6_ADVICE_COOK:
         linger=t->intent.target==LW_V6_KITCHEN_PREPARE?12400:6100;break;
     case LW_V6_ADVICE_TIDY: linger=8600;break;
-    case LW_V6_ADVICE_WATCH_STOVE: linger=15400;break;
+    case LW_V6_ADVICE_WATCH_STOVE: {
+        uint32_t until=w->state.kitchen.heat_until;
+        if (w->state.kitchen.phase!=LW_V6_KITCHEN_HEATING || until<=w->state.world_s) {
+            cancel(w,a,"已经煮好了");return;
+        }
+        linger=(until-w->state.world_s)*1000u;
+        break;
+    }
     case LW_V6_ADVICE_WAIT_AT_TABLE: linger=34400;break;
     case LW_V6_ADVICE_STROLL: linger=13500;break;
     case LW_V6_ADVICE_CHECK_WARDROBE:
@@ -789,7 +798,7 @@ lw_life_pose_t lw_life_pose(const lw_life_t *w,unsigned a)
     } else if (t->phase==LW_PHASE_EXIT || t->phase==LW_PHASE_ENTER) {
         unsigned progress=t->duration_ms?255u*t->phase_ms/t->duration_ms:255;
         /* A tiny non-zero endpoint keeps LVGL's DRAW_POST observable. */
-        v.opacity=(uint8_t)(1+254u*(t->phase==LW_PHASE_EXIT?255-progress:progress)/255u);
+        v.opacity=(uint8_t)(10+245u*(t->phase==LW_PHASE_EXIT?255-progress:progress)/255u);
     }
     const lw_cel_clip_t *c=&w->bank->clips[a][kind];
     if (!c->count || !c->ms) {v.token=0;return v;}
