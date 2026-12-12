@@ -65,7 +65,7 @@ static struct {
     bool backup_request_rejected;
     unsigned weather_choice, more_flags;
     lv_obj_t *more_error;
-    lw_v52_life_t life; /* Read-only access to the player’s legacy template diary. */
+    lw_v52_life_t life; /* V5.2 paired artwork can still converse in the absence of resident packs. */
     lw_resident_brain_t resident_brain;
     lv_obj_t *life_bubble, *life_line, *life_speech_panel, *life_speech_dot[2];
     lv_obj_t *life_rows[4], *life_dates[4], *life_page_number;
@@ -1141,6 +1141,7 @@ static void life_tick(void)
         (uint32_t)clock.year * 10000u + clock.month * 100u + clock.day : 0u;
     lw_resident_brain_tick(&ui.resident_brain, 1000u, ui.life_day, yard ? 1u : 0u, visible);
     if (!visible) {
+        lw_v52_life_suspend(&ui.life);
         ui.life_last_line[0] = '\0';
         if (ui.life_bubble) lv_obj_add_flag(ui.life_bubble, LV_OBJ_FLAG_HIDDEN);
         return;
@@ -1157,12 +1158,29 @@ static void life_tick(void)
     }
     unsigned speaker = 0;
     const char *line = lw_resident_brain_line(&ui.resident_brain, &speaker);
+    const lw_env_state_t *env = lw_environment_shared();
+    /* A room with the original paired art has no movement receipts. Keep the
+     * original weather exchange there, but never advance it under another
+     * exchange, in an overlay or while the two are moving independently. */
+    int16_t hx, hy;
+    if (!ui.resident_brain.phase && (yard || (ui.room_mounted &&
+            !lw_v51_room_resident_head(0, &hx, &hy) && !lw_v51_room_dock_visible()))) {
+        const lw_v52_life_weather_t weather = env->sky == LW_ENV_SKY_SNOW ? LW_V52_LIFE_SNOW :
+            env->art >= LW_ENV_ART_RAIN ? LW_V52_LIFE_RAIN :
+            env->art == LW_ENV_ART_CLEAR ? LW_V52_LIFE_CLEAR : LW_V52_LIFE_OTHER;
+        lw_v52_life_tick(&ui.life, 1000u, (lw_v52_life_context_t){
+            .scene = yard ? LW_V52_LIFE_YARD : LW_V52_LIFE_ROOM, .weather = weather,
+            .night = env->night, .day = ui.life_day
+        });
+        line = lw_v52_life_dialogue(&ui.life, &speaker);
+    } else {
+        lw_v52_life_suspend(&ui.life);
+    }
     if (!line || speaker > 1u) {
         ui.life_last_line[0] = '\0';
         lv_obj_add_flag(ui.life_bubble, LV_OBJ_FLAG_HIDDEN);
         return;
     }
-    const lw_env_state_t *env = lw_environment_shared();
     const bool moved_speaker = !yard && ui.room_mounted;
     const bool new_line = speaker != ui.life_last_speaker ||
         strcmp(line, ui.life_last_line) != 0 || lv_obj_has_flag(ui.life_bubble, LV_OBJ_FLAG_HIDDEN);
@@ -1310,7 +1328,7 @@ static void life_diary_refresh(void)
     char number[36];
     snprintf(number, sizeof(number), "%u / %u", ui.life_page+1u, pages);
     update_label(ui.life_page_number, number);
-    update_label(ui.life_diary_title, legacy ? "旧日记" :
+    update_label(ui.life_diary_title, legacy ? "角色日记" :
                                           ui.life_diary_actor ? "角色 B 的日记" : "角色 A 的日记");
     for (unsigned i = 0; i < 4u; ++i) {
         const unsigned index = ui.life_page * 4u + i;
@@ -1362,6 +1380,8 @@ static void life_diary_open(void)
     lw_resident_brain_tick(&ui.resident_brain, 0u, ui.life_day,
                            ui.current == LW_V5_COURTYARD ? 1u : 0u, false);
     ui.life_page=0;
+    if (!lw_resident_brain_diary_count(&ui.resident_brain, 0) &&
+        !lw_resident_brain_diary_count(&ui.resident_brain, 1)) ui.life_diary_actor = 2;
     ui.overlay=box(ui.page,0,0,WIDTH,HEIGHT,INK,0);
     lv_obj_set_style_bg_opa(ui.overlay,LV_OPA_40,0);
     lv_obj_add_flag(ui.overlay,LV_OBJ_FLAG_CLICKABLE);
@@ -1369,7 +1389,7 @@ static void life_diary_open(void)
     ui.life_diary_title = label(panel,"角色日记",&lw_font_device_22,35,23,285,INK);
     button(panel,"角色 A",358,17,110,39,MAT,INK,life_diary_select,0);
     button(panel,"角色 B",477,17,110,39,MAT,INK,life_diary_select,1);
-    button(panel,"旧日记",596,17,136,39,MAT,INK,life_diary_select,2);
+    button(panel,"共同日记",596,17,136,39,MAT,INK,life_diary_select,2);
     for (unsigned i=0;i<4;++i) {
         const int y=76+(int)i*78;
         lv_obj_t *row=box(panel,35,y,698,67,0xf2e8df,18);
