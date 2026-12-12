@@ -3,6 +3,7 @@
 #include "bsp/esp32_p4_wifi6_touch_lcd_7b.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
+#include "soc/soc_caps.h"
 #ifdef CONFIG_BSP_SD_FORMAT_ON_MOUNT_FAIL
 #error "Little World refuses a build that can auto-format an SD card"
 #endif
@@ -38,30 +39,25 @@ esp_err_t lw_sd_mount_existing(void)
     esp_err_t result = bsp_sdcard_mount();
     if (result != ESP_OK) return result;
 
-    /* Take the largest chunk that internal DMA-capable RAM can still spare.
-     * The driver only needs one sector, so shrinking costs extra transfers
-     * rather than correctness. */
-    for (size_t want = LW_SD_DMA_CHUNK_MAX; want >= LW_SD_DMA_CHUNK_MIN; want /= 2u) {
-        s_dma_staging = heap_caps_malloc(want, MALLOC_CAP_DMA | MALLOC_CAP_8BIT);
-        if (s_dma_staging) { s_dma_staging_bytes = want; break; }
-    }
-    /* Internal RAM shrank to 16 KiB by the time the card mounts, and every
-     * transfer through a small bounce buffer is a separate SDMMC transaction:
-     * the measured cost of a 4 KiB read was 6 ms and of 32 KiB 14 ms, so the
-     * bounce size is a throughput knob, not just a safety net. PSRAM is
-     * DMA-capable on this chip through the cache, so take the larger block
-     * there rather than accept the small internal one. */
-    if (s_dma_staging_bytes < LW_SD_DMA_CHUNK_MAX) {
-        void *psram = heap_caps_malloc(LW_SD_DMA_CHUNK_MAX, MALLOC_CAP_SPIRAM | MALLOC_CAP_DMA);
-        if (psram) {
-            heap_caps_free(s_dma_staging);
-            s_dma_staging = psram;
-            s_dma_staging_bytes = LW_SD_DMA_CHUNK_MAX;
+    /* P4 supports SDMMC DMA from PSRAM through the cache. Prefer it
+     * even if a large internal block happens to be free; consuming 64 KiB
+     * there starves stdio/FreeRTOS locks and the C6 hosted transport later.
+     * A small existing internal bounce buffer remains valid on fallback. */
+#if SOC_SDMMC_PSRAM_DMA_CAPABLE
+    s_dma_staging = heap_caps_malloc(LW_SD_DMA_CHUNK_MAX, MALLOC_CAP_SPIRAM | MALLOC_CAP_DMA);
+    if (s_dma_staging) s_dma_staging_bytes = LW_SD_DMA_CHUNK_MAX;
+#endif
+    if (!s_dma_staging) {
+        for (size_t want = LW_SD_DMA_CHUNK_MIN; want >= 512u; want /= 2u) {
+            s_dma_staging = heap_caps_malloc(want, MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA | MALLOC_CAP_8BIT);
+            if (s_dma_staging) { s_dma_staging_bytes = want; break; }
         }
     }
     if (s_dma_staging) {
         bsp_sdcard->host.dma_aligned_buffer = s_dma_staging;
-        ESP_LOGI(TAG, "sdmmc staging buffer: %u B", (unsigned)s_dma_staging_bytes);
+        ESP_LOGI(TAG, "sdmmc staging buffer: %u B, internal free: %u B",
+                 (unsigned)s_dma_staging_bytes,
+                 (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
     } else {
         /* Reads still work, just with the driver's per-transfer allocation. */
         ESP_LOGW(TAG, "sdmmc staging buffer unavailable");

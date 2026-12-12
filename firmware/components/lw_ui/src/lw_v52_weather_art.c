@@ -150,10 +150,25 @@ static const lv_image_dsc_t *get_weather_art(bool courtyard, lw_env_art_t weathe
         if (slot->pin && strcmp(slot->name, name) == 0) return &slot->image;
         if (!slot->pin) free_slot = slot;
     }
-    if (!free_slot) return NULL;
+    if (!free_slot) {
+        if (loading != NULL) *loading = true;
+        return NULL;
+    }
+    if (strcmp(name, art.pending) != 0) {
+        snprintf(art.pending, sizeof(art.pending), "%s", name);
+        art.attempts = 0;
+    }
     uint32_t crc = 0;
     const uint8_t *file = wet_yard ? lw_file_cache_borrow_ready_crc(art.cache, name, 0, FILE_BYTES, &crc)
                                   : lw_file_cache_borrow_ready(art.cache, name, 0, FILE_BYTES);
+    const bool outstanding = art.attempts != 0 && lw_file_cache_stats(art.cache).pending != 0;
+    bool pending = outstanding && art.attempts == 1;
+    if (!file && !outstanding && art.attempts != 0) {
+        /* No queue/worker activity means this attempt finished. Recheck
+         * after the idle snapshot: it may have published between locks. */
+        file = wet_yard ? lw_file_cache_borrow_ready_crc(art.cache, name, 0, FILE_BYTES, &crc)
+                        : lw_file_cache_borrow_ready(art.cache, name, 0, FILE_BYTES);
+    }
     if (file != NULL) {
         if (memcmp(file, "LWSR0001", 8) != 0 || file[8] + file[9] * 256u != WIDTH ||
             file[10] + file[11] * 256u != HEIGHT) {
@@ -167,25 +182,24 @@ static const lv_image_dsc_t *get_weather_art(bool courtyard, lw_env_art_t weathe
         snprintf(free_slot->name, sizeof(free_slot->name), "%s", name);
         return &free_slot->image;
     }
-    if (strcmp(name, art.pending) != 0) {
-        snprintf(art.pending, sizeof(art.pending), "%s", name);
-        art.attempts = 0;
-    }
-    if (art.attempts < 2 && (art.attempts == 0 || lv_tick_elaps(art.requested) >= 3000)) {
+    if (!outstanding && art.attempts < 2 && (art.attempts == 0 || lv_tick_elaps(art.requested) >= 3000)) {
         if (wet_yard ? lw_file_cache_prefetch_crc(art.cache, name, 0, FILE_BYTES)
                     : lw_file_cache_prefetch(art.cache, name, 0, FILE_BYTES)) {
             art.requested = lv_tick_get();
             ++art.attempts;
         }
+        /* A first attempt now queued (or unable to queue because it is
+         * full) is still pending. A background retry must not re-cover
+         * a stable legacy scene after the first attempt already failed. */
+        pending = art.attempts <= 1;
     }
-    if (loading != NULL)
-        *loading = art.attempts < 2 || lv_tick_elaps(art.requested) < 3000;
+    if (loading != NULL) *loading = pending;
     return NULL;
 }
 
-const lv_image_dsc_t *lw_v52_weather_art_get(bool courtyard, lw_env_art_t weather, bool night)
+const lv_image_dsc_t *lw_v52_weather_art_yard(lw_env_art_t weather, bool night, bool *loading)
 {
-    return get_weather_art(courtyard, weather, night, false, NULL);
+    return get_weather_art(true, weather, night, false, loading);
 }
 
 const lv_image_dsc_t *lw_v52_weather_art_room(lw_env_art_t weather, bool night, bool *loading)

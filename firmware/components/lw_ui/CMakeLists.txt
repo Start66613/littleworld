@@ -2,6 +2,27 @@
 if(NOT lw_legacy_firmware)
     idf_component_register(
         SRCS "src/lw_assets.c" "src/lw_pack.c" "src/lw_sprite.c"
+             "src/lw_v6_bank.c"
+             "src/lw_v6_rooms.c"
+             "src/lw_v6_rooms_assets.c"
+             "src/lw_v6_rooms_geometry.c"
+             "src/lw_v6_rooms_kitchen.c"
+             "src/lw_v6_rooms_fixtures.c"
+             "src/lw_v6_rooms_font.c"
+             "src/lw_v6_provider.c"
+             "src/lw_v6_library.c"
+             "src/lw_v6_reader.c"
+             "src/lw_v6_reader_font.c"
+             "src/lw_v6_memory.c"
+             "src/lw_v6_store.c"
+             "src/lw_v6_planner.c"
+             "src/lw_v6_life.c"
+             "src/lw_v6_io.c"
+             "src/lw_v6_cast.c"
+             "src/lw_v6_journal.c"
+             "src/lw_v6_runtime.c"
+             "src/lw_v52_resident_motion.c"
+             "src/lw_v52_resident_interaction.c" "src/lw_v52_resident_link.c"
              "src/lw_v52_lighting.c" "src/lw_v52_scene_audio.c" "src/lw_v52_wardrobe.c"
              "src/lw_v51_room.c" "src/lw_v51_courtyard.c" "src/lw_v52_weather_art.c" "src/lw_v52_effects.c" "src/lw_v51_glass.c" "src/lw_v51_gift.c" "src/lw_v51_controls.c"
              "src/lw_v51_motion.c" "src/lw_v51_perf.c" "src/lw_v51_ime.c" "src/lw_v51_pinyin_dict.c"
@@ -12,7 +33,7 @@ if(NOT lw_legacy_firmware)
              "fonts/lw_font_44.c" "fonts/lw_font_88.c"
         INCLUDE_DIRS "include" "src"
         REQUIRES lvgl__lvgl lw_core lw_system lw_storage lw_engine lw_content lw_environment lw_weather lw_backend log
-        PRIV_REQUIRES espressif__esp_lvgl_adapter
+        PRIV_REQUIRES espressif__esp_lvgl_adapter lwip esp_hw_support esp_rom
         EMBED_FILES "art/lw_v51_pair.rgb565a8"
                     "../../../assets/visual-v4-2/runtime/daily-room-day.lwr"
     )

@@ -139,8 +139,8 @@ void host_platform_init(const char *isolated_path)
         strcat(requested,"\\LittleWorld-data");
     }
     DWORD n=GetFullPathNameA(requested,sizeof(s_base_dir),s_base_dir,NULL);
-    if (!n || n>=sizeof(s_base_dir) || !((s_base_dir[0]=='D'||s_base_dir[0]=='d') && s_base_dir[1]==':' && s_base_dir[2]=='\\')) {
-        fprintf(stderr,"Simulator data must be stored on D:. Set LW_DATA_DIR to an existing-parent D-drive directory.\n");
+    if (!n || n>=sizeof(s_base_dir) || s_base_dir[1]!=':' || s_base_dir[2]!='\\' || !s_base_dir[3]) {
+        fprintf(stderr,"Use a local simulator folder with an existing parent (LW_DATA_DIR).\n");
         exit(2);
     }
 #else

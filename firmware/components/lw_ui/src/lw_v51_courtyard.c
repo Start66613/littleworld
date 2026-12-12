@@ -15,6 +15,7 @@
 #include "lw_v52_wardrobe.h"
 #include "lw_weather.h"
 #include "lw_pixel_utils.h"
+#include "lw_v6_runtime.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -55,10 +56,13 @@ static const int shelter_x[PETS] = {684, 382, 546};
 static const int shelter_y[PETS] = {408, 410, 416};
 
 static const char *const backgrounds[] = {"courtyard-day.lwr", "courtyard-night.lwr"};
+static const char *const empty_bench[] = {
+    "weather/courtyard-bench-empty-day.lwr", "weather/courtyard-bench-empty-night.lwr"
+};
 
 /* Integer 4x scaling. Pixels stay in flash; the loader never opens an
  * extra file, takes a full-resolution buffer, or waits for this illustration. */
-enum { LOAD_ART_W = 256, LOAD_ART_H = 150 };
+enum { LOAD_ART_W = 256, LOAD_ART_H = 150, WEATHER_REVEAL_MS = 1800, LOADER_FAILURE_MS = 10000 };
 static const uint16_t loading_pixels[] = {
 #include "lw_v52_courtyard_loading.inc"
 };
@@ -143,7 +147,7 @@ typedef struct {
     } clips[PACK_CLIPS];
     unsigned clip_count;
     size_t motion_bytes, largest_clip;
-    bool requested_night, first_night;
+    bool requested_night, first_night, independent;
     loader_atomic_t refs, stage, canceled;
 } request_t;
 
@@ -182,7 +186,8 @@ static struct {
     char root[PATH_LIMIT];
     lv_obj_t *scene, *backdrop, *message, *return_label, *heart;
     lv_obj_t *loading, *loading_picture, *loading_dots[3];
-    unsigned loading_phase, loading_push_step;
+    unsigned loading_phase;
+    bool weather_pending, weather_procedural;
     uint32_t loading_started;
     lv_timer_t *timer;
     request_t *request;
@@ -467,10 +472,11 @@ static void load_assets(request_t *request)
      * The other time of day is only requested when it is needed. */
     const bool night = request->requested_night;
     request->first_night = night;
-    request->backdrop[night] = read_backdrop(request, backgrounds[night]);
+    const char *const *plates=request->independent?empty_bench:backgrounds;
+    request->backdrop[night] = read_backdrop(request, plates[night]);
     if (request->backdrop[night] == NULL) {
         request->first_night = !night;
-        request->backdrop[!night] = read_backdrop(request, backgrounds[!night]);
+        request->backdrop[!night] = read_backdrop(request, plates[!night]);
         if (request->backdrop[!night] == NULL) {
             loader_set(&request->stage, LOAD_FAILED);
             return;
@@ -514,6 +520,7 @@ static void start_request(void)
     }
     memcpy(request->root, court.root, strlen(court.root) + 1);
     request->requested_night = court.night;
+    request->independent = lw_v6_active();
     loader_init(&request->refs, 2);
     loader_init(&request->stage, LOAD_PENDING);
     loader_init(&request->canceled, 0);
@@ -848,6 +855,7 @@ static bool umbrella_scene(void) { return court.wet != WET_NONE; }
 
 static void breathe(void)
 {
+    if (lw_v6_active()) return;
     actor_t *couple = &court.actor[COUPLE];
     const lv_image_dsc_t *plate = lv_image_get_src(court.backdrop);
     const bool snow = lw_v52_weather_art_is_snow(plate);
@@ -876,6 +884,7 @@ static void breathe(void)
 
 static void animate_faces(void)
 {
+    if (lw_v6_active()) return;
     static const struct {
         int x, y, rain_x, rain_y;
         unsigned period, offset;
@@ -989,8 +998,22 @@ static void refresh_backdrop(bool night)
     const bool home_cat = lw_cat_at_home_bed();
     if (!home_cat || !wet_requested || art != court.nap_legacy_art || night != court.nap_legacy_night)
         court.nap_legacy_plate = false;
-    const lv_image_dsc_t *weather = !court.ready || court.nap_legacy_plate ? NULL : snow ?
-        lw_v52_weather_art_snow(true, night, NULL) : lw_v52_weather_art_get(true, art, night);
+    court.weather_pending = false;
+    const bool independent=lw_v6_active();
+    const lv_image_dsc_t *weather = independent || court.nap_legacy_plate ? NULL : snow ?
+        lw_v52_weather_art_snow(true, night, &court.weather_pending) :
+        lw_v52_weather_art_yard(art, night, &court.weather_pending);
+    /* Overlap the exact weather read with the base/motion load. Don't bind
+     * unfinished scene objects or pin an unused file on this preflight tick. */
+    if (!court.ready) {
+        lw_v52_weather_art_release(weather);
+        return;
+    }
+    if (court.weather_procedural && (court.shown_art != art || court.shown_night != night))
+        court.weather_procedural = false;
+    if (court.weather_pending &&
+        ((court.loading && lv_tick_elaps(court.loading_started) < WEATHER_REVEAL_MS) ||
+         (!court.loading && previous != NULL && court.shown_art != art && !court.approaching))) return;
     if (home_cat && wet_requested && weather) {
         const wet_plate_t kind = identify_wet_plate(weather);
         if (kind == WET_BAKED || kind == WET_BAKED_UNKNOWN) {
@@ -1003,7 +1026,7 @@ static void refresh_backdrop(bool night)
             weather = NULL;
         }
     }
-    const lv_image_dsc_t *lounge = cool_dry_lounge(env, night);
+    const lv_image_dsc_t *lounge = independent?NULL:cool_dry_lounge(env, night);
     const lv_image_dsc_t *backdrop = lounge ? lounge : weather;
     lw_env_art_t shown_art = art;
     bool shown_night = night;
@@ -1015,7 +1038,7 @@ static void refresh_backdrop(bool night)
         backdrop = &court.backgrounds[night];
         if (!backdrop->data) backdrop = &court.backgrounds[!night];
         shown_night = backdrop == &court.backgrounds[1];
-    } else if (wet_requested && weather && court.wet == WET_NONE) {
+    } else if (!court.loading && wet_requested && (weather || independent) && court.wet == WET_NONE) {
         if (!court.approaching) {
             for (unsigned i = 0; i < PETS; ++i) {
                 actor_t *pet = &court.actor[i];
@@ -1047,7 +1070,7 @@ static void refresh_backdrop(bool night)
     } else if (wet_requested && weather == NULL && court.approaching &&
                lv_tick_elaps(court.shelter_started) >= 2600u) {
         court.approaching = false;
-    } else if (wet_requested && weather == NULL && court.wet != WET_NONE) {
+    } else if (!independent && wet_requested && weather == NULL && court.wet != WET_NONE) {
         /* Keep the current wet scene alive while another wet variant loads. */
         backdrop = previous;
         shown_art = court.shown_art;
@@ -1056,13 +1079,21 @@ static void refresh_backdrop(bool night)
     if (backdrop == NULL) {
         backdrop = &court.backgrounds[night];
         if (backdrop->data == NULL) backdrop = &court.backgrounds[!night];
-        shown_art = LW_ENV_ART_CLEAR;
+        /* The original card's dry painting is the deliberate fallback
+         * after an optional weather plate fails or exceeds the wait budget. */
+        court.weather_procedural |= court.loading && court.weather_pending;
+        shown_art = independent || court.weather_procedural ? art : LW_ENV_ART_CLEAR;
         shown_night = backdrop == &court.backgrounds[1];
     }
     if (backdrop->data == NULL) return;
-    if (previous != backdrop || court.shown_art != shown_art || court.shown_night != shown_night) {
+    if (weather == backdrop) court.weather_procedural = false;
+    if (previous != backdrop || court.shown_art != shown_art || court.shown_night != shown_night ||
+        (independent && wet_requested && !court.approaching && court.wet==WET_NONE)) {
         const wet_plate_t old_wet = court.wet;
-        court.wet = !court.nap_legacy_plate && shown_art >= LW_ENV_ART_RAIN ? identify_wet_plate(backdrop) : WET_NONE;
+        court.wet = independent && wet_requested && !court.approaching ? WET_LIVE :
+                    !court.nap_legacy_plate && shown_art >= LW_ENV_ART_RAIN &&
+                    backdrop != &court.backgrounds[0] && backdrop != &court.backgrounds[1] ?
+                    identify_wet_plate(backdrop) : WET_NONE;
         court.shown_art = shown_art;
         court.shown_night = shown_night;
         if (previous != backdrop) {
@@ -1090,8 +1121,10 @@ static void refresh_backdrop(bool night)
             }
         }
     }
-    const lv_opa_t opacity = shown_night != night ? LV_OPA_40 : LV_OPA_TRANSP;
-    const lv_color_t tint = lv_color_hex(night ? 0x253354 : 0xffca92);
+    const bool overcast=independent && env && (snow || art>=LW_ENV_ART_CLOUDY);
+    const lv_opa_t opacity = shown_night != night ? LV_OPA_40 : !overcast ? LV_OPA_TRANSP :
+        night?24:snow?48:art==LW_ENV_ART_STORM?89:wet_requested?64:art==LW_ENV_ART_OVERCAST?42:24;
+    const lv_color_t tint = lv_color_hex(overcast?(snow?0xc8dbef:0x3b5278):night?0x253354:0xffca92);
     if (lv_obj_get_style_image_recolor_opa(court.backdrop, 0) != opacity) {
         lv_obj_set_style_image_recolor(court.backdrop, tint, 0);
         lv_obj_set_style_image_recolor_opa(court.backdrop, opacity, 0);
@@ -1102,6 +1135,15 @@ static void refresh_backdrop(bool night)
     if (court.lounge.pin && backdrop != &court.lounge.image &&
         (!lounge && (previous == &court.lounge.image || court.lounge.night != night ||
          art != LW_ENV_ART_CLEAR || snow))) release_lounge();
+}
+
+lw_light_scene_t lw_v6_yard_light(void)
+{
+    if (court.shown_night) return courtyard_lantern;
+    if (court.shown_art>=LW_ENV_ART_RAIN) return courtyard_rain_light;
+    return (lw_light_scene_t){.ambient_r=226,.ambient_g=222,.ambient_b=211,
+        .lamp={{.x=232,.y=8,.depth=274,.radius=1050,.intensity=143,.r=255,.g=216,.b=177}},
+        .lamp_count=1};
 }
 
 static void set_light(bool night)
@@ -1171,7 +1213,7 @@ static void install_backdrop(const request_t *request, bool night)
 static void poll_alternate_backdrop(void)
 {
     const unsigned night = court.night;
-    const char *file = backgrounds[night];
+    const char *file = lw_v6_active()?empty_bench[night]:backgrounds[night];
     if (court.backgrounds[night].data || court.alternate_invalid) return;
     lw_file_cache_t *cache = lw_v52_weather_art_courtyard_cache();
     if (!cache) return;
@@ -1797,8 +1839,17 @@ static void loading_failure(void)
 static void tick(lv_timer_t *timer)
 {
     (void)timer;
+    if (!court.ready && !court.failed && lv_tick_elaps(court.loading_started) >= LOADER_FAILURE_MS) {
+        if (court.request != NULL) loader_set(&court.request->canceled, 1);
+        loading_failure();
+        court.failed = true;
+    }
     if (!court.ready && !court.failed) {
         start_request();
+        if (!court.weather_started) {
+            lw_v52_weather_art_start(court.root);
+            court.weather_started = true;
+        }
         request_t *request = court.request;
         if (request == NULL) {
             if (court.failed) loading_failure();
@@ -1807,55 +1858,41 @@ static void tick(lv_timer_t *timer)
             if (stage == LOAD_FAILED) {
                 loading_failure();
                 court.failed = true;
-            } else if (stage >= LOAD_FIRST_BACKDROP) {
-                install_backdrop(request, request->first_night);
-                if (!court.backdrop_ready) {
-                    refresh_backdrop(court.night);
-                    lv_obj_delete(court.loading);
-                    court.loading = court.loading_picture = court.message = NULL;
+            } else {
+                if (stage >= LOAD_FIRST_BACKDROP) {
+                    install_backdrop(request, request->first_night);
                     court.backdrop_ready = true;
-                    lw_sfx_play("door-open");
-                    /* Get the painting onto the display before creating the
-                     * actors and weather effects, even on a fast disk. */
-                    return;
+                    poll_alternate_backdrop();
                 }
-                if (!court.weather_started) {
-                    /* The yard can be opened without the room ever having mounted. */
-                    lw_v52_weather_art_start(court.root);
-                    court.weather_started = true;
-                }
-                poll_alternate_backdrop();
-                refresh_backdrop(court.night);
                 if (stage >= LOAD_COMPLETE) {
                     install_assets(request);
+                    /* Assets and effects create new siblings. Keep the
+                     * cover above them and the cancel route above the cover. */
+                    lv_obj_move_to_index(court.loading, -1);
+                    lv_obj_move_to_index(court.return_label, -1);
+                } else {
+                    refresh_backdrop(court.night);
                 }
             }
         }
     }
-    if (!court.ready) {
-        if (court.failed) {
-            motion_period(false);
-        } else if (court.loading != NULL) {
-            const uint32_t elapsed = lv_tick_elaps(court.loading_started);
-            /* A short push towards the sill, no permanent animation of the
-             * screen. Never hold the next scene to finish these four steps. */
-            const unsigned step = elapsed < 240u ? (unsigned)(elapsed / 60u) : 4u;
-            if (step != court.loading_push_step) {
-                lv_image_set_scale(court.loading_picture, LV_SCALE_NONE * 4u + 8u * step);
-                court.loading_push_step = step;
-            }
-            const unsigned phase = (elapsed / 180u) % 3u;
-            if (phase != court.loading_phase) {
-                court.loading_phase = phase;
-                for (unsigned i = 0; i < 3; ++i)
-                    lv_obj_set_style_bg_opa(court.loading_dots[i], i == phase ? LV_OPA_COVER : LV_OPA_40, 0);
-            }
+    if (court.loading && !court.failed) {
+        const unsigned phase = (lv_tick_elaps(court.loading_started) / 180u) % 3u;
+        if (phase != court.loading_phase) {
+            court.loading_phase = phase;
+            for (unsigned i = 0; i < 3; ++i)
+                lv_obj_set_style_bg_opa(court.loading_dots[i], i == phase ? LV_OPA_COVER : LV_OPA_40, 0);
         }
+    }
+    if (!court.ready) {
+        if (court.failed) motion_period(false);
         return;
     }
     {
         poll_alternate_backdrop();
         refresh_backdrop(court.night);
+        if (court.loading && !lv_image_get_src(court.backdrop)) return;
+        const bool reveal = court.loading != NULL;
         if (!lw_v52_effects_mounted()) lw_v52_effects_mount(court.scene, true);
         /* The shelter approach may anticipate the requested rain, but
          * moving weather overlays and sound only follow the committed plate. */
@@ -1865,9 +1902,14 @@ static void tick(lv_timer_t *timer)
         lw_v52_effects_courtyard_wet_layout(court.wet != WET_NONE,
                                               court.wet == WET_BAKED || court.wet == WET_LIVE_ALIGNED);
         lw_v52_effects_update(&presented, true, true);
+        if (reveal) {
+            lv_obj_delete(court.loading);
+            court.loading = court.loading_picture = court.message = NULL;
+            lw_sfx_play("door-open");
+        }
         lw_v52_scene_audio_tick(&presented, presented.night, lv_tick_get());
     }
-    poll_rain_assets();
+    if (!lw_v6_active()) poll_rain_assets();
     animate_flight();
     breathe();
     animate_faces();
@@ -1968,6 +2010,7 @@ static void tap(lv_point_t at)
 
 static void input(lv_event_t *event)
 {
+    if (court.loading) return;
     lv_indev_t *device = lv_indev_active();
     if (device == NULL) return;
     lv_point_t point;
@@ -2064,14 +2107,16 @@ static void create_loading_scene(void)
 {
     court.loading = lv_obj_create(court.scene);
     lv_obj_remove_style_all(court.loading);
-    lv_obj_remove_flag(court.loading, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_remove_flag(court.loading, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_style_bg_color(court.loading, lv_color_hex(0x3d3030), 0);
+    lv_obj_set_style_bg_opa(court.loading, LV_OPA_COVER, 0);
     lv_obj_set_size(court.loading, WIDTH, HEIGHT);
 
     lv_obj_t *picture = lv_image_create(court.loading);
     lv_obj_remove_flag(picture, LV_OBJ_FLAG_CLICKABLE);
     lv_image_set_src(picture, &loading_art);
     court.loading_picture = picture;
-    lv_image_set_pivot(picture, LOAD_ART_W / 2, LOAD_ART_H / 2);
+    lv_image_set_pivot(picture, 0, 0);
     lv_image_set_antialias(picture, false);
     lv_image_set_scale(picture, LV_SCALE_NONE * 4u);
     lv_obj_set_pos(picture, 0, 0);
@@ -2177,7 +2222,7 @@ lw_v51_courtyard_assets_t lw_v51_courtyard_asset_stats(void)
 }
 
 bool lw_v51_courtyard_backdrop_ready(void) { return court.backdrop_ready; }
-bool lw_v51_courtyard_ready(void) { return court.ready; }
+bool lw_v51_courtyard_ready(void) { return court.ready && court.loading == NULL; }
 bool lw_v51_courtyard_is_night(void) { return court.night; }
 int lw_v51_courtyard_winter_breath_level(unsigned person)
 {

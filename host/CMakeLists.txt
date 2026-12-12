@@ -26,6 +26,7 @@ add_subdirectory("${LVGL_DIR}" lvgl_build EXCLUDE_FROM_ALL)
 
 file(GLOB LW_UI_SOURCES CONFIGURE_DEPENDS "${CMAKE_CURRENT_LIST_DIR}/../firmware/components/lw_ui/src/*.c")
 list(FILTER LW_UI_SOURCES EXCLUDE REGEX "/lw_v5[^/]*[.]c$")
+list(FILTER LW_UI_SOURCES EXCLUDE REGEX "/lw_v6[^/]*[.]c$")
 file(GLOB LW_UI_ARCADE_SOURCES "${CMAKE_CURRENT_LIST_DIR}/../firmware/components/lw_ui/src/arcade/*.c")
 file(GLOB LW_UI_FONTS "${CMAKE_CURRENT_LIST_DIR}/../firmware/components/lw_ui/fonts/*.c")
 file(GLOB LW_CORE_SOURCES "${CMAKE_CURRENT_LIST_DIR}/../firmware/components/lw_core/src/*.c")
@@ -40,8 +41,30 @@ if(WIN32)
 endif()
 
 set(LW_COMPONENTS "../firmware/components")
+set(LW6 "${LW_COMPONENTS}/lw_ui/src")
+set(LW6_SOURCES
+    ${LW6}/lw_v6_bank.c
+    ${LW6}/lw_v6_rooms.c
+    ${LW6}/lw_v6_rooms_assets.c
+    ${LW6}/lw_v6_rooms_geometry.c
+    ${LW6}/lw_v6_rooms_kitchen.c
+    ${LW6}/lw_v6_rooms_fixtures.c
+    ${LW6}/lw_v6_rooms_font.c
+    ${LW6}/lw_v6_provider.c
+    ${LW6}/lw_v6_library.c
+    ${LW6}/lw_v6_reader.c
+    ${LW6}/lw_v6_reader_font.c
+    ${LW6}/lw_v6_memory.c
+    ${LW6}/lw_v6_store.c
+    ${LW6}/lw_v6_planner.c
+    ${LW6}/lw_v6_life.c
+    ${LW6}/lw_v6_io.c
+    ${LW6}/lw_v6_cast.c
+    ${LW6}/lw_v6_journal.c
+    ${LW6}/lw_v6_runtime.c)
 add_executable(LittleWorldAnniversary
-    main_v5_host.c v5_host_test.c v51_host_perf.c host_display.c host_platform.c
+    ${LW6_SOURCES}
+    main_v5_host.c v6_host.c v5_host_test.c v51_host_perf.c host_display.c host_platform.c
     ${LW_COMPONENTS}/lw_ui/src/lw_assets.c
     ${LW_COMPONENTS}/lw_ui/src/lw_pack.c
     ${LW_COMPONENTS}/lw_ui/src/lw_sprite.c
@@ -54,6 +77,9 @@ add_executable(LittleWorldAnniversary
     ${LW_COMPONENTS}/lw_ui/src/lw_v51_pinyin_dict.c
     ${LW_COMPONENTS}/lw_ui/src/lw_v52_lighting.c
     ${LW_COMPONENTS}/lw_ui/src/lw_v51_room.c
+    ${LW_COMPONENTS}/lw_ui/src/lw_v52_resident_motion.c
+    ${LW_COMPONENTS}/lw_ui/src/lw_v52_resident_interaction.c
+    ${LW_COMPONENTS}/lw_ui/src/lw_v52_resident_link.c
     ${LW_COMPONENTS}/lw_ui/src/lw_v52_effects.c
     ${LW_COMPONENTS}/lw_ui/src/lw_v52_scene_audio.c
     ${LW_COMPONENTS}/lw_ui/src/lw_v52_wardrobe.c
@@ -91,7 +117,7 @@ target_compile_definitions(LittleWorldAnniversary PRIVATE LV_CONF_INCLUDE_SIMPLE
 target_link_libraries(LittleWorldAnniversary PRIVATE lvgl HostRuntime Threads::Threads)
 if(WIN32)
     target_sources(LittleWorldAnniversary PRIVATE win_display.c)
-    target_link_libraries(LittleWorldAnniversary PRIVATE user32 gdi32)
+    target_link_libraries(LittleWorldAnniversary PRIVATE user32 gdi32 ws2_32)
 else()
     target_link_libraries(LittleWorldAnniversary PRIVATE m)
 endif()
@@ -209,6 +235,47 @@ endif()
 set(LW_V5_SAMPLE_ROOT "${CMAKE_CURRENT_LIST_DIR}/../dist/littleworld-v5-sd/littleworld" CACHE PATH "Public sample card directory")
 set(LW_V51_SAMPLE_ROOT "${CMAKE_CURRENT_LIST_DIR}/../dist/littleworld-v51-sd/littleworld" CACHE PATH "Our Little Home public sample card directory")
 if(BUILD_TESTING)
+    add_executable(V6LibraryTests ../tests/host/test_v6_library.c ${LW6}/lw_v6_library.c)
+    add_executable(V6RoomsTests ../tests/host/test_v6_rooms_geometry.c ${LW6}/lw_v6_rooms_geometry.c)
+    add_executable(V6ReaderView ../tests/host/test_v6_library_view.c host_display.c
+        ${LW6}/lw_v6_reader.c ${LW6}/lw_v6_reader_font.c ${LW6}/lw_v6_library.c ${LW_UI_FONTS})
+    target_link_libraries(V6ReaderView PRIVATE lvgl HostRuntime Threads::Threads)
+    if(NOT WIN32)
+        target_link_libraries(V6ReaderView PRIVATE m)
+    endif()
+    add_executable(V6ProviderTests ../tests/host/test_v6_provider.c ${LW6}/lw_v6_provider.c)
+    target_link_libraries(V6ProviderTests PRIVATE Threads::Threads)
+    if(WIN32)
+        target_link_libraries(V6ProviderTests PRIVATE ws2_32)
+    endif()
+    add_executable(V6LifeTests ../tests/host/test_v6_life.c
+        ${LW6}/lw_v6_life.c ${LW6}/lw_v6_planner.c ${LW6}/lw_v6_memory.c ${LW6}/lw_v6_store.c
+        ${LW6}/lw_v6_rooms_geometry.c ${LW6}/lw_v6_rooms_kitchen.c ${LW6}/lw_v6_bank.c
+        ${LW6}/lw_v6_provider.c ${LW6}/lw_v6_library.c
+        ${LW_COMPONENTS}/lw_core/src/lw_state.c ${LW_COMPONENTS}/lw_core/src/lw_time.c
+        ${LW_COMPONENTS}/lw_core/src/lw_pet.c ${LW_COMPONENTS}/lw_core/src/lw_platform.c)
+    target_include_directories(V6LifeTests PRIVATE ${LW_COMPONENTS}/lw_core/include)
+    target_link_libraries(V6LifeTests PRIVATE Threads::Threads)
+    if(WIN32)
+        target_link_libraries(V6LifeTests PRIVATE ws2_32)
+    endif()
+    add_test(NAME v6-life-recovery COMMAND V6LifeTests "${CMAKE_CURRENT_BINARY_DIR}")
+    foreach(target V6RoomsTests V6LibraryTests V6ReaderView V6ProviderTests V6LifeTests)
+        target_include_directories(${target} PRIVATE . ${LW6} ${LW_COMPONENTS}/lw_ui/include)
+        if(MSVC)
+            target_compile_options(${target} PRIVATE /utf-8 /W4)
+        endif()
+    endforeach()
+    add_test(NAME v6-shelf-recovery COMMAND V6LibraryTests "${CMAKE_CURRENT_BINARY_DIR}")
+    add_test(NAME v6-room-floor COMMAND V6RoomsTests)
+    add_executable(V6BankTests ../tests/host/test_v6_bank.c ${LW_COMPONENTS}/lw_ui/src/lw_v6_bank.c
+        ${LW_COMPONENTS}/lw_core/src/lw_state.c ${LW_COMPONENTS}/lw_core/src/lw_time.c
+        ${LW_COMPONENTS}/lw_core/src/lw_pet.c ${LW_COMPONENTS}/lw_core/src/lw_platform.c)
+    target_include_directories(V6BankTests PRIVATE ${LW_COMPONENTS}/lw_ui/src ${LW_COMPONENTS}/lw_core/include)
+    if(MSVC)
+        target_compile_options(V6BankTests PRIVATE /utf-8 /W4)
+    endif()
+    add_test(NAME v6-motion-bounds COMMAND V6BankTests)
     add_executable(V52LightingTests "../tests/host/test_lw_v52_lighting.c"
         ${LW_COMPONENTS}/lw_ui/src/lw_v52_lighting.c)
     target_include_directories(V52LightingTests PRIVATE ${LW_COMPONENTS}/lw_ui/src)
@@ -245,7 +312,7 @@ if(BUILD_TESTING)
     add_test(NAME weather-wardrobe-chooser COMMAND V52WardrobeTests)
     add_executable(V52ResidentMotionTests ../tests/host/test_lw_v52_resident_motion.c
         ${LW_COMPONENTS}/lw_ui/src/lw_v52_resident_motion.c)
-    target_include_directories(V52ResidentMotionTests PRIVATE ${LW_COMPONENTS}/lw_ui/src)
+    target_include_directories(V52ResidentMotionTests PRIVATE ${LW_COMPONENTS}/lw_ui/src ${LW_COMPONENTS}/lw_ui/include)
     if(MSVC)
         target_compile_options(V52ResidentMotionTests PRIVATE /W4 /utf-8)
     endif()
@@ -253,7 +320,7 @@ if(BUILD_TESTING)
     add_executable(V52ResidentInteractionTests ../tests/host/test_lw_v52_resident_interaction.c
         ${LW_COMPONENTS}/lw_ui/src/lw_v52_resident_interaction.c
         ${LW_COMPONENTS}/lw_ui/src/lw_v52_resident_motion.c)
-    target_include_directories(V52ResidentInteractionTests PRIVATE ${LW_COMPONENTS}/lw_ui/src)
+    target_include_directories(V52ResidentInteractionTests PRIVATE ${LW_COMPONENTS}/lw_ui/src ${LW_COMPONENTS}/lw_ui/include)
     if(MSVC)
         target_compile_options(V52ResidentInteractionTests PRIVATE /W4 /utf-8)
     endif()

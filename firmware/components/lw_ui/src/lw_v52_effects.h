@@ -32,7 +32,7 @@ void lw_v52_effects_rebase(uint32_t suspended_ms);
 typedef struct {
     lw_env_art_t art;
     bool active, night, flash;
-    unsigned drops, gust_strength, gust_count, rain_ticks, umbrella_drips, ripples, snow, breaths;
+    unsigned drops, gust_strength, gust_count, wind_streaks, rain_ticks, umbrella_drips, ripples, snow, breaths;
     uint32_t updated;
 } lw_v52_effects_sample_t;
 lw_v52_effects_sample_t lw_v52_effects_sample(void);

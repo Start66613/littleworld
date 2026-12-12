@@ -12,15 +12,16 @@ static unsigned birds, rain, drip, step, splash, thunder, stops;
 
 bool lw_sfx_play(const char *name)
 {
-    assert(strcmp(name, "thunder") == 0);
-    ++thunder;
-    return true;
+    (void)name;
+    assert(!"weather must not use the persistent action queue");
+    return false;
 }
 
 bool lw_sfx_play_detail(const char *name)
 {
     strcpy(cue, name);
-    if (strcmp(name, "birds") == 0) ++birds;
+    if (strcmp(name, "thunder") == 0) ++thunder;
+    else if (strcmp(name, "birds") == 0) ++birds;
     else if (strcmp(name, "rain-drop") == 0) ++rain;
     else if (strcmp(name, "water-drop") == 0) ++drip;
     else if (strcmp(name, "step-water") == 0) ++step;
@@ -58,6 +59,7 @@ int main(void)
     assert(splash == 0);
 
     env.art = LW_ENV_ART_STORM;
+    env.rain = 100;
     env.thunder_level = 100;
     env.puddles = 500;
     tick(&env, true, 83000, 8000);
@@ -82,7 +84,7 @@ int main(void)
     env.wetness = 300;
     env.seconds_since_rain = 10;
     tick(&env, true, 160000, 18000);
-    assert(strcmp(ambience, "wind") == 0 && drip == 1 && birds == 1);
+    assert(strcmp(ambience, "wind") == 0 && drip == 0 && birds == 1);
     env.art = LW_ENV_ART_RAIN;
     env.quality = LW_ENV_QUALITY_REDUCED;
     const unsigned details_before = rain;
@@ -103,7 +105,7 @@ int main(void)
     lw_v52_scene_audio_stop();
     assert(ambience[0] == '\0' && stops == 2);
     env = (lw_env_state_t){.art = LW_ENV_ART_STORM, .quality = LW_ENV_QUALITY_FULL,
-                           .thunder_level = 100, .puddles = 500};
+                           .rain = 100, .thunder_level = 100, .puddles = 500};
     lw_v52_scene_audio_tick(&env, true, 400100000u);
     assert(strcmp(ambience, "rain") == 0 && thunder == 3);
     lw_v52_scene_audio_set_enabled(false);
@@ -114,6 +116,17 @@ int main(void)
     lw_v52_scene_audio_tick(&env, true, 400125000u);
     assert(strcmp(ambience, "rain") == 0 && thunder == 4);
     lw_v52_scene_audio_stop();
-    puts("v52 audio: transitions, daylight birds, rain drip, cooldowns, timer wrap and stop");
+    env.rain = 99;
+    tick(&env, true, 400200000u, 25000u);
+    assert(strcmp(ambience, "wind") == 0 && thunder == 4 && rain == details_before);
+    env.rain = 100;
+    env.sky = LW_ENV_SKY_SNOW;
+    tick(&env, true, 400230000u, 25000u);
+    assert(strcmp(ambience, "wind") == 0 && thunder == 4 && rain == details_before);
+    env.sky = LW_ENV_SKY_CLEAR;
+    env.art = LW_ENV_ART_CLEAR; /* stale rain/thunder must not escape to dry artwork */
+    tick(&env, true, 400260000u, 25000u);
+    assert(strcmp(ambience, "wind") == 0 && thunder == 4 && rain == details_before);
+    puts("v52 audio: visible rain threshold, dry weather and snow silence, cues and cooldowns");
     return 0;
 }

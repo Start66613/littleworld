@@ -24,11 +24,13 @@ static atomic_int armed; /* 0 idle, 1 waiting for a target, 2 read entered */
 static bool release_read, simulate_removal;
 
 size_t __real_fread(void *dst, size_t size, size_t count, FILE *file);
-size_t __wrap_fread(void *dst, size_t size, size_t count, FILE *file)
+ssize_t __real_read(int fd, void *dst, size_t count);
+
+static bool should_inject_read_failure(int descriptor, size_t bytes)
 {
-    if (atomic_load(&armed) == 1 && size * count > 100000u) {
+    if (atomic_load(&armed) == 1 && bytes > 100000u) {
         char fd[80], path[768];
-        snprintf(fd, sizeof(fd), "/proc/self/fd/%d", fileno(file));
+        snprintf(fd, sizeof(fd), "/proc/self/fd/%d", descriptor);
         ssize_t n = readlink(fd, path, sizeof(path) - 1u);
         if (n > 0) {
             path[n] = 0;
@@ -45,12 +47,23 @@ size_t __wrap_fread(void *dst, size_t size, size_t count, FILE *file)
                     while (!release_read && pthread_cond_timedwait(&gate, &mutex, &until) == 0) {}
                     const bool fail = simulate_removal;
                     pthread_mutex_unlock(&mutex);
-                    if (fail) return 0;
+                    if (fail) return true;
                 }
             }
         }
     }
-    return __real_fread(dst, size, count, file);
+    return false;
+}
+
+size_t __wrap_fread(void *dst, size_t size, size_t count, FILE *file)
+{
+    return should_inject_read_failure(fileno(file), size * count) ? 0 :
+           __real_fread(dst, size, count, file);
+}
+
+ssize_t __wrap_read(int fd, void *dst, size_t count)
+{
+    return should_inject_read_failure(fd, count) ? 0 : __real_read(fd, dst, count);
 }
 
 static void pause_ms(void)

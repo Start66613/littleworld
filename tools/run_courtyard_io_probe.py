@@ -2,7 +2,7 @@
 """Run a deterministic slow-card/cancellation probe using the Linux LVGL build.
 
 Configure the host build with Unix Makefiles; this probe links the already
-built simulator objects with two GNU ld test wrappers, leaving the normal
+built simulator objects with GNU ld test wrappers, leaving the normal
 simulator and firmware unchanged. No board is touched.
 """
 # SPDX-License-Identifier: MIT
@@ -33,7 +33,7 @@ def main() -> int:
             cwd=build, check=True,
         )
         link[link.index("-o") + 1] = str(exe)
-        link[1:1] = ["-Wl,--wrap=fread,--wrap=v51_host_perf", str(obj)]
+        link[1:1] = ["-Wl,--wrap=fread,--wrap=read,--wrap=v51_host_perf", str(obj)]
         subprocess.run(link, cwd=build, check=True)
         return subprocess.run(
             [str(exe), "--home-perf", str(source / "dist/littleworld-v51-sd/littleworld"), str(tmp / "capture")],

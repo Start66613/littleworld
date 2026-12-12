@@ -2,6 +2,7 @@
  * SPDX-License-Identifier: MIT */
 #define _POSIX_C_SOURCE 200809L
 #include <assert.h>
+#include <errno.h>
 #include <pthread.h>
 #include <stdatomic.h>
 #include <time.h>
@@ -22,6 +23,31 @@ static uint8_t bound[LW_TF_CARD_ID_BYTES];
 static unsigned bound_len;
 static uint32_t ms;
 static bool fail_nvs_save, fail_nvs_bind;
+static bool short_io, interrupt_read, interrupt_write, fail_write, interrupt_fsync;
+
+ssize_t lw_test_read(int fd, void *data, size_t size)
+{
+    if (interrupt_read) {
+        interrupt_read = false;
+        errno = EINTR;
+        return -1;
+    }
+    return read(fd, data, short_io && size > 3 ? 3 : size);
+}
+
+ssize_t lw_test_write(int fd, const void *data, size_t size)
+{
+    if (interrupt_write) {
+        interrupt_write = false;
+        errno = EINTR;
+        return -1;
+    }
+    if (fail_write) {
+        errno = ENOSPC;
+        return -1;
+    }
+    return write(fd, data, short_io && size > 3 ? 3 : size);
+}
 static atomic_bool slow_fsync, at_fsync, release_fsync;
 
 static void nap(void)
@@ -32,6 +58,11 @@ static void nap(void)
 
 int lw_test_fsync(int fd)
 {
+    if (interrupt_fsync) {
+        interrupt_fsync = false;
+        errno = EINTR;
+        return -1;
+    }
     if (atomic_load(&slow_fsync)) {
         atomic_store(&at_fsync, true);
         while (!atomic_load(&release_fsync)) nap();
@@ -120,6 +151,24 @@ static void slot_integrity(const char *root)
     FILE *file = fopen(path, "wb");
     assert(file && fputs("torn write", file) >= 0 && fclose(file) == 0);
     assert(lw_device_tf_load("T", &data, sizeof(data)) && data == 123);
+    short_io = interrupt_read = interrupt_write = interrupt_fsync = true;
+    data = 789;
+    assert(lw_device_tf_save("T", &data, sizeof(data)));
+    assert(!interrupt_read && !interrupt_write && !interrupt_fsync);
+    interrupt_read = true;
+    assert(lw_device_tf_load("T", &data, sizeof(data)) && data == 789);
+    assert(!interrupt_read);
+    short_io = false;
+    /* An interrupted update to the other slot must not destroy the last
+     * valid record. A false success would both misreport and lose settings. */
+    fail_write = true;
+    data = 999;
+    assert(!lw_device_tf_save("T", &data, sizeof(data)));
+    fail_write = false;
+    assert(lw_device_tf_load("T", &data, sizeof(data)) && data == 789);
+    FILE *oversized = fopen(path, "ab");
+    assert(oversized && fputc(1, oversized) != EOF && fclose(oversized) == 0);
+    assert(!lw_device_tf_load("T", &data, sizeof(data)));
     assert(lw_device_tf_remove("T"));
     assert(!lw_device_tf_load("T", &data, sizeof(data)));
 }

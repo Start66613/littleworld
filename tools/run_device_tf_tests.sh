@@ -9,9 +9,10 @@ core=firmware/components/lw_core
 engine=firmware/components/lw_engine
 flags=(-std=c11 -Wall -Wextra -Werror -DESP_PLATFORM -DLW_PERSIST_TEST -pthread
   -Itests/host/tf_idf_stubs -I"$net/include" -I"$core/include" -I"$engine/include" -Ifirmware/main)
-# Interpose only this file's fsync so the slow-card test works with both the
-# system macOS linker and GNU/LLVM linkers. Production builds never define it.
-"${CC:-cc}" "${flags[@]}" -Dfsync=lw_test_fsync -c "$net/src/lw_device_tf.c" -o "$temp/tf.o"
+# Interpose only the TF module's descriptor calls for short/interrupted and
+# slow/failed I/O (works on both macOS and Linux without linker wrappers).
+"${CC:-cc}" "${flags[@]}" -Dfsync=lw_test_fsync -Dread=lw_test_read -Dwrite=lw_test_write \
+  -c "$net/src/lw_device_tf.c" -o "$temp/tf.o"
 "${CC:-cc}" "${flags[@]}" \
   tests/host/test_lw_device_tf.c "$temp/tf.o" \
   "$net/src/lw_wifi_store.c" "$net/src/lw_time_service.c" "$net/src/lw_device_persist.c" \

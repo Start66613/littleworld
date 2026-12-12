@@ -708,6 +708,22 @@ static void tap_scene_nav(void)
     tap(LW_SCENE_NAV_X + LW_SCENE_NAV_W / 2, LW_SCENE_NAV_Y + LW_SCENE_NAV_H / 2);
 }
 
+typedef struct {
+    bool captured;
+    bool visible[3];
+    int x[3], y[3];
+} yard_pet_snapshot_t;
+
+static void snapshot_yard_pets_at_detach(lv_event_t *event)
+{
+    if (lv_event_get_target(event) != lv_event_get_current_target(event)) return;
+    yard_pet_snapshot_t *snapshot = lv_event_get_user_data(event);
+    for (unsigned i = 0; i < 3; ++i)
+        snapshot->visible[i] = lw_v51_courtyard_pet_position((lw_v51_yard_pet_t)i,
+                                                            &snapshot->x[i], &snapshot->y[i]);
+    snapshot->captured = true;
+}
+
 static void record_window(const char *out)
 {
     if (!getenv("LW_WINDOW_FRAMES")) return;
@@ -802,12 +818,13 @@ static void check_courtyard(const char *root, const char *out)
         v5_host_test_advance(1);
     }
     const double visible_ms = host_wall_ms() - entered;
-    expect(lw_v51_courtyard_backdrop_ready() && !lw_v51_courtyard_ready() &&
-           !has_label(lw_v5_root(), "正在加载"),
-           "the transition gives way to the backdrop before optional motion installs");
+    expect(lw_v51_courtyard_backdrop_ready() &&
+           (lw_v51_courtyard_ready() != has_label(lw_v5_root(), "正在加载")),
+           "the loading cover remains until the courtyard can be presented");
     expect(lw_v5_page() == LW_V5_COURTYARD && v5_host_wait_for_courtyard() &&
-           !lw_v51_courtyard_is_night(), "lower-left button opens the daytime courtyard");
-    printf("Courtyard host route: %.1f ms to backdrop, %.1f ms to settled assets\n",
+           !lw_v51_courtyard_is_night() && !has_label(lw_v5_root(), "正在加载"),
+           "lower-left button opens the daytime courtyard and clears the loading cover");
+    printf("Courtyard host route: %.1f ms to decoded backdrop, %.1f ms to scene reveal\n",
            visible_ms, host_wall_ms() - entered);
     screenshot(out, "18-courtyard-day");
 
@@ -815,11 +832,19 @@ static void check_courtyard(const char *root, const char *out)
     const bool action_fixture = has_courtyard_action_fixture(root);
     if (action_fixture) {
         check_courtyard_actions(root, out, has_card_file(root, "weather/courtyard-clear-day-vine.lwfa"));
-        int before_x[3] = {0}, before_y[3] = {0};
-        bool before[3];
-        for (unsigned i = 0; i < 3; ++i)
-            before[i] = lw_v51_courtyard_pet_position((lw_v51_yard_pet_t)i, &before_x[i], &before_y[i]);
+        yard_pet_snapshot_t before = {0};
+        /* The page is root child 0; the courtyard scene is its first child.
+         * Snapshot before its normal DELETE handler saves/frees actor state.
+         * The tap itself advances time, so sampling before it can compare
+         * two positions within a perfectly valid jump. */
+        lv_obj_t *page = lv_obj_get_child(lw_v5_root(), 0);
+        lv_obj_t *yard = page ? lv_obj_get_child(page, 0) : NULL;
+        lv_event_dsc_t *snapshot_cb = yard ? lv_obj_add_event_cb(
+            yard, snapshot_yard_pets_at_detach, LV_EVENT_DELETE | LV_EVENT_PREPROCESS, &before) : NULL;
         tap_scene_nav();
+        if (!before.captured && snapshot_cb && lv_obj_is_valid(yard))
+            lv_obj_remove_event_dsc(yard, snapshot_cb);
+        expect(before.captured, "pet state was captured at courtyard detach");
         tap_scene_nav();
         expect(v5_host_wait_for_courtyard(), "the reopened courtyard settles");
         expect(lw_v5_page() == LW_V5_COURTYARD && lw_v51_courtyard_ready(),
@@ -832,8 +857,8 @@ static void check_courtyard(const char *root, const char *out)
         for (unsigned i = 0; i < 3; ++i) {
             int x, y;
             const bool resumed = lw_v51_courtyard_pet_position((lw_v51_yard_pet_t)i, &x, &y);
-            expect(before[i] == resumed && (!before[i] ||
-                   (abs(x - before_x[i]) <= 33 && abs(y - before_y[i]) <= 33)), resume_checks[i]);
+            expect(before.captured && before.visible[i] == resumed && (!before.visible[i] ||
+                   (abs(x - before.x[i]) <= 33 && abs(y - before.y[i]) <= 33)), resume_checks[i]);
         }
         if (getenv("LW_TEST_CAPTURE_MOTION") != NULL) {
             v5_host_test_advance(2500);
@@ -920,6 +945,25 @@ static void check_courtyard(const char *root, const char *out)
     expect(lw_v5_page() == LW_V5_COURTYARD, "the courtyard window does not send the visitor back");
     tap(15, 559);
     expect(lw_v5_page() == LW_V5_COURTYARD, "bare space beside the return button is not an exit");
+
+    /* Use the real courtyard mount and its clock. The current burst may
+     * begin late, so observe long enough to also see the subsequent calm. */
+    bool wind_seen = false, wind_ended = false, wind_bounded = true;
+    for (unsigned i = 0; i < 300 && !wind_ended; ++i) {
+        v5_host_test_advance(100);
+        const lw_v52_effects_sample_t painted = lw_v52_effects_sample();
+        wind_bounded &= painted.wind_streaks <= 4 &&
+                        (!painted.wind_streaks || painted.gust_strength != 0);
+        if (painted.wind_streaks && !wind_seen) {
+            wind_seen = true;
+            if (getenv("LW_TEST_CAPTURE_WIND")) screenshot(out, "18-courtyard-gust");
+        } else if (wind_seen && !painted.gust_strength) {
+            wind_ended = true;
+        }
+    }
+    expect(wind_seen && wind_ended && wind_bounded,
+           "courtyard paints a bounded gust, then clears every visible streak in calm");
+
     tap_scene_nav();
     expect(lw_v5_page() == LW_V5_HOME && !lw_v51_courtyard_ready(),
            "only the visible return button goes back and releases this visit");
@@ -1257,6 +1301,15 @@ static void settings_motion_test(const char *out)
     expect(lw_v5_control(LW_V5_CANCEL) == NULL, "navigation cancels sheet callbacks safely");
 }
 
+bool v5_host_enter_resident_room(void)
+{
+    if (lw_v51_gift_active()) {
+        tap(935, 51); /* the first-boot gift's real skip button */
+        v5_host_test_advance(500);
+    }
+    return !lw_v51_gift_active() && lw_v5_page() == LW_V5_HOME;
+}
+
 int v51_host_test(const char *root, const char *out, lw_system_t *system)
 {
     motion_feedback();
@@ -1441,7 +1494,8 @@ int v51_host_test(const char *root, const char *out, lw_system_t *system)
             v5_host_test_advance(100);
             wait_for_asset_worker(3);
         }
-        expect(lw_v52_effects_loop_count() == 0 && lw_v52_effects_sample().gust_count == 0,
+        expect(lw_v52_effects_loop_count() == 0 && lw_v52_effects_sample().gust_count == 0 &&
+               lw_v52_effects_sample().wind_streaks == 0,
                "closed room never mounts the old dry curtain or vine loops");
     }
     chinese_input(root, out);
@@ -1547,18 +1601,18 @@ static void check_moving_lamps(const char *root, const char *out)
     const int first_x = x;
     expect(first_x < 485 && y > 465, "the first indoor pet sample is away from the lamp");
     screenshot(out, "lighting-room-far");
-    bool near = false;
+    bool near_lamp = false;
     unsigned frame = 0;
-    for (unsigned i = 0; i < 120 && !near; ++i) {
+    for (unsigned i = 0; i < 120 && !near_lamp; ++i) {
         v5_host_test_advance(100);
         if (film) {
             char stem[56];
             snprintf(stem, sizeof(stem), "moving-light-room-%03u", frame++);
             screenshot(out, stem);
         }
-        near = lw_v51_room_pet_position(&x, &y) && x >= 788;
+        near_lamp = lw_v51_room_pet_position(&x, &y) && x >= 788;
     }
-    expect(near && x - first_x > 285 && y < 450, "the indoor cat walks through the pool of the table lamp");
+    expect(near_lamp && x - first_x > 285 && y < 450, "the indoor cat walks through the pool of the table lamp");
     screenshot(out, "lighting-room-near");
     expect(observe_pet_excursion(false), "the room cat walks out, stays away, and walks back in through the left edge");
 
@@ -2425,12 +2479,10 @@ int v52_host_weather_test(const char *root, const char *out)
     if (root != NULL && has_card_file(root, "courtyard-day.lwr")) {
         const bool yard_has_storm = has_card_file(root, "weather/courtyard-storm-day.lwr");
         lw_v5_show(LW_V5_COURTYARD);
-        for (unsigned i = 0; i < (yard_has_storm ? 55u : 20u) && !lw_v51_courtyard_sheltered(); ++i) {
-            v5_host_test_advance(160);
-            wait_for_asset_worker(15);
-        }
+        expect(has_label(lw_v5_root(), "正在加载"), "a storm visit begins under the loader");
+        expect(v5_host_wait_for_courtyard(), "storm visit reaches the first visible frame");
         expect(lw_v5_page() == LW_V5_COURTYARD && lw_v51_courtyard_sheltered() == yard_has_storm,
-               "the yard shelters pets only on the loaded wet painting");
+               "the first visible storm frame already shelters pets on the loaded wet painting");
         const lw_v52_effects_sample_t yard_fx = lw_v52_effects_sample();
         expect(yard_fx.active && yard_fx.art == (yard_has_storm ? LW_ENV_ART_STORM : LW_ENV_ART_CLEAR) &&
                (yard_has_storm || (yard_fx.drops == 0 && !yard_fx.flash)),
@@ -2460,8 +2512,8 @@ int v52_host_weather_test(const char *root, const char *out)
                 wait_for_asset_worker(14);
                 approaching |= lw_v51_courtyard_approaching_shelter();
             }
-            expect(approaching && lw_v51_courtyard_sheltered(),
-                   "rain pets approach the bench before the wet painting replaces them");
+            expect(!approaching && lw_v51_courtyard_sheltered(),
+                   "an already rainy yard opens on the pets under shelter, not a sunny scene");
             expect(lw_v51_courtyard_shelter_frames() >= 3u && lw_v51_courtyard_rain_head_mask() == 0u,
                    "the baked day-rain plate uses the real Meowa shelter loop without mismatching face overlays");
             screenshot(out, "weather-courtyard-shelter-day");
