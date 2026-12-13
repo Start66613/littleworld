@@ -1,5 +1,6 @@
 /* Kitchen-only front arm and teaspoon cels. The seat and its shadow stay
  * in the rear layer. Food quantity and all action clocks are read-only. */
+#include "lw_v6_meal_parts.h"
 #ifndef LW_V6_MEAL_ANIMATION
 #define LW_V6_MEAL_ANIMATION 1
 #endif
@@ -19,6 +20,7 @@ typedef struct {
 static struct {
     meal_actor_t view[2];
     uint8_t *surface;
+    bool awaiting_table;
 } bite_view;
 static void bite_dispose(void)
 {
@@ -53,6 +55,10 @@ static void bite_mount(void)
 {
     if (!cast.front || !cast.world || cast.world->caps.camera!=LW_V6_SPACE_KITCHEN) return;
     if (bite_view.surface) bite_dispose();
+    /* A late table may attach once. Never retry an arm allocation failure
+     * on every tick; the next kitchen visit gets a new mount. */
+    bite_view.awaiting_table=!lw_v6_meal_dishes_ready();
+    if (bite_view.awaiting_table) return;
     if (!bite_compatible(cast.world->bank)) return;
     bite_view.surface=lw_v6_space_alloc(2u*MEAL_BYTES);
     if (!bite_view.surface) return;
@@ -136,10 +142,11 @@ static bool bite_paint(unsigned a,const lw_light_scene_t *light)
 }
 static void bite_tick(const lw_light_scene_t *light)
 {
+    const bool linked=lw_v6_meal_pair_sync();
     if (!bite_view.surface) return;
     for (unsigned a=0;a<2;++a) {
         meal_actor_t *r=&bite_view.view[a];
-        if (!bite_paint(a,light) && r->shown) {
+        if ((!linked || !bite_paint(a,light)) && r->shown) {
             visible(r->obj,false);
             r->shown=false;
         }
@@ -150,3 +157,17 @@ static void bite_dispose(void) {}
 static void bite_mount(void) {}
 static void bite_tick(const lw_light_scene_t *light) {(void)light;}
 #endif
+
+bool lw_v6_meal_pair_sync(void)
+{
+#if LW_V6_MEAL_ANIMATION
+    /* Either view can tick first. Complete a deferred mount before either
+     * endpoint chooses an animation frame, not one frame afterwards. */
+    if (!lw_v6_meal_dishes_ready()) return false;
+    if (bite_view.awaiting_table) bite_mount();
+    return cast.world && cast.world->caps.camera==LW_V6_SPACE_KITCHEN &&
+           bite_view.surface && bite_view.view[0].obj && bite_view.view[1].obj;
+#else
+    return false;
+#endif
+}

@@ -4,10 +4,17 @@
  * SPDX-License-Identifier: MIT */
 #include "lw_v6_runtime.h"
 #include "lw_v6_rooms_geometry.h"
+#include "lw_v6_meal_parts.h"
+
+bool lw_v6_meal_dishes_ready(void)
+{
+    return table_art.pixels && table_art.slot[0].image && table_art.slot[1].image;
+}
 
 static unsigned tray_contact_frame(const lw_life_t *w, unsigned actor,
                                    const lw_v6_kitchen_t *s)
 {
+    if (!lw_v6_meal_pair_sync()) return 0;
     if (!w || w->paused || s != &w->state.kitchen || w->caps.camera != LW_V6_SPACE_KITCHEN ||
         !s->bites[actor] || s->bites[actor] > LW_V6_KITCHEN_BITES || !(s->seated & (1u << actor))) return 0;
     const lw_life_plan_t *p = &w->plan[actor];
