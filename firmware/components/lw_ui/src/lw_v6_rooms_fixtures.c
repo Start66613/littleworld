@@ -166,11 +166,17 @@ static void panel_create(lv_obj_t *parent)
     set_visible(fixtures.panel, false);
 }
 
+#include "lw_v6_food_art.inc"
+
 static void steam_wave(lv_timer_t *timer)
 {
     (void)timer;
     static const lv_opa_t strength[] = {28, 55, 91, 112, 97, 74, 48, 33};
     ++fixtures.steam_phase;
+    if (table_art.pixels) {
+        meal_steam(fixtures.steam_phase, &fixtures.light);
+        return;
+    }
     for (unsigned index = 0; index < 3; ++index)
         lv_obj_set_style_line_opa(fixtures.steam[index], strength[(fixtures.steam_phase + 2u * index) % 8u],
                                   LV_PART_MAIN);
@@ -178,6 +184,7 @@ static void steam_wave(lv_timer_t *timer)
 
 static void props_create(lv_obj_t *parent)
 {
+    if (meal_art_mount(parent)) return;
     static const lv_point_precise_t curl[] = {{3, 16}, {1, 12}, {1, 9}, {4, 5}, {4, 1}};
     for (unsigned index = 0; index < 3; ++index) {
         lv_obj_t *steam = lv_line_create(parent);
@@ -232,7 +239,13 @@ void lw_v6_rooms_fixtures_tick(const lw_v6_room_lighting_t *light)
     if (fixtures.last_render == key) return;
     fixtures.last_render = key;
     const bool heat = valid && state->phase == LW_V6_KITCHEN_HEATING;
-    for (unsigned index = 0; index < 3; ++index) set_visible(fixtures.steam[index], heat);
+    if (table_art.pixels) {
+        set_visible(table_art.slot[1].image, false);
+        if (!heat) set_visible(table_art.slot[0].image, false);
+        else if (fixtures.steam_timer != NULL) meal_steam(fixtures.steam_phase, light);
+    } else {
+        for (unsigned index = 0; index < 3; ++index) set_visible(fixtures.steam[index], heat);
+    }
     if (heat && fixtures.steam_timer == NULL) {
         steam_wave(NULL);
         fixtures.steam_timer = lv_timer_create(steam_wave, 120, NULL);
@@ -245,20 +258,28 @@ void lw_v6_rooms_fixtures_tick(const lw_v6_room_lighting_t *light)
     const bool prepared = valid && state->phase == LW_V6_KITCHEN_PREPARED;
     const bool served = valid && state->phase == LW_V6_KITCHEN_SERVED;
     const bool soup = valid && state->recipe == LW_V6_KITCHEN_SOUP;
-    for (unsigned index = 0; index < 2; ++index) {
-        set_visible(fixtures.ingredients[index], prepared);
-        set_visible(fixtures.bowl[index], served);
-        if (!served) continue;
-        const unsigned remaining = state->bites[index];
-        lv_obj_set_style_bg_color(fixtures.rim[index], tint(0xe6c799, light), LV_PART_MAIN);
-        lv_obj_set_style_bg_color(fixtures.inside[index], tint(0xa88462, light), LV_PART_MAIN);
-        set_visible(fixtures.food[index], remaining != 0);
-        set_visible(fixtures.garnish[index], remaining >= 2 && soup);
-        if (remaining != 0) {
-            const int width = 5 + 7 * (int)remaining;
-            lv_obj_set_width(fixtures.food[index], width);
-            lv_obj_set_x(fixtures.food[index], (38 - width) / 2);
-            lv_obj_set_style_bg_color(fixtures.food[index], tint(soup ? 0xbd743e : 0xd2a952, light), LV_PART_MAIN);
+    if (table_art.pixels) {
+        if (prepared) meal_draw(false, soup, 0, 0, light);
+        if (served) {
+            for (unsigned index = 0; index < 2; ++index)
+                meal_draw(true, soup, index, state->bites[index], light);
+        }
+    } else {
+        for (unsigned index = 0; index < 2; ++index) {
+            set_visible(fixtures.ingredients[index], prepared);
+            set_visible(fixtures.bowl[index], served);
+            if (!served) continue;
+            const unsigned remaining = state->bites[index];
+            lv_obj_set_style_bg_color(fixtures.rim[index], tint(0xe6c799, light), LV_PART_MAIN);
+            lv_obj_set_style_bg_color(fixtures.inside[index], tint(0xa88462, light), LV_PART_MAIN);
+            set_visible(fixtures.food[index], remaining != 0);
+            set_visible(fixtures.garnish[index], remaining >= 2 && soup);
+            if (remaining != 0) {
+                const int width = 5 + 7 * (int)remaining;
+                lv_obj_set_width(fixtures.food[index], width);
+                lv_obj_set_x(fixtures.food[index], (38 - width) / 2);
+                lv_obj_set_style_bg_color(fixtures.food[index], tint(soup ? 0xbd743e : 0xd2a952, light), LV_PART_MAIN);
+            }
         }
     }
     if (valid && fixtures.menu_active) paint_menu();
@@ -283,6 +304,7 @@ void lw_v6_rooms_fixtures_mount(lv_obj_t *props, lv_obj_t *controls)
 void lw_v6_rooms_fixtures_unmount(void)
 {
     if (fixtures.steam_timer != NULL) lv_timer_delete(fixtures.steam_timer);
+    meal_art_unmount();
     memset(&fixtures, 0, sizeof(fixtures));
 }
 
