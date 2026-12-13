@@ -983,6 +983,8 @@ static const lv_image_dsc_t *cool_dry_lounge(const lw_env_state_t *env, bool nig
             &court.lounge.image : NULL;
 }
 
+#include "lw_v51_yard_sash.inc"
+
 static void refresh_backdrop(bool night)
 {
     const lw_env_state_t *env = lw_v52_environment();
@@ -1132,6 +1134,7 @@ static void refresh_backdrop(bool night)
         lv_obj_set_style_image_recolor_opa(court.backdrop, opacity, 0);
     }
     lw_v52_effects_courtyard_plate(backdrop, shown_art, tint, opacity);
+    sash_sync(independent, shown_night, previous != backdrop);
     /* A validated but rejected wardrobe can stay cached while this same
      * context is active. On a scene/phase transition, unpin retired pixels. */
     if (court.lounge.pin && backdrop != &court.lounge.image &&
@@ -2059,6 +2062,7 @@ static void detach(lv_event_t *event)
     if (court.timer != NULL) lv_timer_delete(court.timer);
     lw_v52_scene_audio_stop();
     lw_v52_effects_unmount();
+    sash_release();
     lw_v52_weather_art_release(court.waiting_wet);
     clear_shelter_patch();
     yard_idle_release(&court.winter_idle);

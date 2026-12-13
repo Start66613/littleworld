@@ -2563,6 +2563,7 @@ void lw_v51_room_life_react(void)
 }
 
 unsigned lw_v51_room_window_fraction(void) { return (unsigned)room.window.amount; }
+bool lw_v51_room_window_target(void) { return session_window_open; }
 
 bool lw_v51_room_has_weather_scene(void)
 {
