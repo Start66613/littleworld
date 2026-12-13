@@ -1,0 +1,71 @@
+{
+  "courtyard-day.lwr": [
+    "440d4758719b824fd2a6f2d1597396c2c4cf3afb3755ebc3ee711df635eace71"
+  ],
+  "courtyard-night.lwr": [
+    "8bfa74ffbaea272037e6f87892aac1edd2983e393e9a059186aace1f346c988e"
+  ],
+  "daily-room-day.lwr": [
+    "004adf3f2d6f93687a0056c54c430421410f48bf785714fbf7c954ac96872555"
+  ],
+  "daily-room-night.lwr": [
+    "16d0df155398e0a01f10e5bbec8cb86c7c274ed12eea19b0c5730a16e799dd3c"
+  ],
+  "daily-room.lwr": [
+    "da50673917fef45c696b68464257f329b7957dfcab39afdc2f1e35fa9dcebc39"
+  ],
+  "weather/courtyard-bench-empty-day.lwr": [
+    "e284d8e72c71d0fefa9cfab3c51f24c7f91b391835ca342a937b9c46530fe644"
+  ],
+  "weather/courtyard-bench-empty-night.lwr": [
+    "de662fdb38b53bc53c9feca49f01f69f6c50b6052a3baa8b164cdb054c1ab792"
+  ],
+  "weather/courtyard-cloudy-day.lwr": [
+    "69c40755d9f68873e606eddca31be7948d0dbba71f7bfd2b2bd3572a6192ec86"
+  ],
+  "weather/courtyard-cloudy-night.lwr": [
+    "877fadab28693866d96c47b17ee96354ad28b0e98d738cb1351598685ac44ed5"
+  ],
+  "weather/courtyard-overcast-day.lwr": [
+    "65feb6775394af9e2b2975456a2663f9588483eedcf7b8fb2342a28b4577fd83"
+  ],
+  "weather/courtyard-overcast-night.lwr": [
+    "3c0bf7499c1d39b2220202e3072d3bf06805a050be65305f4625b864f678f780"
+  ],
+  "weather/courtyard-rain-day.lwr": [
+    "a9ed0739b09883006929cf9ab438e3834698f974e9f117807319604ddfc4b727"
+  ],
+  "weather/courtyard-rain-night.lwr": [
+    "179d66990c24229a23eef0c234a1ad08f5bf5b9579e9bc3c12da55f2a161911a"
+  ],
+  "weather/courtyard-storm-day.lwr": [
+    "1c8598805c79486712d43186b7cab87f6579cbf42e342e4a0d1bd11bdcd37b22"
+  ],
+  "weather/courtyard-storm-night.lwr": [
+    "f439dbba4bd80bc2750d6bebf223c4087638b8fbb65db6fe590491b82521e4d0"
+  ],
+  "weather/room-cloudy-day.lwr": [
+    "e784b994e9bf881b68ddb2c166bfdf03cfaff008879a5af3350cfefa93add219"
+  ],
+  "weather/room-cloudy-night.lwr": [
+    "5911dc4a0f1d1d7509921435606e1f8200d27252583cc045603159bfe3f2fee6"
+  ],
+  "weather/room-overcast-day.lwr": [
+    "7dbba777bb8794ce554bfd3b74bc9cc8c22d08b23ccf2136e770acd3470b6597"
+  ],
+  "weather/room-overcast-night.lwr": [
+    "318af86ae51bf25997215b31d3be0c3bbbc2ea7fc22f4f2ff88a3559f1220e1e"
+  ],
+  "weather/room-rain-day.lwr": [
+    "9d5ed6189d88ec055974a993e31ac5409156641b7d704e8091cbdc287bd55981"
+  ],
+  "weather/room-rain-night.lwr": [
+    "1b498e187f5ab25465939a64911d7db16842280e5dff4db3b9fa6cee79aa7e1a"
+  ],
+  "weather/room-storm-day.lwr": [
+    "6ac5ed9e6e00830a8ef6eeb760f3cef36a36a70b46e930b8ef90a50dbaf5c4fe"
+  ],
+  "weather/room-storm-night.lwr": [
+    "9b17335fe3644e874128f9650b0df1bc39892144931ece525d5f780d031db295"
+  ]
+}
