@@ -96,11 +96,33 @@ static void presented(lv_event_t *event)
     r->pending=0;
 }
 
+/* Same two footprint nodes, colours, opacity, silhouette bounds and direction
+ * as before. Four small, immutable A8 masks replace solid bars. No timer,
+ * dynamic pixel surface or actor-bank changes. */
+#ifndef LW_V6_FEATHER_CONTACT
+#define LW_V6_FEATHER_CONTACT (LV_USE_DRAW_SW && LV_DRAW_SW_SUPPORT_A8)
+#endif
+
+#if LW_V6_FEATHER_CONTACT
+#include "lw_v6_contact_art.inc"
+#endif
+
+static lv_obj_t *contact_node(lv_obj_t *group,uint32_t ink)
+{
+#if LW_V6_FEATHER_CONTACT
+    lv_obj_t *object=lw_v6_paper(group,0,0,1,1,UINT32_MAX,0);
+    lv_obj_set_style_bg_image_recolor(object,lv_color_hex(ink),LV_PART_MAIN);
+    return object;
+#else
+    return lw_v6_paper(group,0,0,1,1,ink,LV_RADIUS_CIRCLE);
+#endif
+}
+
 static void bind_actor(resident_view_t *r)
 {
     r->group=lw_v6_paper(cast.front,0,0,1,1,UINT32_MAX,0);
-    r->shade=lw_v6_paper(r->group,0,0,1,1,0x452435,LV_RADIUS_CIRCLE);
-    r->contact=lw_v6_paper(r->group,0,0,1,1,0x321e20,LV_RADIUS_CIRCLE);
+    r->shade=contact_node(r->group,0x452435);
+    r->contact=contact_node(r->group,0x321e20);
     r->image=lv_image_create(r->group);
     lv_obj_remove_flag(r->image,LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_event_cb(r->image,presented,LV_EVENT_DRAW_POST,r);
@@ -156,10 +178,24 @@ static void shadow(resident_view_t *r,const lw_life_pose_t *v,int x,int y)
     int base=seat?y-10:y;
     lv_obj_set_size(r->shade,seat?92:86,seat?18:14);
     lv_obj_set_pos(r->shade,x-(seat?46:43)+bias,base-8);
+#if LW_V6_FEATHER_CONTACT
+    const lv_image_dsc_t *shade_mask=seat?&contact_seat:&contact_walk;
+    if (lv_obj_get_style_bg_image_src(r->shade,LV_PART_MAIN)!=shade_mask)
+        lv_obj_set_style_bg_image_src(r->shade,shade_mask,LV_PART_MAIN);
+    lv_obj_set_style_bg_image_opa(r->shade,(lv_opa_t)(v->opacity*46u/255u),LV_PART_MAIN);
+#else
     lv_obj_set_style_bg_opa(r->shade,(lv_opa_t)(v->opacity*46u/255u),0);
+#endif
     lv_obj_set_size(r->contact,seat?66:52,seat?11:7);
     lv_obj_set_pos(r->contact,x-(seat?33:26),base-4);
+#if LW_V6_FEATHER_CONTACT
+    const lv_image_dsc_t *contact_mask=seat?&contact_seat_core:&contact_sole;
+    if (lv_obj_get_style_bg_image_src(r->contact,LV_PART_MAIN)!=contact_mask)
+        lv_obj_set_style_bg_image_src(r->contact,contact_mask,LV_PART_MAIN);
+    lv_obj_set_style_bg_image_opa(r->contact,(lv_opa_t)(v->opacity*73u/255u),LV_PART_MAIN);
+#else
     lv_obj_set_style_bg_opa(r->contact,(lv_opa_t)(v->opacity*73u/255u),0);
+#endif
 }
 
 static bool paint(lw_life_pose_t v,const lw_light_scene_t *light)
