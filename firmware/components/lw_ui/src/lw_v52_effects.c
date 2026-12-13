@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MIT */
 #include "lw_v52_effects.h"
+#include "lw_v6_runtime.h"
 #include "lw_lwfa.h"
 #include "lw_v52_loop_clock.h"
 #include "lw_v52_gust_clock.h"
@@ -271,6 +272,10 @@ void lw_v52_effects_courtyard_plate(const lv_image_dsc_t *plate, lw_env_art_t ar
     if (view.plate == plate && view.plate_art == art && view.tint_opa == opacity) return;
     view.plate = plate;
     view.glint.lantern = lw_glint_lit(plate);
+    /* V6 lights its own empty bench; it must never select an umbrella,
+     * splash map, pet or baked couple from a compatibility painting. */
+    view.glint.stone = view.glint.lantern && opacity==24 && art>=LW_ENV_ART_RAIN &&
+        lv_color_eq(tint,lv_color_hex(0x3b5278)) && lw_v6_active() && lw_glint_stone(plate);
     view.plate_art = art;
     view.tint_opa = opacity;
     for (unsigned i = 0; i < PLANTS; ++i) {
@@ -594,7 +599,8 @@ void lw_v52_effects_update(const lw_env_state_t *env, bool background_ready, boo
     if (view.courtyard)
         lw_glint_update(&view.glint,view.plate,&view.rain,
                         environmental && env->quality==LW_ENV_QUALITY_FULL &&
-                        view.water_aligned && view.umbrella && view.tint_opa==LV_OPA_TRANSP &&
+                        view.umbrella && ((view.water_aligned && view.tint_opa==LV_OPA_TRANSP) ||
+                                          (!view.water_aligned && view.glint.stone)) &&
                         weather>=LW_ENV_ART_RAIN && view.plate_art==weather && env->rain>=100u && !snowing,
                         weather==LW_ENV_ART_STORM,night,now);
     if (environmental && env->thunder_level > 0) lv_obj_remove_flag(view.flash, LV_OBJ_FLAG_HIDDEN);

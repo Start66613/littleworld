@@ -14,7 +14,7 @@ typedef struct {
     uint8_t *pixels;
     uint32_t begun, updated;
     uint8_t mode;
-    bool failed, lantern;
+    bool failed, lantern, stone;
     uint32_t warm_drops;
 } lw_glint_t;
 
@@ -57,6 +57,27 @@ static bool lw_glint_lit(const lv_image_dsc_t *plate)
     return lit>=6;
 }
 
+/* Only after the lamp and RGB565 descriptor have passed validation.
+ * Check the spatial contrast of two neighbouring stones, not a file CRC.
+ * This accepts local flower/ivy revisions but rejects the day plate,
+ * translated layouts and the two incompatible baked rain paintings. */
+static bool lw_glint_stone(const lv_image_dsc_t *plate)
+{
+    const uint16_t *src=(const uint16_t *)plate->data;
+    unsigned upper=0,lower=0;
+    for (unsigned y=452;y<=464;y+=4) for (unsigned x=752;x<=808;x+=8) {
+        const uint16_t p=src[1024*y+x];
+        unsigned r=p>>11,g=(p>>5)&63,b=p&31;
+        upper+=r>=14u && r<=24u && r>b && g>=19u && g<=35u;
+    }
+    for (unsigned y=511;y<=531;y+=5) for (unsigned x=728;x<=792;x+=8) {
+        const uint16_t p=src[1024*y+x];
+        unsigned r=p>>11,g=(p>>5)&63,b=p&31;
+        lower+=r>=5u && r<=12u && g>=12u && g<=23u && b>=11u && b>=r+3u;
+    }
+    return upper>=24u && lower>=36u;
+}
+
 /* Existing streaks cross a short cone around the actual lantern. No extra
  * moving nodes; restore their original color when they leave the light. */
 static void lw_glint_drop(lw_glint_t *g, lv_obj_t *drop, unsigned i, int x, int y, bool enabled)
@@ -87,7 +108,7 @@ static unsigned lw_glint_hash(unsigned n)
  * Each knot stores y, perspective-projected light axis and half width.
  * Coordinates deliberately stay below both pairs of shoes and all pets. */
 typedef struct { uint16_t y, x, half; } lw_glint_knot_t;
-static bool lw_glint_profile(bool storm,int y,int *axis,int *span)
+static bool lw_glint_profile(bool storm,bool stone,int y,int *axis,int *span)
 {
     static const lw_glint_knot_t ordinary[]={
         {436,732,19},{440,734,29},{444,740,0},{448,753,0},
@@ -101,8 +122,17 @@ static bool lw_glint_profile(bool storm,int y,int *axis,int *span)
         {480,741,0},{486,746,34},{492,749,40},{498,752,0},
         {502,753,0},{506,754,39},{516,755,48},{526,763,54},
         {536,775,38},{542,776,23},{546,779,0}};
-    const lw_glint_knot_t *k=storm?thunder:ordinary;
-    const unsigned count=storm?sizeof(thunder)/sizeof(thunder[0]):sizeof(ordinary)/sizeof(ordinary[0]);
+    /* V6 shares a single stone layout across rain and storm. Its unpainted
+     * ground has different seams from BOTH pre-lit compatibility scenes. */
+    static const lw_glint_knot_t live[]={
+        {436,732,22},{440,736,26},{444,733,0},{448,771,0},
+        {452,778,30},{458,782,42},{466,778,34},{472,775,0},
+        {480,745,0},{486,744,31},{492,748,43},{498,751,0},
+        {502,775,0},{508,773,35},{516,770,51},{524,763,55},
+        {532,765,43},{540,767,31},{546,762,0}};
+    const lw_glint_knot_t *k=stone?live:storm?thunder:ordinary;
+    const unsigned count=stone?sizeof(live)/sizeof(live[0]):
+                         storm?sizeof(thunder)/sizeof(thunder[0]):sizeof(ordinary)/sizeof(ordinary[0]);
     for (unsigned j=1;j<count;++j) {
         if (y>k[j].y) continue;
         const int d=k[j].y-k[j-1].y, t=y-k[j-1].y;
@@ -141,7 +171,7 @@ static void lw_glint_paint(lw_glint_t *g,const lv_image_dsc_t *plate,
     for (int row=0;row<LW_GL_H;row+=2) {
         const int y=LW_GL_Y+row;
         int axis,span;
-        if (!lw_glint_profile(storm,y,&axis,&span)) continue;
+        if (!lw_glint_profile(storm,g->stone,y,&axis,&span)) continue;
         const unsigned hash=lw_glint_hash((unsigned)y*39u);
         const int surf=lw_glint_wave(phase*2u+row*7u+(hash&15u));
         const int wobble=lw_glint_wave(phase+row*3u+17u);
@@ -182,7 +212,15 @@ static void lw_glint_paint(lw_glint_t *g,const lv_image_dsc_t *plate,
             const uint16_t sample=src[(unsigned)(sy*1024+x+shift)];
             const int red=sample>>11;
             uint16_t tint;
-            if (storm) {
+            if (g->stone) {
+                /* The V6 plate starts dry. Warm specular shards sit on the
+                 * lamp-facing faces; don't mirror dry colour or glaze moss. */
+                const uint16_t ground=src[1024*y+x];
+                if ((ground>>11)<5u || (ground&31u)<10u) continue;
+                tint=focus+strand>84?0xff15:focus+strand>34?0xfe2e:0xeccc;
+                opacity=opacity*(storm?102:83)/100;
+                if (y<475) opacity=opacity*3/4;
+            } else if (storm) {
                 /* The storm source already carries an amber path. Refract
                  * it in short rows instead of painting a second bright path. */
                 tint=sample;
@@ -206,7 +244,7 @@ static void lw_glint_update(lw_glint_t *g,const lv_image_dsc_t *plate,
     const bool valid=enabled && plate && plate->data && plate->header.cf==LV_COLOR_FORMAT_RGB565 &&
         plate->header.w==1024 && plate->header.h==600 && plate->header.stride==2048 &&
         plate->data_size>=1024u*600u*2u && night && g->lantern;
-    const uint8_t mode=valid?(uint8_t)(1u+(unsigned)storm):0u;
+    const uint8_t mode=valid?(uint8_t)((g->stone?3u:1u)+(unsigned)storm):0u;
     if (mode!=g->mode) {
         g->mode=mode;
         g->begun=g->updated=now;
