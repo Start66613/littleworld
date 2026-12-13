@@ -167,6 +167,7 @@ static void panel_create(lv_obj_t *parent)
 }
 
 #include "lw_v6_food_art.inc"
+#include "lw_v6_food_motion.inc"
 
 static void steam_wave(lv_timer_t *timer)
 {
@@ -264,6 +265,7 @@ void lw_v6_rooms_fixtures_tick(const lw_v6_room_lighting_t *light)
             for (unsigned index = 0; index < 2; ++index)
                 meal_draw(true, soup, index, state->bites[index], light);
         }
+        tray_receive(valid ? state : NULL);
     } else {
         for (unsigned index = 0; index < 2; ++index) {
             set_visible(fixtures.ingredients[index], prepared);
@@ -304,6 +306,7 @@ void lw_v6_rooms_fixtures_mount(lv_obj_t *props, lv_obj_t *controls)
 void lw_v6_rooms_fixtures_unmount(void)
 {
     if (fixtures.steam_timer != NULL) lv_timer_delete(fixtures.steam_timer);
+    tray_dispose();
     meal_art_unmount();
     memset(&fixtures, 0, sizeof(fixtures));
 }

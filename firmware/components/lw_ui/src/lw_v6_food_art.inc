@@ -151,6 +151,12 @@ static bool meal_art_mount(lv_obj_t *parent)
     if (!table_art.pixels) return false;
     for (unsigned i = 0; i < 2; ++i) {
         lv_obj_t *image = lv_image_create(parent);
+        if (!image) {
+            while (i) lv_obj_delete(table_art.slot[--i].image);
+            free(table_art.pixels);
+            memset(&table_art, 0, sizeof(table_art));
+            return false;
+        }
         lv_obj_remove_flag(image, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
         lv_image_set_antialias(image, false);
         lv_obj_add_flag(image, LV_OBJ_FLAG_HIDDEN);
@@ -208,13 +214,18 @@ static uint16_t meal_color(uint32_t rgb, unsigned gain)
     return (uint16_t)(((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3));
 }
 
-static void meal_draw(bool served, bool soup, unsigned index, unsigned remaining,
-                      const lw_v6_room_lighting_t *light)
+static unsigned meal_gain(const lw_v6_room_lighting_t *light)
+{
+    return light->lamp_on ? 191u + light->daylight * 64u / 255u
+                          : 109u + light->daylight * 126u / 255u;
+}
+
+static uint8_t *meal_paint(bool served, bool soup, unsigned index, unsigned remaining,
+                           const lw_v6_room_lighting_t *light)
 {
     unsigned w = served ? 40u : 32u;
     unsigned h = served ? 22u : 16u;
-    unsigned gain = light->lamp_on ? 191u + light->daylight * 64u / 255u
-                                    : 109u + light->daylight * 126u / 255u;
+    unsigned gain = meal_gain(light);
     /* The pendant is left of centre: leave a two-step falloff at night. */
     if (served && index == 1 && light->lamp_on) gain -= (255u - light->daylight) / 15u;
     uint16_t colors[sizeof(meal_palette) / sizeof(meal_palette[0])];
@@ -236,6 +247,13 @@ static void meal_draw(bool served, bool soup, unsigned index, unsigned remaining
                 meal_pixel(data, w * h, p, colors[c - 'A'], c == 'A' ? 98u : 255u);
         }
     }
+    return data;
+}
+
+static void meal_draw(bool served, bool soup, unsigned index, unsigned remaining,
+                      const lw_v6_room_lighting_t *light)
+{
+    (void)meal_paint(served, soup, index, remaining, light);
     if (served) meal_show(index, index == 0 ? 624 : 735, 450);
     else meal_show(0, 512, 301);
 }
