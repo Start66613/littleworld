@@ -1,3 +1,4 @@
+#include "r5_tiles.h"
 /* Little World sprite lighting. SPDX-License-Identifier: MIT */
 #include "lw_v52_lighting.h"
 
@@ -63,10 +64,11 @@ static uint16_t color565(const uint8_t *p, int r, int g, int b)
     return (uint16_t)(rr << 11 | gg << 5 | bb);
 }
 
-bool lw_lighting_rgb565a8(uint8_t *dst, const uint8_t *src, const uint8_t *normals,
+bool r5_light_mask(uint8_t *dst, const uint8_t *src, const uint8_t *normals,
                           unsigned w, unsigned h, int x, int y, bool mirror,
-                          const lw_light_scene_t *scene)
+                          const lw_light_scene_t *scene,const uint16_t *dirty)
 {
+    if (dirty && (w!=R5_WIDTH || h!=R5_HEIGHT || mirror)) return false;
     if (!dst || !src || !scene || !w || !h || w > MAX_SIDE || h > MAX_SIDE ||
         x < INT16_MIN || x > INT16_MAX || y < INT16_MIN || y > INT16_MAX ||
         scene->lamp_count > 3) return false;
@@ -79,13 +81,23 @@ bool lw_lighting_rgb565a8(uint8_t *dst, const uint8_t *src, const uint8_t *norma
     const int amb_g = clip(scene->ambient_g, 0, MAX_GAIN);
     const int amb_b = clip(scene->ambient_b, 0, MAX_GAIN);
     if (!scene->lamp_count && !mirror && amb_r == 256 && amb_g == 256 && amb_b == 256) {
-        memcpy(dst, src, pixels * 3u);
+        if (!dirty) memcpy(dst, src, pixels * 3u);
+        else for (unsigned row=0;row<h;++row) {
+            for (unsigned x0=0;x0<w;x0+=TILE) {
+                if (!(dirty[row/8]&(1u<<(x0/8)))) continue;
+                unsigned n=x0+TILE>w ? w-x0:TILE;
+                const size_t at=row*w+x0;
+                memcpy(dst+2*at,src+2*at,n*2u);
+                memcpy(out_alpha+at,alpha+at,n);
+            }
+        }
         return true;
     }
 
     for (unsigned ty = 0; ty < h; ty += TILE) for (unsigned tx = 0; tx < w; tx += TILE) {
         /* Only four normalized light samples per 8x8 region. Smoothly
          * interpolate vectors and attenuation for the intervening pixels. */
+        if (dirty && !(dirty[ty/8]&(1u<<(tx/8)))) continue;
         ray_t field[3][4];
         unsigned lamp_mask = 0;
         for (unsigned l = 0; l < scene->lamp_count; ++l) {
@@ -143,6 +155,13 @@ bool lw_lighting_rgb565a8(uint8_t *dst, const uint8_t *src, const uint8_t *norma
         }
     }
     return true;
+}
+
+bool lw_lighting_rgb565a8(uint8_t *dst,const uint8_t *src,const uint8_t *normals,
+                          unsigned w,unsigned h,int x,int y,bool mirror,
+                          const lw_light_scene_t *scene)
+{
+    return r5_light_mask(dst,src,normals,w,h,x,y,mirror,scene,NULL);
 }
 
 size_t lw_lighting_normal_pack_size(unsigned w, unsigned h, unsigned frames)

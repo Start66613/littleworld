@@ -3,6 +3,7 @@ if(NOT lw_legacy_firmware)
     idf_component_register(
         SRCS "src/lw_assets.c" "src/lw_pack.c" "src/lw_sprite.c"
              "src/lw_v6_bank.c"
+             "src/r5_tiles.c"
              "src/lw_v6_rooms.c"
              "src/lw_v6_rooms_assets.c"
              "src/lw_v6_rooms_geometry.c"

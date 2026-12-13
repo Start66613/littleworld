@@ -44,6 +44,7 @@ set(LW_COMPONENTS "../firmware/components")
 set(LW6 "${LW_COMPONENTS}/lw_ui/src")
 set(LW6_SOURCES
     ${LW6}/lw_v6_bank.c
+    ${LW6}/r5_tiles.c
     ${LW6}/lw_v6_rooms.c
     ${LW6}/lw_v6_rooms_assets.c
     ${LW6}/lw_v6_rooms_geometry.c
@@ -251,6 +252,7 @@ if(BUILD_TESTING)
     add_executable(V6LifeTests ../tests/host/test_v6_life.c
         ${LW6}/lw_v6_life.c ${LW6}/lw_v6_planner.c ${LW6}/lw_v6_memory.c ${LW6}/lw_v6_store.c
         ${LW6}/lw_v6_rooms_geometry.c ${LW6}/lw_v6_rooms_kitchen.c ${LW6}/lw_v6_bank.c
+        ${LW6}/r5_tiles.c
         ${LW6}/lw_v6_provider.c ${LW6}/lw_v6_library.c
         ${LW_COMPONENTS}/lw_core/src/lw_state.c ${LW_COMPONENTS}/lw_core/src/lw_time.c
         ${LW_COMPONENTS}/lw_core/src/lw_pet.c ${LW_COMPONENTS}/lw_core/src/lw_platform.c)
@@ -269,6 +271,7 @@ if(BUILD_TESTING)
     add_test(NAME v6-shelf-recovery COMMAND V6LibraryTests "${CMAKE_CURRENT_BINARY_DIR}")
     add_test(NAME v6-room-floor COMMAND V6RoomsTests)
     add_executable(V6BankTests ../tests/host/test_v6_bank.c ${LW_COMPONENTS}/lw_ui/src/lw_v6_bank.c
+        ${LW6}/r5_tiles.c
         ${LW_COMPONENTS}/lw_core/src/lw_state.c ${LW_COMPONENTS}/lw_core/src/lw_time.c
         ${LW_COMPONENTS}/lw_core/src/lw_pet.c ${LW_COMPONENTS}/lw_core/src/lw_platform.c)
     target_include_directories(V6BankTests PRIVATE ${LW_COMPONENTS}/lw_ui/src ${LW_COMPONENTS}/lw_core/include)

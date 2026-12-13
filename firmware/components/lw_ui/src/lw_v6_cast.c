@@ -1,3 +1,4 @@
+#include "r5_tiles.h"
 /* Little World V6 native resident renderer. SPDX-License-Identifier: MIT */
 #include "lw_v6_cast.h"
 #include "src/misc/cache/instance/lv_image_cache.h"
@@ -198,6 +199,51 @@ static void shadow(resident_view_t *r,const lw_life_pose_t *v,int x,int y)
 #endif
 }
 
+/* This code is inserted next to paint() in a standalone test target.
+ * The descriptor only exposes the first 66,780 bytes. A tail cache is
+ * valid only while this same READ image is resident. Do not alias a prior
+ * larger pose, a current LVGL source, or another actor's shared scratch. */
+_Static_assert(R5_ALIGN*2+R5_ORIGINALS<=LW_CEL_MAX_BYTES,"read tail");
+_Static_assert(R5_ALIGN*2+R5_PART<=LW_CEL_MAX_BYTES,"read scratch");
+static bool r5_tail_owned(const resident_view_t *r)
+{
+    return r->visible && r->last.kind==LW_CEL_READ && r->last.frame<R5_EXPOSURES &&
+           r->source.data==r->pixels && r->source.data_size==R5_CEL_BYTES;
+}
+static int r5_partial(resident_view_t *r,const uint8_t *pack,lw_life_pose_t v,
+                      const lw_light_scene_t *light)
+{
+    uint16_t dirty[R5_GRID_H]={0};
+    uint8_t *raw=r->pixels+R5_ALIGN;
+    if (!r5_apply_key(pack,r->last.frame,v.frame,raw,raw+R5_ALIGN,
+                      cast.scratch,dirty)) return -1;
+    int x0=R5_WIDTH,x1=0,y0=R5_HEIGHT,y1=0;
+    unsigned lit=0;
+    for (unsigned y=0;y<R5_GRID_H;++y) {
+        if (!dirty[y]) continue;
+        for (unsigned x=0;x<R5_GRID_W;++x) {
+            if (!(dirty[y] & (1u<<x))) continue;
+            int u=(int)x*8,b=(int)y*8,right=u+8,down=b+8;
+            if (right>R5_WIDTH) right=R5_WIDTH;
+            if (down>R5_HEIGHT) down=R5_HEIGHT;
+            if (u<x0)x0=u;
+            if (b<y0)y0=b;
+            if (right>x1)x1=right;
+            if (down>y1)y1=down;
+            lit+=(unsigned)(right-u)*(unsigned)(down-b);
+        }
+    }
+    if (lit==0) return 0; /* A neutral hold across 19 / 0. Keep the receipt path. */
+    if (!r5_light_mask(r->pixels,raw,NULL,R5_WIDTH,R5_HEIGHT,
+                       v.x-52,v.y-210,false,light,dirty)) return -1;
+    lv_image_cache_drop(&r->source);
+    lv_area_t a;
+    lv_obj_get_coords(r->image,&a);
+    a.x2=a.x1+x1-1;a.y2=a.y1+y1-1;a.x1+=x0;a.y1+=y0;
+    if (lv_obj_invalidate_area(r->image,&a)!=LV_RESULT_OK) return -1;
+    return 1;
+}
+
 static bool paint(lw_life_pose_t v,const lw_light_scene_t *light)
 {
     unsigned a=v.actor;
@@ -205,18 +251,49 @@ static bool paint(lw_life_pose_t v,const lw_light_scene_t *light)
     const lw_life_plan_t *t=&cast.world->plan[a];
     const lw_cel_clip_t *c=&cast.world->bank->clips[a][v.kind];
     if (!v.token || !c->count || !r->image) return false;
+    const uint8_t *tiles=a==1 && v.kind==LW_CEL_READ ? r5_side_for(cast.world->bank):NULL;
+    const bool cached=tiles && r5_tail_owned(r);
+    if (tiles) {
+        /* v is a renderer-local value. State, action duration and reading progress
+         * still belong to the original world and are never changed here. */
+        v.frame=(uint8_t)((t->phase_ms/R5_MS)%R5_EXPOSURES);
+        if (cached && r->painted && r->last.frame!=v.frame &&
+            r->last.x==v.x && r->last.y==v.y && r->last.behind==v.behind &&
+            r->last.opacity==v.opacity && r->phase==t->phase &&
+            memcmp(light,&r->light,sizeof(*light))==0) {
+            int part=r5_partial(r,tiles,v,light);
+            if (part<0) return false;
+            r->last=v;
+            if (part>0) {r->pending=v.token;r->painted=false;}
+            else (void)lw_life_present(cast.world,a,v.token,LW_RECEIPT_DRAWN);
+            return true;
+        }
+    }
     const bool shape=!r->visible || r->last.kind!=v.kind || r->last.frame!=v.frame;
     const bool move=shape || r->last.x!=v.x || r->last.y!=v.y || r->last.behind!=v.behind;
     const bool change=shape || r->last.opacity!=v.opacity || r->phase!=t->phase;
     bool relight=shape || memcmp(light,&r->light,sizeof(*light)) ||
         r->last.x/12!=v.x/12 || r->last.y/12!=v.y/12;
     if (relight) {
-        if (!lw_cel_frame(c,v.frame,cast.scratch,LW_CEL_MAX_BYTES)) return false;
-        if (!lw_lighting_rgb565a8(r->pixels,cast.scratch,NULL,c->w,c->h,
+        uint8_t *raw=cached ? r->pixels+R5_ALIGN : cast.scratch;
+        if (!cached) {
+            const unsigned idx=tiles ? 0u:v.frame;
+            if (!lw_cel_frame(c,idx,raw,LW_CEL_MAX_BYTES)) return false;
+            if (tiles) r5_snapshot(tiles,raw,raw+R5_ALIGN);
+        }
+        if (tiles && !r5_apply_key(tiles,cached?r->last.frame:0,v.frame,
+                                    raw,raw+R5_ALIGN,cast.scratch+2*R5_ALIGN,NULL)) return false;
+        if (!lw_lighting_rgb565a8(r->pixels,raw,NULL,c->w,c->h,
                                  v.x-c->ax,v.y-c->ay,false,light)) return false;
         if (r->source.data) lv_image_cache_drop(&r->source);
         r->source=lw_pixel_rgb565_image(r->pixels,c->w,c->h,true);
         lv_image_set_src(r->image,&r->source);
+        /* A previous CAT sprite can exceed 120 KiB. Populate the tail only
+         * after dropping it and installing the smaller READ descriptor. */
+        if (tiles && !cached && r->source.data==r->pixels && r->source.data_size==R5_CEL_BYTES) {
+            memcpy(r->pixels+R5_ALIGN,raw,R5_CEL_BYTES);
+            memcpy(r->pixels+2*R5_ALIGN,raw+R5_ALIGN,R5_ORIGINALS);
+        }
         r->light=*light;
     }
     if (move || change) {

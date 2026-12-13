@@ -1,3 +1,4 @@
+#include "r5_tiles.h"
 /* TF motion bank. All offsets point inside a length-checked, CRC-bound file.
  * SPDX-License-Identifier: MIT */
 #include "lw_v6_bank.h"
@@ -134,6 +135,7 @@ static bool parse(lw_cel_bank_t *bank)
 void lw_cel_bank_close(lw_cel_bank_t *bank)
 {
     if (!bank) return;
+    r5_close_side(bank);
     free(bank->memory);
     memset(bank, 0, sizeof(*bank));
 }
@@ -157,5 +159,6 @@ bool lw_cel_bank_open(lw_cel_bank_t *bank, const char *root)
         lw_cel_bank_close(bank);
         return false;
     }
+    (void)r5_open_side(bank,root);
     return true;
 }
