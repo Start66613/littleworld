@@ -4,6 +4,8 @@
  * accept input. Only the native lamp command can change light state. The
  * two small surfaces sit below residents; no full-plate invalidation.
  */
+#include "lw_v6_wardrobe_glimpse.inc"
+
 enum {
     PULL_W = 26, PULL_H = 34, PULL_X = 622, PULL_Y = 158,
     GLASS_W = 40, GLASS_H = 36, GLASS_X = 624, GLASS_Y = 276,
@@ -190,6 +192,7 @@ static void bedside_advance(lv_timer_t *timer)
 static void bedside_art_tick(const lw_v6_room_lighting_t *light)
 {
     if (!bedside_art.pixels) return;
+    wardrobe_step();
     bool changed = light->lamp_on != bedside_art.lamp;
     uint8_t before = bedside_art.daylight;
     bedside_art.daylight = light->daylight;
@@ -254,11 +257,13 @@ static void bedside_art_mount(lv_obj_t *parent, const uint8_t *base, const lw_v6
     bedside_glass();
     lv_obj_remove_flag(bedside_art.pull.image, LV_OBJ_FLAG_HIDDEN);
     lv_obj_remove_flag(bedside_art.glass.image, LV_OBJ_FLAG_HIDDEN);
+    wardrobe_mount(parent);
     bedside_cadence();
 }
 
 static void bedside_art_unmount(void)
 {
+    wardrobe_unmount();
     if (!bedside_art.pixels) return;
     lv_timer_delete(bedside_art.timer);
     lv_image_set_src(bedside_art.pull.image, NULL);
