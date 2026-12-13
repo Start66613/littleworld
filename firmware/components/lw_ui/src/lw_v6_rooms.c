@@ -285,10 +285,12 @@ static lv_obj_t *picture(lv_obj_t *parent, int x, int y)
 }
 
 #include "lw_v6_kitchen_floor.inc"
+#include "lw_v6_window_weather.inc"
 
 static void unbind_plate(unsigned index)
 {
     kitchen_sun_release(index);
+    inset_release(index);
     room_plate_t *plate = &view.plate[index];
     if (plate->pixels.base) {
         lv_obj_add_flag(view.base[index], LV_OBJ_FLAG_HIDDEN);
@@ -306,6 +308,7 @@ static void unbind_plate(unsigned index)
 static void shade_plate(unsigned index)
 {
     kitchen_sun_apply(index);
+    inset_apply(index);
     const lv_opa_t shade = lw_v6_room_weather_shade(view.lighting.weather);
     const lv_color_t color = lv_color_hex(view.lighting.weather == LW_WEATHER_SNOW ? 0xaab6c3 : 0x555265);
     lv_obj_set_style_image_recolor(view.base[index], color, LV_PART_MAIN);
