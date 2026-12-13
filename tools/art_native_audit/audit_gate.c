@@ -12,7 +12,7 @@
 #endif
 
 enum { CAP = 1024 };
-static char card[CAP], stage[CAP];
+static char card[CAP], stage[CAP], actors[CAP];
 #ifdef _WIN32
 #define PATH_EQUAL(a,b,n) (_strnicmp((a),(b),(n)) == 0)
 #else
@@ -46,6 +46,7 @@ int lw_art_prepare(int argc, char **argv)
     char out[CAP];
     struct stat info;
     const char *overlay = getenv("LW_ART_STAGE");
+    const char *bank = getenv("LW_ART_ACTORS");
     if (argc < 4 || (strcmp(argv[1],"--life-check") && strcmp(argv[1],"--life-run")) ||
         !absolute(card,argv[2]) || !absolute(out,argv[3]) || inside(out,card) ||
         stat(out,&info)==0 || errno!=ENOENT) return 0;
@@ -53,7 +54,24 @@ int lw_art_prepare(int argc, char **argv)
         if (!absolute(stage,overlay) || inside(out,stage) || inside(stage,card) ||
             inside(card,stage) || stat(stage,&info)!=0) return 0;
     }
+    if (bank && *bank) {
+        if (!absolute(actors,bank) || inside(out,actors) || inside(actors,card) ||
+            inside(card,actors) || inside(actors,stage) || inside(stage,actors) ||
+            stat(actors,&info)!=0) return 0;
+    }
     return 1;
+}
+
+/* Keep the local actor overlay separate. It may redirect only these six entries. */
+static int actor_art(const char *rel)
+{
+    static const char *const names[]={
+        "life/actors.lwa6", "courtyard.lwfa", "lighting/cat.walk.lwn",
+        "lighting/cat.left.lwn", "lighting/dog.walk.lwn", "lighting/dog.left.lwn"
+    };
+    for (size_t i=0; i<sizeof(names)/sizeof(names[0]); ++i)
+        if (!strcmp(names[i],rel)) return 1;
+    return 0;
 }
 
 static int allowed(const char *rel)
@@ -83,10 +101,11 @@ FILE *lw_art_fopen(const char *path, const char *mode)
     if (!path || !mode) {errno=EINVAL;return NULL;}
     if (!absolute(normalized,path) || !inside(normalized,card)) return fopen(path,mode);
     if (strcmp(mode,"rb") && strcmp(mode,"r")) {errno=EACCES;return NULL;}
-    if (stage[0] && normalized[strlen(card)]=='/') {
+    if ((stage[0] || actors[0]) && normalized[strlen(card)]=='/') {
         const char *relative=normalized+strlen(card)+1;
-        if (allowed(relative)) {
-            int n=snprintf(alternate,sizeof(alternate),"%s/%s",stage,relative);
+        const char *root=actors[0] && actor_art(relative) ? actors : stage;
+        if (root[0] && allowed(relative)) {
+            int n=snprintf(alternate,sizeof(alternate),"%s/%s",root,relative);
             if (n<=0 || (size_t)n>=sizeof(alternate)) {errno=EINVAL;return NULL;}
             FILE *f=fopen(alternate,"rb");
             if (f) {fprintf(stderr,"[art:A/B] %s\n",relative);return f;}
