@@ -1,0 +1,211 @@
+diff --git a/host/main_v5_host.c b/host/main_v5_host.c
+index cad87b3..cf7e5ac 100644
+--- a/host/main_v5_host.c
++++ b/host/main_v5_host.c
+@@ -115,6 +115,13 @@ void v5_host_test_clock(lw_date_t date, unsigned hour, unsigned minute, bool tru
+     }
+ }
+ 
++/* Explicit test-only long frame: run one dispatch, no 25ms catch-up. */
++void lw_art_test_long_dispatch(unsigned elapsed)
++{
++    s_test_tick+=elapsed;
++    lv_timer_handler();
++}
++
+ void v5_host_test_advance(unsigned elapsed)
+ {
+     const unsigned quantum = s_perf_trace ? 4u : 25u;
+diff --git a/host/v5_host_test.c b/host/v5_host_test.c
+index 9f415e9..9dc43f8 100644
+--- a/host/v5_host_test.c
++++ b/host/v5_host_test.c
+@@ -781,8 +781,116 @@ static bool yard_trace_frame(const char *out, uint32_t age)
+     return !s_failures;
+ }
+ 
++/* Render/flush pressure from native LVGL, never the animation clock.
++ * Keep the 500 ms measurement window free of screenshot I/O and prints. */
++extern void lw_art_test_long_dispatch(unsigned elapsed);
++typedef struct {
++    double begin,end;
++    unsigned pixels,areas;
++} lw_art_frame_t;
++static struct {
++    lv_display_t *disp;
++    lw_art_frame_t frames[128];
++    unsigned count;
++    double zero,cpu;
++    bool rendering,overflow;
++} meter;
++
++static void lw_art_meter_event(lv_event_t *event)
++{
++    const lv_event_code_t code=lv_event_get_code(event);
++    if (code==LV_EVENT_RENDER_START) {
++        const double at=host_wall_ms()-meter.zero;
++        if (at>=500.0) return;
++        if (meter.count==128) {meter.overflow=true; return;}
++        meter.frames[meter.count].begin=at;
++        meter.rendering=true;
++    } else if (meter.rendering && code==LV_EVENT_FLUSH_START) {
++        const lv_area_t *a=lv_event_get_param(event);
++        meter.frames[meter.count].pixels+=(unsigned)lv_area_get_size(a);
++        ++meter.frames[meter.count].areas;
++    } else if (meter.rendering && code==LV_EVENT_RENDER_READY) {
++        meter.frames[meter.count++].end=host_wall_ms()-meter.zero;
++        meter.rendering=false;
++    }
++}
++static void lw_art_meter_start(void)
++{
++    memset(&meter,0,sizeof(meter));
++    meter.disp=lv_display_get_default();
++    lv_display_add_event_cb(meter.disp,lw_art_meter_event,LV_EVENT_RENDER_START,&meter);
++    lv_display_add_event_cb(meter.disp,lw_art_meter_event,LV_EVENT_FLUSH_START,&meter);
++    lv_display_add_event_cb(meter.disp,lw_art_meter_event,LV_EVENT_RENDER_READY,&meter);
++    meter.cpu=host_cpu_ms();
++    meter.zero=host_wall_ms();
++}
++static bool lw_art_meter_finish(void)
++{
++    const double elapsed=host_wall_ms()-meter.zero, cpu=host_cpu_ms()-meter.cpu;
++    lv_display_remove_event_cb_with_user_data(meter.disp,lw_art_meter_event,&meter);
++    meter.disp=NULL;
++    if (elapsed<500.0 || meter.overflow || meter.rendering || !meter.count) return false;
++    printf("FX_WINDOW elapsed_ms=%.3f cpu_ms=%.3f n=%u\n",elapsed,cpu,meter.count);
++    for (unsigned i=0;i<meter.count;++i) {
++        const lw_art_frame_t *f=meter.frames+i;
++        if (f->end<f->begin || !f->areas || !f->pixels) return false;
++        printf("FX_FRAME begin_ms=%.4f end_ms=%.4f areas=%u pixels=%u\n",f->begin,f->end,f->areas,f->pixels);
++    }
++    return true;
++}
++
++static bool lw_art_pair(const char *out, const char *label)
++{
++    /* Paired ablation: pause the test clock. Hide only this feature's
++     * local image; reset any lit streak to its original cool palette.
++     * Capture, restore, capture. No external image composition. */
++    lv_refr_now(NULL);
++    lv_obj_t *page=lv_obj_get_child(lw_v5_root(),0);
++    lv_obj_t *yard=page ? lv_obj_get_child(page,0) : NULL;
++    if (!yard || !lw_v51_courtyard_interactive() || !lw_v51_courtyard_ready()) return false;
++    const uint32_t fixed=lv_tick_get();
++    lv_obj_t *patch=NULL,*lit[22];
++    lv_color_t saved[22];
++    unsigned count=0,drop=0;
++    for (unsigned i=0;i<lv_obj_get_child_count(yard);++i) {
++        lv_obj_t *child=lv_obj_get_child(yard,(int)i);
++        if (lv_obj_check_type(child,&lv_image_class) && lv_obj_get_x(child)==700 &&
++            lv_obj_get_y(child)==436 && lv_obj_get_width(child)==128 && lv_obj_get_height(child)==112 &&
++            !lv_obj_has_flag(child,LV_OBJ_FLAG_HIDDEN)) {
++            if (patch) return false;
++            patch=child;
++        }
++        if (lv_obj_get_width(child)>2 || lv_obj_get_height(child)<11 || lv_obj_get_height(child)>17) continue;
++        const lv_color_t actual=lv_obj_get_style_bg_color(child,0);
++        if (!lv_obj_has_flag(child,LV_OBJ_FLAG_HIDDEN) &&
++            (lv_color_eq(actual,lv_color_hex(0xffeac1)) || lv_color_eq(actual,lv_color_hex(0xffcb8c)))) {
++            if (count>=22) return false;
++            lit[count]=child;
++            saved[count++]=actual;
++            lv_obj_set_style_bg_color(child,lv_color_hex(lv_color_eq(actual,lv_color_hex(0xffeac1)) ?
++                                      0xd9edff:0xaec8df),0);
++        }
++        ++drop;
++    }
++    if (patch) lv_obj_add_flag(patch,LV_OBJ_FLAG_HIDDEN);
++    char file[64];
++    snprintf(file,sizeof(file),"fx-%s-before",label);
++    screenshot(out,file);
++    if (patch) lv_obj_remove_flag(patch,LV_OBJ_FLAG_HIDDEN);
++    for (unsigned i=0;i<count;++i) lv_obj_set_style_bg_color(lit[i],saved[i],0);
++    snprintf(file,sizeof(file),"fx-%s-after",label);
++    screenshot(out,file);
++    printf("FX_PAIR label=%s tick=%u layer=%u warm=%u drops=%u stable=%u\n",
++           label,(unsigned)fixed,patch!=NULL,count,drop,fixed==lv_tick_get());
++    return !s_failures && fixed==lv_tick_get();
++}
++
+ int v51_host_yard_entry_test(const char *out)
+ {
++    const bool meter_on=getenv("LW_ART_BENCH")!=NULL;
++    const bool pair=getenv("LW_ART_PAIR")!=NULL;
++    const char *gap=getenv("LW_ART_STALL_MS");
++    bool stalled=false,reported=false;
+     const bool storm=getenv("LW_TEST_YARD_STORM_ENTRY")!=NULL;
+     const bool wet=storm || getenv("LW_TEST_YARD_WET_ENTRY")!=NULL;
+     const bool trace=getenv("LW_TEST_YARD_TRACE")!=NULL || getenv("LW_TEST_YARD_CANCEL_MIX")!=NULL;
+@@ -841,7 +949,15 @@ int v51_host_yard_entry_test(const char *out)
+         const uint32_t elapsed=lv_tick_get()-start_tick;
+         /* Optional test fixture only; never force quality in a real visit. */
+         if (quality) lw_environment_shared()->quality=(lw_env_quality_t)atoi(quality);
+-        if (paced>elapsed) v5_host_test_advance(paced-elapsed);
++        if (paced>elapsed) {
++            if (meter_on && gap && !stalled && visible>=0 && host_wall_ms()-meter.zero>165.0) {
++                const unsigned delay=(unsigned)atoi(gap);
++                if (delay>260u) return 94;
++                wait_for_asset_worker(delay);
++                lw_art_test_long_dispatch((uint32_t)(host_wall_ms()-start)-elapsed);
++                stalled=true;
++            } else v5_host_test_advance(paced-elapsed);
++        }
+         const double ms=host_wall_ms()-start;
+         if (plate<0 && lw_v51_courtyard_backdrop_ready()) plate=ms;
+         if (visible<0 && lw_v51_courtyard_interactive()) {
+@@ -855,7 +971,8 @@ int v51_host_yard_entry_test(const char *out)
+             printf("YARD_ENTRY warm=%d click_cache=%d\n",warm,lw_v51_test_yard_used_cold_cache());
+             if (expect_click_cache && (warm || !lw_v51_test_yard_used_cold_cache())) return 85;
+             if ((expect_warm && !warm) || (expect_cold && warm)) return 82;
+-            screenshot(out,"yard-first-frame");
++            if (meter_on) lw_art_meter_start();
++            else screenshot(out,"yard-first-frame");
+             if (slow && lw_v51_courtyard_ready()) return 77;
+             if (cancel) {
+                 tap_scene_nav();
+@@ -865,7 +982,11 @@ int v51_host_yard_entry_test(const char *out)
+                 return lw_v5_page()==LW_V5_HOME && !lw_v51_courtyard_ready() ? 0:79;
+             }
+         }
+-        if (visible>=0 && (trace || cancel_mix)) {
++        if (visible>=0 && meter_on && !reported && host_wall_ms()-meter.zero>=500.0) {
++            if (!lw_art_meter_finish() || (gap && !stalled)) return 95;
++            reported=true;
++        }
++        if (visible>=0 && !meter_on && (trace || cancel_mix)) {
+             const uint32_t age=lv_tick_elaps(first_tick);
+             if (age>=next_trace) {
+                 if (!yard_trace_frame(out,age)) return 87;
+@@ -887,7 +1008,8 @@ int v51_host_yard_entry_test(const char *out)
+         }
+         if (lw_v51_courtyard_ready()) {
+             if (motion<0) motion=ms;
+-            if (visible>=0 && (!trace || (ms-motion>=350.0 && ms-visible>=435.0))) break;
++            if (visible>=0 && (!meter_on || reported) &&
++                (!trace || (ms-motion>=350.0 && ms-visible>=435.0))) break;
+         }
+         wait_for_asset_worker(2);
+     }
+@@ -899,7 +1021,20 @@ int v51_host_yard_entry_test(const char *out)
+         screenshot(out,"yard-miss");
+         return 73;
+     }
+-    screenshot(out,"yard-ready");
++    if (meter_on && !reported) return 96;
++    if (pair) {
++        for (unsigned i=0;i<48u;++i) {
++            if (quality) lw_environment_shared()->quality=(lw_env_quality_t)atoi(quality);
++            v5_host_test_advance(15);
++        }
++        if (!lw_art_pair(out,"a")) return 97;
++        for (unsigned i=0;i<19;++i) {
++            if (quality) lw_environment_shared()->quality=(lw_env_quality_t)atoi(quality);
++            v5_host_test_advance(15);
++        }
++        if (!lw_art_pair(out,"b")) return 98;
++    }
++    if (!meter_on) screenshot(out,"yard-ready");
+     const bool night=lw_v51_courtyard_is_night();
+     tap(782,70);
+     if (lw_v51_courtyard_is_night()==night) return 74;

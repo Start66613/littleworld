@@ -1,0 +1,82 @@
+diff --git a/firmware/components/lw_ui/src/lw_v6_food_motion.inc b/firmware/components/lw_ui/src/lw_v6_food_motion.inc
+index 2384f19..32cb223 100644
+--- a/firmware/components/lw_ui/src/lw_v6_food_motion.inc
++++ b/firmware/components/lw_ui/src/lw_v6_food_motion.inc
+@@ -223,12 +223,77 @@ static void tray_tick(lv_timer_t *timer)
+     tray_stop();
+ }
+ 
++/* Waiting for the existing SERVE command. Two small bowls share one
++ * transparent 40x22 slot at the back counter. No extra object or clock. */
++static void tray_waiting(const lw_v6_room_lighting_t *light, bool soup)
++{
++    static const char cup[] =
++        "....CFFFFFFFC...."
++        "..CFFEEDDDEEFFC.."
++        ".CFEEEEEEEEEEEFC."
++        "BFEEDDDDDDDDEEFEB"
++        "BFEEDDDDDDDDEEFEB"
++        ".BFFFFFFFFFFFFEB."
++        ".BGEFFEGIJGEFEDB."
++        "..BGHEFJJHEFECB.."
++        "...CEEHHEFEEBC..."
++        "....BCDEDCBBBAA.."
++        ".....BBCCBBAAAA.."
++        "......AAAAAAA....";
++    static const char filling[2][13 * 5 + 1] = {
++        "...NQRROQRN.."
++        "..NRQPOPQPNR."
++        ".QQPJQRFHQPPQ"
++        "..OQQNOPQOQP."
++        "....OOQOPO...",
++        "...NMSSMNM..."
++        "..TJSNNKTIMT."
++        ".TIGHSTKKEHSK"
++        "..KSJTKHSSTM."
++        "....KKJMKK..."
++    };
++    _Static_assert(sizeof(cup) == 17u * 12u + 1u, "counter bowl shape");
++    uint8_t *p = meal_begin(0, 40, 22);
++    uint16_t colors[sizeof(meal_palette) / sizeof(meal_palette[0])];
++    const unsigned gain = meal_gain(light);
++    for (unsigned i = 0; i < sizeof(colors) / sizeof(colors[0]); ++i)
++        colors[i] = meal_color(meal_palette[i], gain);
++
++    /* Warm bentwood rim, raised handles, one narrow contact shadow. */
++    for (int x = 0; x < 40; ++x) {
++        int edge = x < 20 ? x : 39 - x;
++        if (edge >= 2) {
++            tray_mark(p, x, 20, colors[0], 108);
++            tray_mark(p, x, 19, colors['B'-'A'], 255);
++        }
++        tray_mark(p, x, 18, colors[(edge < 2 ? 'B' : 'V')-'A'], 255);
++        tray_mark(p, x, 17, colors[(edge < 2 ? 'B' : 'W')-'A'], 255);
++        tray_mark(p, x, 16, colors['C'-'A'], 255);
++        tray_mark(p, x, 15, colors['U'-'A'], 255);
++        if (edge < 4) tray_mark(p, x, 14, colors['B'-'A'], 255);
++    }
++    for (int side = 0; side < 2; ++side) {
++        for (int y = 0; y < 12; ++y) for (int x = 0; x < 17; ++x) {
++            char c = cup[y * 17 + x];
++            if (x >= 2 && x <= 14 && y >= 1 && y <= 5) {
++                int tx = side ? 14 - x : x - 2;
++                char top = filling[soup ? 1 : 0][(y - 1) * 13 + tx];
++                if (top != '.') c = top;
++            }
++            if (c != '.') tray_mark(p, 2 + 19 * side + x, 5 + side + y, colors[c - 'A'], c == 'A' ? 92 : 255);
++        }
++    }
++    meal_show(0, 517, 294);
++}
++
+ static void tray_receive(const lw_v6_kitchen_t *s)
+ {
+     if (!s) {
+         tray_dispose();
+         return;
+     }
++    if (s->phase == LW_V6_KITCHEN_READY)
++        tray_waiting(&fixtures.light, s->recipe == LW_V6_KITCHEN_SOUP);
+     unsigned next = TRAY_STILL, seats = 0;
+     if (tray.seen) {
+         if (s->phase == LW_V6_KITCHEN_PREPARED && tray.phase == LW_V6_KITCHEN_EMPTY)

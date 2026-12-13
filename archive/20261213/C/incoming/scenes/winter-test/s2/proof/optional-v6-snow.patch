@@ -1,0 +1,135 @@
+diff --git a/firmware/components/lw_ui/src/lw_v51_courtyard.c b/firmware/components/lw_ui/src/lw_v51_courtyard.c
+index e1e8d96..56a2006 100644
+--- a/firmware/components/lw_ui/src/lw_v51_courtyard.c
++++ b/firmware/components/lw_ui/src/lw_v51_courtyard.c
+@@ -1000,7 +1000,9 @@ static void refresh_backdrop(bool night)
+         court.nap_legacy_plate = false;
+     court.weather_pending = false;
+     const bool independent=lw_v6_active();
+-    const lv_image_dsc_t *weather = independent || court.nap_legacy_plate ? NULL : snow ?
++    const lv_image_dsc_t *weather = independent ?
++        (snow ? lw_v52_weather_art_bench_snow(night) : NULL) :
++        court.nap_legacy_plate ? NULL : snow ?
+         lw_v52_weather_art_snow(true, night, &court.weather_pending) :
+         lw_v52_weather_art_yard(art, night, &court.weather_pending);
+     /* Overlap the exact weather read with the base/motion load. Don't bind
+diff --git a/firmware/components/lw_ui/src/lw_v52_weather_art.c b/firmware/components/lw_ui/src/lw_v52_weather_art.c
+index a6e0364..f164689 100644
+--- a/firmware/components/lw_ui/src/lw_v52_weather_art.c
++++ b/firmware/components/lw_ui/src/lw_v52_weather_art.c
+@@ -25,7 +25,7 @@ static struct {
+     char pending[80];
+     uint32_t requested;
+     unsigned attempts;
+-    bool index_requested, index_valid;
++    bool index_requested, index_valid, rejected_bench[2];
+     uint32_t wet_crc[WET_RECORDS];
+     lw_v52_wet_layout_t wet_layout[WET_RECORDS];
+ } art;
+@@ -73,6 +73,7 @@ void lw_v52_weather_art_clear(void)
+     art.pending[0] = '\0';
+     art.attempts = 0;
+     art.index_requested = art.index_valid = false;
++    art.rejected_bench[0] = art.rejected_bench[1] = false;
+ }
+ 
+ void lw_v52_weather_art_stop(void)
+@@ -134,16 +135,22 @@ bool lw_v52_weather_art_wet_layout(const lv_image_dsc_t *image, lw_v52_wet_layou
+ }
+ 
+ static const lv_image_dsc_t *get_weather_art(bool courtyard, lw_env_art_t weather, bool night,
+-                                             bool winter, bool *loading)
++                                             bool winter, bool empty_bench, bool *loading)
+ {
+     if (loading != NULL) *loading = false;
+     static const char *const names[] = {"clear", "cloudy", "overcast", "rain", "storm"};
+     if (!art.attached || !art.cache || (!winter && (weather <= LW_ENV_ART_CLEAR || weather > LW_ENV_ART_STORM))) return NULL;
++    /* The worker publishes a CRC with the borrowed bytes. Never select
++     * the similarly named portrait plate for independent actors, and do
++     * not CRC a 1.2 MiB image on the UI thread. */
++    static const uint32_t bench_crc[2] = {0xc17ccf67u, 0x03afc63cu};
++    if (empty_bench && (!winter || !courtyard || art.rejected_bench[night])) return NULL;
+     const bool wet_yard = courtyard && !winter && weather >= LW_ENV_ART_RAIN;
++    const bool need_crc = wet_yard || empty_bench;
+     if (wet_yard) poll_wet_index(art.cache);
+     char name[80];
+     snprintf(name, sizeof(name), "weather/%s-%s-%s.lwr", courtyard ? "courtyard" : "room",
+-             winter ? "snow" : names[weather], night ? "night" : "day");
++             empty_bench ? "bench-snow" : winter ? "snow" : names[weather], night ? "night" : "day");
+     slot_t *free_slot = NULL;
+     for (unsigned i = 0; i < 2; ++i) {
+         slot_t *slot = &art.slots[i];
+@@ -159,17 +166,22 @@ static const lv_image_dsc_t *get_weather_art(bool courtyard, lw_env_art_t weathe
+         art.attempts = 0;
+     }
+     uint32_t crc = 0;
+-    const uint8_t *file = wet_yard ? lw_file_cache_borrow_ready_crc(art.cache, name, 0, FILE_BYTES, &crc)
++    const uint8_t *file = need_crc ? lw_file_cache_borrow_ready_crc(art.cache, name, 0, FILE_BYTES, &crc)
+                                   : lw_file_cache_borrow_ready(art.cache, name, 0, FILE_BYTES);
+     const bool outstanding = art.attempts != 0 && lw_file_cache_stats(art.cache).pending != 0;
+     bool pending = outstanding && art.attempts == 1;
+     if (!file && !outstanding && art.attempts != 0) {
+         /* No queue/worker activity means this attempt finished. Recheck
+          * after the idle snapshot: it may have published between locks. */
+-        file = wet_yard ? lw_file_cache_borrow_ready_crc(art.cache, name, 0, FILE_BYTES, &crc)
++        file = need_crc ? lw_file_cache_borrow_ready_crc(art.cache, name, 0, FILE_BYTES, &crc)
+                         : lw_file_cache_borrow_ready(art.cache, name, 0, FILE_BYTES);
+     }
+     if (file != NULL) {
++        if (empty_bench && crc != bench_crc[night]) {
++            art.rejected_bench[night] = true;
++            lw_file_cache_unborrow(art.cache, file);
++            return NULL;
++        }
+         if (memcmp(file, "LWSR0001", 8) != 0 || file[8] + file[9] * 256u != WIDTH ||
+             file[10] + file[11] * 256u != HEIGHT) {
+             lw_file_cache_unborrow(art.cache, file);
+@@ -183,7 +195,7 @@ static const lv_image_dsc_t *get_weather_art(bool courtyard, lw_env_art_t weathe
+         return &free_slot->image;
+     }
+     if (!outstanding && art.attempts < 2 && (art.attempts == 0 || lv_tick_elaps(art.requested) >= 3000)) {
+-        if (wet_yard ? lw_file_cache_prefetch_crc(art.cache, name, 0, FILE_BYTES)
++        if (need_crc ? lw_file_cache_prefetch_crc(art.cache, name, 0, FILE_BYTES)
+                     : lw_file_cache_prefetch(art.cache, name, 0, FILE_BYTES)) {
+             art.requested = lv_tick_get();
+             ++art.attempts;
+@@ -199,17 +211,23 @@ static const lv_image_dsc_t *get_weather_art(bool courtyard, lw_env_art_t weathe
+ 
+ const lv_image_dsc_t *lw_v52_weather_art_yard(lw_env_art_t weather, bool night, bool *loading)
+ {
+-    return get_weather_art(true, weather, night, false, loading);
++    return get_weather_art(true, weather, night, false, false, loading);
+ }
+ 
+ const lv_image_dsc_t *lw_v52_weather_art_room(lw_env_art_t weather, bool night, bool *loading)
+ {
+-    return get_weather_art(false, weather, night, false, loading);
++    return get_weather_art(false, weather, night, false, false, loading);
+ }
+ 
+ const lv_image_dsc_t *lw_v52_weather_art_snow(bool courtyard, bool night, bool *loading)
+ {
+-    return get_weather_art(courtyard, LW_ENV_ART_OVERCAST, night, true, loading);
++    return get_weather_art(courtyard, LW_ENV_ART_OVERCAST, night, true, false, loading);
++}
++
++const lv_image_dsc_t *lw_v52_weather_art_bench_snow(bool night)
++{
++    /* Keep showing the matching V6 clear plate while loading or if absent. */
++    return get_weather_art(true, LW_ENV_ART_OVERCAST, night, true, true, NULL);
+ }
+ 
+ bool lw_v52_weather_art_is_snow(const lv_image_dsc_t *image)
+diff --git a/firmware/components/lw_ui/src/lw_v52_weather_art.h b/firmware/components/lw_ui/src/lw_v52_weather_art.h
+index 485e708..0044beb 100644
+--- a/firmware/components/lw_ui/src/lw_v52_weather_art.h
++++ b/firmware/components/lw_ui/src/lw_v52_weather_art.h
+@@ -19,6 +19,8 @@ const lv_image_dsc_t *lw_v52_weather_art_yard(lw_env_art_t weather, bool night,
+ /* While a room plate is queued/retrying, its cache must not be churned by old effects. */
+ const lv_image_dsc_t *lw_v52_weather_art_room(lw_env_art_t weather, bool night, bool *loading);
+ const lv_image_dsc_t *lw_v52_weather_art_snow(bool courtyard, bool night, bool *loading);
++/* CRC-pinned, optional empty-bench snow art. Never blocks the dry fallback. */
++const lv_image_dsc_t *lw_v52_weather_art_bench_snow(bool night);
+ bool lw_v52_weather_art_is_snow(const lv_image_dsc_t *image);
+ bool lw_v52_weather_art_is_loaded(const lv_image_dsc_t *image);
+ lw_file_cache_t *lw_v52_weather_art_cache(void);

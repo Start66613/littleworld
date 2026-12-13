@@ -1,0 +1,1169 @@
+diff --git a/tools/scene_atelier/README.md b/tools/scene_atelier/README.md
+new file mode 100644
+index 0000000..4f739b9
+--- /dev/null
++++ b/tools/scene_atelier/README.md
+@@ -0,0 +1,28 @@
++# 茶花小屋 · 场景像素层 07
++
++只在电脑上合成独立的审阅副本。不是卡镜像，不可把整个目录复制到 TF。以 `cbd2de3ccc009bdea6ffb3c06df486e7ba06bd86` 的资源读取契约为准，固定 1024×600、16 字节头、RGB565 小端、1:1 像素。Python 3.10+，依赖 Pillow、NumPy。
++
++```sh
++# 输入必须是已有的本地「美术副本」；输出目录必须不存在且位于输入之外。
++python -B tools/scene_atelier/stage.py ART_SOURCE NEW_OVERLAY
++python -B tools/scene_atelier/verify.py ART_SOURCE NEW_OVERLAY
++```
++
++- **客厅**：抱枕的茶花、针脚和叶片沿用到毛毯、地毯、花壶；边桌是一封压着书签的信，书脊烫金疏密不同。保留中央视线和活动区域。
++- **庭院**：拱顶藤蔓、小花与同一花种的木栅挂环；石缝草、落瓣与陶盆釉。雨天挂环压低亮边。只改实际落笔的像素，新笔触从底图局部取环境色，不给整张底图套滤镜。
++- 仅匹配 reviewed.json 的已核对底图及 wet-layout.bin。现有位置、窗扇、坐姿、窝、壁灯与主要动画范围逐像素回归。未重制原始法线，未改变贴图尺寸、采样坐标和运行时分配。单个同名资源替换 0 字节增量；scene-art.json 仅作审阅清单。
++- 雨/雷雨四张需与同一生成批次的 40 字节 wet-layout.bin 一起测试，保留原宠物布局位。不是把资源直接替换进正式介质：正式构建还需重建完整资产清单。删除审阅副本即可回退，源文件无改动。
++- 07 范围是 21 张公共兼容底图、2 张 V6 原生空椅底图和 3 张 LRM1 原生厨房图。仅在本地用已核对的原始空椅图生成；原始图不进补丁。雪景和卧室不在此批。厨房桌面竹编垫、茶花桌旗、烤箱巾和冰箱便笺在同一昼/昏/夜坐标；桌旗按遮挡蒙版收边到 489 行以内，餐具不烘进底图。LRM1 每次重算载荷 CRC。两个内置校验的休息椅复合版也刻意不动。未知 SHA、错误长度、旧输出目录、索引不一致均中止。
++
++### 公开资源回放
++
++公开 V5.2 兼容夹具缺三张基础客厅图时，为前两条命令加 `--public-fallback dist/littleworld-v4-sd/littleworld`。仅当确为已核验的 104 项公开资源夹具时，下面的工具才会组合一份离线可运行的演示副本：
++
++```sh
++python -B tools/scene_atelier/public_demo.py tools PUBLIC_FIXTURE NEW_OVERLAY NEW_DEMO
++python -B tools/package_v52_weather.py --verify NEW_DEMO
++python -B tests/verify_home_fixture.py HOST_EXE NEW_DEMO OUT_HOME
++HOST_EXE --weather-test NEW_DEMO OUT_WEATHER
++```
++
++公开测试相框紫色色块是无私人照片的测试占位，不是交付场景的一部分；两侧抓图均为 LVGL 宿主真实帧，BMP 无损转 PNG。角色有动画，个别非同相帧不能当成底图差分。此回放只说明公开兼容路径；原生 V6 另用本地 --life-check 佐证，不可替代板上验收。
+diff --git a/tools/scene_atelier/brushes.py b/tools/scene_atelier/brushes.py
+new file mode 100644
+index 0000000..3207dec
+--- /dev/null
++++ b/tools/scene_atelier/brushes.py
+@@ -0,0 +1,92 @@
++"""Integer-pixel brushes. Drawing colors are chosen for the sunny reference.
++No import of game data, resampling of artwork, or runtime work.
++"""
++from math import sin, cos, pi, atan2, hypot
++from PIL import Image, ImageDraw
++
++SIZE = (1024, 600)
++
++
++def dye(value, opacity=255):
++    if isinstance(value, str):
++        value = bytes.fromhex(value.lstrip("#"))
++    return (*value[:3], opacity)
++
++
++def mix(a, b, t):
++    return tuple(round(x * (1-t) + y*t) for x, y in zip(dye(a), dye(b)))[:3]
++
++
++def shifted(nodes, dx, dy):
++    return [(round(x+dx), round(y+dy)) for x, y in nodes]
++
++
++class Layer:
++    def __init__(self):
++        self.image = Image.new("RGBA", SIZE)
++        self.d = ImageDraw.Draw(self.image)
++
++    def dot(self, x, y, color, a=255):
++        self.d.point((round(x),round(y)),dye(color,a))
++
++    def line(self, nodes, color, a=255, w=1):
++        self.d.line(shifted(nodes,0,0),dye(color,a),width=w)
++
++    def fill(self, nodes, color, a=255):
++        self.d.polygon(shifted(nodes,0,0),dye(color,a))
++
++    def flat(self,x,y,width,height,color,a=255):
++        x,y=round(x),round(y)
++        self.d.rectangle((x,y,x+width-1,y+height-1),dye(color,a))
++
++    def oval(self,x,y,rx,ry,color,a=255):
++        self.d.ellipse((round(x-rx),round(y-ry),round(x+rx),round(y+ry)),dye(color,a))
++
++    def merge(self, other):
++        self.image.alpha_composite(other.image)
++
++    def shade(self, dx, dy, color, amount):
++        # Deliberately stepped, broken contact shadow: no airbrush edge.
++        out = Layer()
++        shadow = Image.new("RGBA", SIZE, dye(color))
++        shadow.putalpha(self.image.getchannel("A").point(lambda x: x*amount//255))
++        out.image.alpha_composite(shadow, dest=(dx,dy))
++        return out
++
++
++def leaf(layer, start, end, width, colors, turn=1, a=255):
++    """Two unequal facets, off-centre vein, tuft at the tip."""
++    x,y=start; u,v=end; dx=u-x; dy=v-y; s=max(1,hypot(dx,dy))
++    w=turn*width/s
++    def p(t,h): return x+dx*t-dy*w*h, y+dy*t+dx*w*h
++    outline=[start,p(.18,-.58),p(.5,-.87),p(.77,-.53),end,
++             p(.8,.35),p(.66,.83),p(.37,1),p(.15,.76)]
++    edge,body,lit,vein=colors
++    layer.fill(outline,edge,a)
++    if width >= 2:
++        layer.fill([p(.08,.03),p(.31,.7),p(.54,.65),p(.81,.27),p(.93,.04),
++                    p(.56,-.09),p(.32,-.02)],body,a)
++    layer.fill([p(.08,.03),p(.23,-.46),p(.5,-.63),p(.83,-.27),
++                p(.89,0),p(.5,.07)],lit,a)
++    if width>=3:
++        layer.line([p(.02,.06),p(.35,.13),p(.77,.02)],vein,a)
++        if width>=5: layer.line([p(.46,0),p(.64,-.45)],vein,a*3//4)
++
++
++def bloom(layer, x, y, r, colors, petals=6, theta=0, squash=.9, a=255):
++    """Small garden asters / embroidered florets, with gold and russet eyes."""
++    base, fold, lit, heart, gold=colors
++    for i in range(petals):
++        angle=theta+2*pi*i/petals
++        xx,yy=cos(angle),sin(angle)
++        radius=r*(1.03 if i%3==1 else .92 if i%3==0 else 1)
++        def p(t,h): return x+(xx*t-yy*h)*radius,y+(yy*t+xx*h)*radius*squash
++        points=[p(.15,.06),p(.46,-.22),p(.78,-.24),p(1,-.12),
++                p(.98,.13),p(.76,.24),p(.55,.22)]
++        layer.fill(shifted(points,0,1),base,a)
++        layer.fill(points,fold,a)
++        layer.line([p(.4,-.07),p(.73,-.14),p(.94,-.04)],lit,a,w=2 if r>9 else 1)
++        if r>=8: layer.dot(*p(.58,.11),base,a)
++    layer.oval(x,y+.4,max(1,r*.26),max(1,r*.22*squash),heart,a)
++    if r>=6: layer.flat(x-r*.16,y-r*.12,round(r*.32),2,gold,a)
++    else: layer.dot(x,y,gold,a)
+diff --git a/tools/scene_atelier/garden.py b/tools/scene_atelier/garden.py
+new file mode 100644
+index 0000000..6aff7ea
+--- /dev/null
++++ b/tools/scene_atelier/garden.py
+@@ -0,0 +1,208 @@
++"""The courtyard's paperwhite / rose garden; 1px seams, 3–8px blossoms.
++The moving ivy and hydrangea tiles are left clear. No bench, eye or paw
++overpaint: same geometry on the empty V6 bench and the compatibility pair.
++"""
++from random import Random
++from math import sin,cos,pi
++from brushes import Layer, leaf,bloom,shifted,mix
++
++LEAF=("544f28","7a812b","a9a846","d5c361")
++IVY=("3e4329","5c6c2d","88963c","abb048")
++SUN=("736228","a39d40","c8c452","e7d177")
++CREAM=("ba7445","ffe7b7","fff8de","ba652e","ffb837")
++ROSE=("91463e","e98378","ffc1a4","af4936","f3ac4c")
++PALE=("af5e53","ef9e83","ffd7b0","9f542f","fed071")
++
++
++def ivy(art, origin, tip, radius, colors, flip):
++    """Climbing ivy's three asymmetric lobes and a Y-vein, not a copied stamp."""
++    x,y=origin;dx=tip[0]-x;dy=tip[1]-y
++    length=max(1,(dx*dx+dy*dy)**.5)
++    width=radius*flip/length
++    def p(u,v):
++        return x+u*dx-v*dy*width, y+u*dy+v*dx*width
++    dark,mid,sun,gold=colors
++    if radius<=4:
++        leaf(art,origin,tip,radius,colors,flip)
++        return
++    shape=[origin,p(-.04,-.32),p(.02,-.77),p(.2,-1.12),p(.32,-1.26),
++           p(.36,-.98),p(.51,-1.1),p(.57,-.6),p(.7,-.58),p(.86,-.18),tip,
++           p(.79,.4),p(.65,.53),p(.66,.85),p(.49,.87),p(.42,1.1),p(.29,1.0),
++           p(.14,1.15),p(.03,.82),p(-.09,.46),p(.06,.24)]
++    art.fill(shape,dark)
++    art.fill([p(.12,.07),p(.05,.53),p(.16,.94),p(.34,.81),p(.5,.71),
++              p(.7,.36),p(.81,.11),p(.52,-.16),p(.24,-.04)],mid)
++    art.fill([p(.05,-.43),p(.2,-.87),p(.35,-.89),p(.43,-.73),
++              p(.56,-.41),p(.73,-.27),p(.82,.02),p(.55,.13),p(.24,.01)],sun)
++    art.line([p(.06,.03),p(.32,.09),p(.61,.06),p(.79,.01)],gold,213)
++    art.line([p(.25,.07),p(.35,.46),p(.46,.74)],sun,208)
++    art.line([p(.27,-.04),p(.31,-.31),p(.31,-.66)],mid,211)
++    art.dot(*p(.44,-.6),gold)
++    art.dot(*p(.23,-.64),gold)
++    art.dot(*p(.65,.28),mix(dark,mid,.55))
++    art.dot(*p(.49,.56),mid)
++
++
++def garland(wet,night):
++    art=Layer()
++    # East-side stems span between existing leaves. The wet umbrella passes
++    # below (x=543,y=29), not through a trailing spray.
++    shoots=[
++        [(485,13),(509,8),(528,9),(552,5),(582,9),(593,8),(619,15),(645,10),(671,2),(701,-4)],
++        [(684,-3),(704,8),(710,16),(719,28),(731,35),(726,49),(716,60),(719,72)],
++        [(706,11),(700,22),(701,39),(697,51),(687,57)],
++        [(682,1),(662,12),(655,25),(651,32)],
++        [(625,12),(617,22),(615,27)],
++        [(526,5),(510,18),(497,21),(483,34)],
++    ]
++    if wet:
++        shoots[0]=[(485,13),(507,9),(522,7),(547,3),(579,6),(600,9),(620,11),(645,10),(671,2),(701,-4)]
++    for i,branch in enumerate(shoots):
++        art.line(shifted(branch,0,2),"673e29",221,3 if i<2 else 1)
++        art.line(branch,"8a7739",244,w=3 if i<2 else 2)
++        art.line(shifted(branch,0,-1),"c2a256",188)
++    # Three interwoven lofts. The farthest leaves are mostly in eave shade.
++    for j,(x,y,u,v,w) in enumerate(((505,4,503,27,9),(511,3,536,11,10),(532,6,553,18,8),
++                (554,-4,548,13,9),(568,0,590,11,7),(608,-2,625,16,10),
++                (645,-6,670,12,9),(686,-5,678,16,9),(705,4,689,20,8),
++                (694,0,711,19,8),(707,-1,728,5,7),(710,19,699,32,6),
++                (730,34,719,46,6),(641,12,630,28,7),(675,-2,654,15,7))):
++        ivy(art,(x,y),(u,v),w,IVY if j%3 else LEAF,(-1)**j)
++    for i,(x,y,u,v,w,palette) in enumerate((
++        (500,10,483,18,6,IVY),(510,10,522,23,6,LEAF),(525,8,536,-5,6,IVY),
++        (532,8,526,19,4,SUN),(556,5,564,17,6,IVY),(567,8,571,-7,7,LEAF),
++        (581,8,575,20,4,IVY),(595,8,608,-8,7,LEAF),(598,10,613,18,7,IVY),
++        (614,12,630,0,7,SUN),(622,14,640,21,6,LEAF),(638,12,644,-2,6,IVY),
++        (653,8,667,24,7,SUN),(656,15,642,27,6,LEAF),(654,22,667,35,6,IVY),
++        (650,31,651,47,5,SUN),(645,26,636,34,4,IVY),(673,2,686,16,7,IVY),
++        (680,4,674,18,5,LEAF),(699,6,715,-4,6,SUN),(705,11,723,11,7,IVY),
++        (710,20,727,26,6,LEAF),(717,24,712,39,7,SUN),(726,34,742,33,5,LEAF),
++        (730,37,743,51,7,IVY),(727,45,712,50,6,LEAF),(725,50,731,66,6,IVY),
++        (719,56,705,67,6,SUN),(716,61,718,78,5,LEAF),(705,10,691,26,6,LEAF),
++        (700,24,691,39,5,IVY),(698,41,707,54,5,SUN),(697,48,683,50,5,LEAF),
++        (689,55,685,66,4,IVY),(616,19,608,28,4,LEAF),(617,22,622,35,4,SUN),
++        (502,17,508,30,5,LEAF),(497,22,486,29,4,SUN),(492,25,497,42,6,IVY),
++        (485,31,472,38,5,LEAF),(486,35,483,45,4,IVY))):
++        if wet and (488<x<611 and v>18): continue
++        ivy(art,(x,y),(u,v),w,palette,(-1)**i)
++        if wet and i%4==0:
++            art.dot(u,v+1,"efebbc",195)
++    for j,(x,y,r,c) in enumerate(((496,15,7,CREAM),(521,5,5,ROSE),(577,10,6,CREAM),
++                 (602,10,4,PALE),(640,16,8,CREAM),(649,25,5,PALE),(679,3,7,CREAM),
++                 (703,18,9,CREAM),(717,27,5,ROSE),(728,42,6,CREAM),(691,49,5,ROSE))):
++        bloom(art,x,y,r,c,6+(j%2),j*.5,.9)
++    # Shadow throw follows the wall lamp when it is the only direct light.
++    dx,dy=(-5,4) if night else (-6,9)
++    shaded=art.shade(dx,dy,"7f3924",36 if wet else 68)
++    shaded.merge(art)
++    return shaded
++
++
++def wreath(wet):
++    # A bent grapevine wreath tied to the back fence. Twine hangs from a
++    # real slat. Ellipse follows the slightly right-turned gate plane.
++    wreath=Layer()
++    def xy(theta,delta=0):
++        a=theta*pi/180
++        return 960+cos(a)*(17+delta),265+sin(a)*(22+delta)-cos(a)*2
++    wreath.line([(948,246),(961,222),(973,248)],"4c392c",230,w=2)
++    wreath.line([(950,244),(961,222),(972,246)],"d79c61")
++    wreath.oval(961,223,2,2,"49352b")
++    wreath.flat(960,222,2,1,"e2b773")
++    for i in range(5):
++        branch=[xy(a,1.3*sin(i*1.3+a*.08)+i*.7-2) for a in range(0,361,5)]
++        wreath.line(branch,("69432d","684835","b9844a","82602c","bb8144")[i],255,1 if i else 3)
++    for i,t in enumerate([122,136,155,168,180,187,195,207,215,234,249,254,267,278,293,315,337,351,1,19,32,47,60,73]):
++        x,y=xy(t)
++        u,v=xy(t-20 if 5<i<11 else t+21,(-1)**i*(7+i%3))
++        leaf(wreath,(x,y),(u,v),3.8,[IVY,LEAF,SUN,IVY][i%4],(-1)**i)
++    for rank,(t,r,hue,offset) in enumerate([(153,5,PALE,1),(174,7,CREAM,-1),
++                (193,5,ROSE,3),(215,4,CREAM,2),(49,6,CREAM,1),(30,4,PALE,0),(297,4,ROSE,0)]):
++        bloom(wreath,*xy(t,offset),r,hue,6,.35*rank,.88)
++    for t in (22,36,82,104,127,225,240,263,315):
++        x,y=xy(t,-2)
++        wreath.oval(x,y,1.4,1.5,"9e483c",226)
++        wreath.dot(x,y-1,"ffd68d",223)
++    # Weathered bow and forked tails.
++    wreath.fill([(956,287),(953,297),(949,303),(956,301),(958,306),(961,290),
++                 (968,300),(970,296),(974,297),(964,285)],"72433b")
++    wreath.fill([(957,285),(953,298),(955,297),(957,302),(960,287),
++                 (966,297),(968,294),(971,296),(963,286)],"ac5047")
++    wreath.line([(959,286),(955,296)],"ed9272")
++    wreath.fill([(960,285),(950,279),(948,281),(949,287),(954,289),(968,280),
++                  (971,282),(970,286),(964,287)],"843831")
++    wreath.line([(960,285),(952,281),(949,282),(950,286)],"e78a62",255,w=2)
++    wreath.line([(961,284),(968,280),(970,282)],"e78a62",255,w=2)
++    wreath.flat(958,283,5,5,"873f35")
++    wreath.flat(959,284,3,3,"d06a4f")
++    shade=wreath.shade(2,3,"694431",106 if not wet else 59)
++    shade.merge(wreath)
++    tied=Layer()
++    # Hang from the adjacent slat, beyond all alpha of the 244x219 flower loop.
++    tied.image.alpha_composite(shade.image,dest=(14,0))
++    return tied
++
++
++def cobbles(wet):
++    out=Layer(); sprigs=Layer()
++    # Small plants confined to hand-picked mortar joints. The centre of the
++    # walkway and fixed puddle receivers have no new occluder silhouettes.
++    clumps=[(208,421,9),(224,426,7),(265,452,7),(327,454,5),(371,462,8),
++            (309,503,10),(332,500,7),(397,530,8),(415,515,4),(477,559,9),
++            (625,550,8),(644,560,5),(706,566,9),(779,482,8),(811,499,6),
++            (830,533,10),(845,519,8),(703,453,5),(591,456,5)]
++    if wet:
++        clumps=[(204,423,6),(227,426,5),(266,454,5),(355,460,6),(307,499,5),
++                (334,498,8),(410,517,5),(473,559,6),(625,551,5),(646,559,6),
++                (696,570,5),(836,531,7),(848,522,8)]
++    rng=Random(51697)
++    for j,(x,y,s) in enumerate(clumps):
++        for i in range(3+s//3):
++            ang=(rng.random()-.5)*2.8
++            xx=x+round(rng.uniform(-s*.8,s*.8));yy=y+rng.choice([0,1,0,-1])
++            f=s*rng.uniform(.51,1.45)
++            u=xx+sin(ang)*f;v=yy-cos(ang)*f
++            leaf(sprigs,(xx,yy),(u,v),max(1,f/4),rng.choice((IVY,SUN,LEAF)),(-1)**i,218)
++            if i==2 and j%3==0:
++                bloom(sprigs,u,v-2,3 if j>2 else 2.4,CREAM,5,j,.82,239)
++        for i in range(9):
++            xx=x+rng.randint(-14,14);yy=y+rng.randint(-1,2)
++            sprigs.flat(xx,yy,rng.randint(1,3),1,rng.choice(("9f9a4b","ac9247","ceb151")),179)
++    out.merge(sprigs.shade(2,1,"75432f",115))
++    out.merge(sprigs)
++    # Asymmetrically scattered petals near each planter, with a curled dark
++    # side and a low contact shadow. Wet petals lie flat and catch less light.
++    for i,(x,y,s) in enumerate(((202,399,3),(216,407,3),(230,410,2),(278,419,3),
++            (286,417,2),(314,445,4),(307,451,2),(248,464,3),(360,481,4),
++            (345,484,2),(371,509,4),(468,504,3),(453,524,2),(482,538,4),
++            (540,482,4),(522,566,3),(727,431,2),(748,426,3),(754,427,2),
++            (779,441,3),(836,418,3),(841,423,2),(806,470,4),(795,464,3),
++            (759,521,3),(746,518,4),(701,537,2),(694,538,3),(686,543,2))):
++        if wet and (i%3==0 or (x>485 and y>445)): continue
++        shape=[(x-s,y),(x-s+1,y-1),(x+1,y-1),(x+s,y-2),(x+s-1,y),(x,y+1)]
++        if i%2: shape=[(2*x-u,v) for u,v in shape]
++        out.fill(shifted(shape,1,2),"6e432e",125)
++        out.fill(shape,"c76c61" if i%3 else "db926f",187 if wet else 227)
++        out.line([shape[1],shape[2],shape[3]],"ffb8a0" if i%3 else "ffedc3",203 if wet else 247)
++        out.dot(x,y,"ffe6c0",212)
++    return out
++
++
++def pots():
++    p=Layer()
++    # The left and right pots share the same pair of incised glaze marks.
++    for x,y in ((79,374),):
++        # Right pot is under the animated hydrangea tile, so leave it alone.
++        for dy,hue,a in [(0,"7b3a2b",126),(2,"ffc079",144),(9,"8e4c35",147)]:
++            p.line([(x-29,y-3+dy),(x-16,y-1+dy),(x,y+dy),(x+19,y-2+dy),
++                    (x+31,y-4+dy)],hue,a)
++        for i in range(-3,4):
++            u=x+i*8;v=y+4-round((i/3)**2*2)
++            p.fill([(u-3,v),(u,v-2),(u+3,v),(u,v+2)],"f7bd7b",175)
++            p.dot(u,v,"9d452d",212)
++    return p
++
++
++def layers(wet=False,night=False):
++    return {'rose-arch':garland(wet,night), 'grapevine':wreath(wet),
++            'stone-garden':cobbles(wet), 'terracotta':pots()}
+diff --git a/tools/scene_atelier/home.py b/tools/scene_atelier/home.py
+new file mode 100644
+index 0000000..ec3d739
+--- /dev/null
++++ b/tools/scene_atelier/home.py
+@@ -0,0 +1,195 @@
++"""Rose-garden living room. All coordinates are original 1024x600 pixels."""
++from math import pi,sin,cos,atan2
++from random import Random
++from brushes import Layer, leaf, bloom, shifted, mix
++
++SAGE=("7c7456","98a06f","b7b37b","c6ba83")
++PINK=("b96762","dc8680","fac6a4","a55c49","f5bd69")
++PEARL=("ca896d","fff0cc","fffbe1","b87140","ffc576")
++CORAL=("994c54","c45e66","f59889","854846","efa24c")
++
++
++def rug():
++    # Warp a narrow botanical braid round the pre-existing pile. Optical
++    # axis and perspective follow the rug; its centre is left open for pets.
++    r=Layer()
++    def coord(theta, radius=1):
++        a=theta*pi/180
++        return 510+229*cos(a)*radius, 473+62*sin(a)*radius+2*cos(a*2)
++    def stitch(theta, radial=0, dx=0):
++        # u,v in the local weave, not a generic rotated sticker.
++        x,y=coord(theta); t=theta*pi/180
++        return x-dx*sin(t)-radial*cos(t),y+.43*(dx*cos(t)-radial*sin(t))
++    for degree in (0,180):
++        for j in range(60):
++            phi=degree+3*j
++            x,y=coord(phi,1.066)
++            u,v=coord(phi+1.55,1.066)
++            r.line([(x,y),(u,v)],"c57a58",103)
++            r.line([(x,y+1),(u,v+1)],"ffebc6",159)
++    # Weave in alternating clusters; leave a break beneath each medallion.
++    for n in range(12):
++        phi=n*30
++        def stem(k):
++            return coord(phi+k,1+.042*sin((k-4)*pi/11))
++        branch=[stem(k*.5) for k in range(7,54)]
++        r.line(shifted(branch,0,1),"b0805d",129)
++        r.line(branch,"9e8864",165)
++        for i,k in enumerate((4,7,10,13,16,19,22,25)):
++            side=(-1 if i%2 else 1)
++            base=stem(k)
++            tip=stitch(phi+k,side*(13 if i%3 else 17),8 if i%3!=2 else 5)
++            hue=SAGE if i%3 else ("9f7950","ba9956","d2aa66","e8c786")
++            leaf(r,base,tip,2.5,hue,side,155)
++            if i in (1,5):
++                x,y=stitch(phi+k,-side*8,2)
++                r.oval(x,y,2,1,"bf6060",152)
++                r.dot(x,y,"f9b992",185)
++        if n in (0,3,6,9):
++            for s in (-1,1):
++                u,v=stitch(phi,13,13*s)
++                bloom(r,u,v,6,PEARL,6,.42+s,.64,200)
++                x,y=stitch(phi,7,25*s)
++                leaf(r,(u,v),(x,y),2.6,SAGE,s,160)
++                x,y=stitch(phi,-9,10*s)
++                r.oval(x,y,1,1,"c16a62",165)
++            u,v=stitch(phi,0)
++            bloom(r,u,v,12,PINK,8,.11,.62,208)
++        else:
++            u,v=stitch(phi,2)
++            bloom(r,u,v,7,PEARL if n%2 else PINK,7,.31*n,.68,192)
++    # Knotted figure-eight on six isolated spots, broken hand seam on inside.
++    for j in range(90):
++        phi=4*j
++        if j%3==0: continue
++        r.line([coord(phi,.862),coord(phi+1.3,.862)],"c58768",125)
++        r.line([coord(phi,.878),coord(phi+1.3,.878)],"ffefd7",167)
++    # Scattered slubs break the perfect clockwork symmetry of machine stitches.
++    rng=Random(126)
++    for i in range(460):
++        x,y=coord(rng.random()*360,.89+rng.random()*.218)
++        r.flat(x,y,rng.randint(1,3),1,"fae0c9",83)
++    return r
++
++
++def embroidery():
++    out=Layer()
++    # Inside edges of the actual paired checked pillows, with different corners.
++    for cx,cy,mirror in ((396,258,1),(661,257,-1)):
++        def p(u,v): return round(cx+mirror*(u+v*.16)), round(cy+v-u*.052*mirror)
++        edge=[(-26,-21),(-19,-18),(-1,-19),(17,-18),(26,-20),
++              (25,-11),(25,8),(27,20),(12,18),(-14,18),(-27,21),(-26,9),(-26,-11),(-26,-21)]
++        out.line([p(*q) for q in edge],"bb7c60",100)
++        # Carry the garden between the windows and the dressing of the sofa.
++        stem=[(-14,11),(-8,9),(-5,7),(-1,3),(4,0),(9,-3),(12,-9)]
++        out.line([p(*q) for q in stem],"836e46",215,w=2)
++        for start,finish,w,face in [((-9,9),(-16,1),2,-1),((-5,7),(3,10),3,1),
++                ((2,1),(11,3),2,1),((7,-2),(6,-11),2,-1),((-5,6),(-5,-1),2,1)]:
++            leaf(out,p(*start),p(*finish),w,SAGE,face*mirror,215)
++        x,y=p(-4,-5)
++        bloom(out,x,y,8,CORAL if mirror>0 else PINK,7,-.4,.94,222)
++        x,y=p(12,-9)
++        bloom(out,x,y,4,PEARL,5,.2,1,225)
++        x,y=p(12,6)
++        out.flat(x,y,2,2,"b27747",181)
++    # Two selvedges on the draped blanket, following the horizontal fold.
++    for offset,c,a in ((0,"b57352",152),(2,"f4b476",150),(4,"b57055",135),
++                       (12,"b67559",130),(14,"b67559",142)):
++        out.line([(307,334+offset),(318,333+offset),(326,329+offset),
++                  (336,326+offset),(351,320+offset)],c,a)
++    for i in range(6):
++        x=310+7*i;y=342-round(i*2.3)
++        out.fill([(x-3,y),(x,y-3),(x+3,y-1),(x,y+2)],"c2785c",152)
++        out.dot(x,y,"ffeece",193)
++    # Sofa seat piping and a few compressed slubs at the fabric corners.
++    for side in (-1,1):
++        xs=(355,392,418) if side<0 else (636,675,730)
++        for index,x in enumerate(xs):
++            for i in range(5):
++                y=331+(i%2)
++                out.flat(x+i*3,y,2,1,"eeb192",125)
++        for x in range(xs[0],xs[2]+3,7):
++            out.flat(x,339,3,1,"995653",78)
++    return out
++
++
++def details():
++    art=Layer()
++    # A sage pocket herbarium tucked under the existing interactive letter.
++    # Leave the flap and teacup untouched; a satin tail falls over the rim.
++    art.fill([(168,300),(215,300),(216,306),(185,309),(170,306)],"78422c",91)
++    art.fill([(169,296),(203,291),(216,296),(216,303),(183,307),(169,303)],"593f35",221)
++    art.fill([(170,297),(205,293),(215,297),(215,302),(184,305),(170,302)],"f8ce95")
++    art.line([(184,304),(214,301)],"b27a53",217)
++    art.fill([(170,295),(203,291),(216,295),(216,298),(184,302),(170,300)],"647257")
++    art.line([(170,296),(181,301),(215,297)],"a7ac79")
++    art.line([(184,302),(215,298)],"4f5a48")
++    art.fill([(205,302),(209,302),(209,317),(207,315),(205,318)],"94464d")
++    art.line([(206,303),(206,311),(207,315)],"ea8981")
++    art.dot(208,305,"f6b480")
++    # Brass edge and two tea leaves in relief on the vase.
++    art.line([(197,285),(207,286),(214,285)],"b77245",178)
++    art.line([(202,282),(205,279),(207,273)],"8e714b",185)
++    leaf(art,(205,279),(200,275),1.7,SAGE,1,220)
++    leaf(art,(206,277),(211,274),1.7,SAGE,-1,220)
++    bloom(art,206,275,3.1,CORAL,5,0,1,200)
++    # A reading light with hand-bound gold piping and an aged pull chain.
++    # Pull starts below the clock's reminder and away from the glass. A
++    # second, faint border is on the shade itself rather than behind that pill.
++    art.line([(820,181),(820,214)],"825238",192)
++    for y in range(184,212,4): art.flat(820,y,1,2,"ffda79",211)
++    art.fill([(820,210),(817,215),(817,219),(821,223),(825,219),(824,215)],"855034",227)
++    art.fill([(820,212),(818,216),(819,219),(821,221),(823,218),(823,216)],"cf9547")
++    art.flat(819,215,2,3,"ffe7ab")
++    art.dot(823,218,"ae662e")
++    art.line([(769,120),(777,121),(791,122),(806,121),(814,120)],"a76941",121)
++    art.line([(769,122),(781,124),(799,124),(815,122)],"f4b465",145)
++    for j,(x,y) in enumerate(((772,127),(781,128),(791,129),(801,128),(811,127))):
++        art.line([(x-2,y-1),(x,y+2),(x+2,y-1)],"c67d50",129)
++        art.dot(x,y-1,"f7b568",168)
++    # Upper shelf: old bindings, spine bands, gilt bookplates and ribbons.
++    for n,(x,y,w,h,c) in enumerate([(885,161,7,47,"657b6e"),(900,160,8,51,"b27354"),
++          (910,162,6,50,"b57750"),(929,166,7,49,"9e5e55"),(943,173,7,45,"6b655d"),
++          (959,174,7,46,"8d674e"),(970,176,7,45,"ac6667"),(978,177,6,45,"62735b"),
++          (881,244,6,44,"b58361"),(890,247,7,45,"7f5968"),(882,323,5,32,"9e593c"),
++          (890,321,7,38,"98644a"),(902,327,6,33,"785653")]):
++        art.flat(x,y,w,h,c,104)
++        art.flat(x,y,1,h,"6b4242",102)
++        if n%4 in (1,2):
++            art.flat(x+1,y+3+(n%2)*2,w-1,1,"ffda8f",147)
++            art.flat(x+1,y+h-4,w-1,1,"ffda8f",130)
++        if n in (0,1,4,6,9,12):
++            inset=7+(n*7)%11
++            art.flat(x+1,y+inset,w-1,6,"664341",115)
++            art.flat(x+2,y+inset+2,w-3,1,"f8c572",183)
++        elif n%3==1:
++            art.dot(x+3,y+h-10,"f2c789",169)
++    # Book ribbon & one folded, deckle-edged note. Avoid the live prop.
++    art.fill([(946,220),(951,220),(951,236),(949,233),(947,237)],"ad574f",230)
++    art.line([(948,221),(948,232)],"e69d77",235)
++    art.fill([(955,275),(969,278),(970,289),(954,286)],"815243",165)
++    art.fill([(955,276),(968,278),(969,288),(955,286)],"fbe2b3",246)
++    art.line([(957,279),(966,280)],"ba7653",139)
++    art.line([(957,282),(962,283)],"ba7653",139)
++    return art
++
++
++def floor():
++    art=Layer()
++    # Knots line up with the existing floorboards. Wide bands of quiet floor
++    # stay uninterrupted; these are not random full-screen dithering.
++    for i,(x,y,width) in enumerate(((99,452,38),(159,499,63),(217,393,22),
++                (47,524,42),(109,558,34),(279,578,58),(451,586,49),(623,575,42),
++                (743,405,33),(807,438,33),(969,479,45),(847,557,49),(697,578,39))):
++        sign=-1 if i%2 else 1
++        def grain(nodes):return [(x+round(width*dx/20),y+dy*sign) for dx,dy in nodes]
++        art.line(grain([(-19,0),(-7,0),(-4,1),(-1,2),(5,2),(8,1),(14,1)]),"81492f",51)
++        art.line(grain([(-10,-1),(-4,-2),(3,-2),(8,-1),(19,-1)]),"995132",45)
++        art.line(grain([(-15,1),(-8,1),(-4,2),(1,3),(3,3)]),"ffce8b",73)
++        art.oval(x,y,3+i%3,1,"995c40",77)
++        art.flat(x-1,y-1,4,1,"ffc889",87)
++    return art
++
++
++def layers():
++    return {'loom':rug(), 'applique':embroidery(), 'keepsakes':details(), 'oak':floor()}
+diff --git a/tools/scene_atelier/kitchen.py b/tools/scene_atelier/kitchen.py
+new file mode 100644
+index 0000000..099ff4c
+--- /dev/null
++++ b/tools/scene_atelier/kitchen.py
+@@ -0,0 +1,143 @@
++"""Kitchen handwork. Coordinates in the native V6 plates, not a scaled mockup.
++
++The table linen is wholly inside the opaque apron-and-top region in
++lw_v6_room_asset_table_alpha. No dinner is baked into the table. The two
++place-mat centres are the same as the runtime bowls; they read empty before
++serving and after the table is cleared.
++"""
++from math import cos, pi, sin
++from random import Random
++
++from brushes import Layer, bloom, leaf, mix
++
++
++def mats():
++    plate = Layer()
++    for index, x in enumerate((643, 754)):
++        y = 460
++        # Braided rush. An elliptic perspective on the same plane as the table.
++        plate.oval(x+1, y+2, 28, 10, "a25d36", 133)
++        plate.oval(x, y, 28, 10, "a5633a", 217)
++        plate.oval(x, y, 27, 9, "e3a960", 251)
++        plate.oval(x, y-1, 24, 8, "f4c380")
++        plate.oval(x, y, 19, 6, "d79c5d")
++        plate.oval(x, y, 17, 5, "edb874")
++        for i in range(41):
++            a = 2*pi*(i+.18*index)/41
++            x0, y0 = x+27*cos(a), y+9*sin(a)
++            x1, y1 = x+23*cos(a+.06), y+7.2*sin(a+.06)
++            plate.line([(x0+1, y0+1), (x1+1, y1+1)], "925b3d", 125)
++            plate.line([(x0, y0), (x1, y1)], "ffda92" if i%5 else "fff1c4", 176)
++        for i in range(34):
++            a = 2*pi*(i+.5)/34
++            plate.dot(x+20*cos(a), y+6*sin(a), "ffc87d" if i%2 else "bc733e", 197)
++        # One different thread through each basket, never a UI selection.
++        for k in range(7):
++            a = (k-3)*.14 + (pi+.06 if index == 0 else -.06)
++            plate.line([(x+27*cos(a), y+9*sin(a)), (x+23*cos(a+.04), y+8*sin(a+.04))],
++                       "ac644e" if index == 0 else "919250", 165)
++    return plate
++
++
++def runner():
++    cloth = Layer()
++    centre = 699
++    rng = Random(72188)
++    # A distant rolled edge and a narrow shaded drop in front of the apron.
++    for y in range(442, 485):
++        r = 18 + round(4*min(30, y-442)/30)
++        left, right = centre-r, centre+r
++        top = y < 472
++        cloth.flat(left-1, y+1, 2*r+4, 1, "743e2a", 118)
++        shade = .06 if top else (.38 if y == 472 else .46)
++        linen = mix("fff0ca", "965444", shade+.05)
++        cloth.flat(left, y, r*2+1, 1, linen)
++        if y % 3 == 0:
++            cloth.flat(left+2, y, r*2-3, 1, "c5835b", 42)
++        for sign in (-1, 1):
++            edge = centre+sign*r
++            cloth.dot(edge, y, "8f5040", 217)
++            cloth.dot(edge-sign, y, "fff1bf" if top else "f4bf8c")
++            for i in (3, 4, 7):
++                ink = "bb635b" if i == 3 else "df8b73" if i == 4 else "8e934f"
++                cloth.dot(edge-sign*i, y, mix(ink, "854635", shade))
++            if y%3 == 0:
++                cloth.dot(edge-sign*5, y, "c98c68")
++                cloth.flat(edge-sign*9, y, 2, 1, "a49c57", 144)
++        for _ in range(4):
++            x = centre+rng.randint(-r+10, r-10)
++            cloth.flat(x, y, rng.choice([1,2]), 1, "bb7142" if rng.randrange(2) else "ffeccb", 49)
++    cloth.line([(681,442), (717,442)], "e7b67c", 180)
++    cloth.line([(678,471), (720,471)], "fff8d6", 226)
++    # The rose-grid emblem shares the rose/red thread of the sofa pillows.
++    for side in (-1,1):
++        for x,y,u,v,r in [(4,457,10,454,2.3),(7,458,12,460,2),(4,461,8,464,2.3)]:
++            leaf(cloth, (centre+side*x,y), (centre+side*u,v), r,
++                 ("777342","969356","a7aa65","d8cf80"), side, 228)
++        cloth.line([(centre,460),(centre+side*7,457),(centre+side*10,454)],"807c43",192)
++    bloom(cloth,centre,457,6.5,("a25047","d97563","ffa788","aa5041","edb25f"),7,.23,.55)
++    bloom(cloth,centre-1,457,3.7,("a95545","efa27d","ffbc94","b76445","ffd583"),5,.7,.57)
++    for x in range(678,721,4):
++        y = 484+rng.randint(1,4)
++        cloth.line([(x,484),(x-1,y)],"874e37",214)
++        cloth.line([(x+1,484),(x,y)],"f6c68e")
++        cloth.dot(x,y,"ffe1a0")
++    cloth.flat(678,482,43,1,"99584b")
++    cloth.flat(678,483,43,1,"f3c496")
++    for x in range(681,718,7):
++        cloth.line([(x-3,478),(x,475),(x+3,478),(x,481),(x-3,478)],"b46854")
++        cloth.dot(x,478,"f7cd8e")
++    return cloth
++
++
++def postcard():
++    # A tiny original landscape on the fridge, held by two ceramic magnets.
++    # Stepped rows put the picture at a slight angle to the handle.
++    p = Layer()
++    def at(u,v):
++        return 731+u+round(v*.1), 252+v-round(u*.095)
++    for v in range(26):
++        x,y=at(0,v)
++        p.line([(x+2,y+2), (x+39,y-2)], "694037", 120)
++        for u in range(38):
++            colour = "fff1ce" if 0<u<37 and v not in (0,25) else "b88759"
++            if 3<=u<=34 and 3<=v<=19:
++                colour = "9ab9b6" if v<8 else "c6d5b9" if v<12 else "f8c980"
++                if (u-26)**2+(v-8)**2<10: colour="fff5cc"
++                if v>11+int(sin(.33*u)*2): colour="8f9990"
++                if v>14+int(sin(.23*u-.85)*2): colour="80924e"
++                if v>16+int(cos(.24*u-1)*2): colour="647242"
++                if v>17 and u%5==1: colour="ef9e73"
++            p.dot(*at(u,v),colour)
++    for u,v,ink,r in [(4,1,"c25a4d",4),(35,22,"b9924b",2)]:
++        x,y=at(u,v)
++        p.oval(x+1,y+1,r,r,"784838",225)
++        p.oval(x,y,r,r,ink)
++        p.flat(x-1,y-2,2,1,"fff2b7",214)
++    return p
++
++
++def towel():
++    # Woven hanging towel over the oven rail. No covered controls or dial.
++    t = Layer()
++    t.fill([(241,356),(267,356),(268,380),(264,386),(239,386)],"693b2f",140)
++    for y in range(353,384):
++        u=237-round((y-353)/15)
++        for x in range(u,u+27):
++            off=x-u
++            check=((off//4)%2+(y//4)%2)
++            c=("fff0ca","f1c6aa","dc9281")[check]
++            depth= .19 if off in (1,2,7,15,16,23) else .06
++            if y<356:depth+=.1
++            if y in (377,378,381):c="ac5a54"
++            if y==382:c="ffdda7"
++            if off in (0,26) or y==383:c="954d3e"
++            t.dot(x,y,mix(c,"86382d",depth))
++    t.line([(238,352),(260,352),(264,353)],"a96447")
++    t.line([(238,353),(261,353)],"ffeca8")
++    return t
++
++
++def layers():
++    return {'rush-mats':mats(), 'tea-rose-runner':runner(),
++            'fridge-postcard':postcard(), 'rail-linen':towel()}
+diff --git a/tools/scene_atelier/public_demo.py b/tools/scene_atelier/public_demo.py
+new file mode 100644
+index 0000000..d11037f
+--- /dev/null
++++ b/tools/scene_atelier/public_demo.py
+@@ -0,0 +1,47 @@
++#!/usr/bin/env python3
++"""Create a separate PUBLIC demo using the final art overlay. Refuses any
++real personal card. Does not write to either source or the physical board.
++"""
++import argparse,json,sys,shutil,tempfile,hashlib,zlib
++from pathlib import Path
++
++def compose(public,overlay,out):
++    if out.exists() or out.is_relative_to(public) or out.is_relative_to(overlay):
++        raise ValueError("Use a fresh output folder outside the sources")
++    inventory = public/'card-assets.json'
++    if (not inventory.resolve().is_relative_to(public) or
++        hashlib.sha256(inventory.read_bytes()).hexdigest()!='46c67c258c12146ba1ae26156ad3dbe594f6c20a2005d0e593071e25a241874f'):
++        raise ValueError("This command requires the exact reviewed 104-resource PUBLIC fixture")
++    if any(p.is_symlink() for p in public.rglob('*')):
++        raise ValueError("Public test fixture must not contain symlinks")
++    if any((public/i).exists() for i in ('life','rooms','photos','journal','books')) or any(public.rglob('*.lwph')):
++        raise ValueError("Public demonstration fixture required. Do not supply a live or private card.")
++    from package_v52_weather import write_manifests,verify_manifests
++    if verify_manifests(public):raise ValueError("Invalid source demo inventory")
++    root=json.loads((public/'card-assets.json').read_text(encoding='utf-8'))
++    src={i['file']:i for i in root['resources']}
++    modes={k:r['pet_layout'] for k,r in src.items() if 'pet_layout' in r}
++    origins={k:r['origin'] for k,r in src.items()}
++    entry=json.loads((overlay/'scene-art.json').read_text(encoding='utf-8'))
++    out.parent.mkdir(parents=True,exist_ok=True)
++    with tempfile.TemporaryDirectory(dir=out.parent) as tmp:
++        d=Path(tmp)/'staged'
++        shutil.copytree(public,d)
++        for row in entry['resources']:
++            rel=row['file']
++            if not (overlay/rel).resolve().is_relative_to(overlay.resolve()) or not (d/rel).resolve().is_relative_to(d.resolve()):raise ValueError("Bad path")
++            if rel in src and row['source']!=src[rel]['sha256']:raise ValueError("Wrong source: "+rel)
++            if rel not in src and rel not in ('daily-room.lwr','daily-room-day.lwr','daily-room-night.lwr'):raise ValueError("Not a public render: "+rel)
++            if hashlib.sha256((overlay/rel).read_bytes()).hexdigest()!=row['result']:raise ValueError("Bad proof: "+rel)
++            shutil.copyfile(overlay/rel,d/rel)
++            origins[rel]=origins.get(rel,'public-v4')+'+camellia-house'
++        write_manifests(d,origins,modes,src)
++        errs=verify_manifests(d)
++        if errs:raise ValueError(str(errs))
++        d.rename(out)
++
++if __name__=='__main__':
++    p=argparse.ArgumentParser(description=__doc__)
++    for n in ('tools','public','overlay','out'):p.add_argument(n,type=Path)
++    a=p.parse_args();sys.path.insert(0,str(a.tools.resolve(strict=True)))
++    compose(a.public.resolve(strict=True),a.overlay.resolve(strict=True),a.out.resolve())
+diff --git a/tools/scene_atelier/reviewed.json b/tools/scene_atelier/reviewed.json
+new file mode 100644
+index 0000000..bc8409b
+--- /dev/null
++++ b/tools/scene_atelier/reviewed.json
+@@ -0,0 +1,80 @@
++{
++  "courtyard-day.lwr": [
++    "440d4758719b824fd2a6f2d1597396c2c4cf3afb3755ebc3ee711df635eace71"
++  ],
++  "courtyard-night.lwr": [
++    "8bfa74ffbaea272037e6f87892aac1edd2983e393e9a059186aace1f346c988e"
++  ],
++  "daily-room-day.lwr": [
++    "004adf3f2d6f93687a0056c54c430421410f48bf785714fbf7c954ac96872555"
++  ],
++  "daily-room-night.lwr": [
++    "16d0df155398e0a01f10e5bbec8cb86c7c274ed12eea19b0c5730a16e799dd3c"
++  ],
++  "daily-room.lwr": [
++    "da50673917fef45c696b68464257f329b7957dfcab39afdc2f1e35fa9dcebc39"
++  ],
++  "rooms/kitchen-day.lwrm": [
++    "13f5529165ac41f8bbb6772bd99520aa1f88be043497074fc2d4d148aeb83dba"
++  ],
++  "rooms/kitchen-dusk.lwrm": [
++    "fa5be8f373b8ab13909a46d9c8bf3d7444fa4220269ae8c8796dca459b488786"
++  ],
++  "rooms/kitchen-night.lwrm": [
++    "2437546faf6f5a65ce9c6652b50e898d069e0d47713949b45dae571f91100997"
++  ],
++  "weather/courtyard-bench-empty-day.lwr": [
++    "e284d8e72c71d0fefa9cfab3c51f24c7f91b391835ca342a937b9c46530fe644"
++  ],
++  "weather/courtyard-bench-empty-night.lwr": [
++    "de662fdb38b53bc53c9feca49f01f69f6c50b6052a3baa8b164cdb054c1ab792"
++  ],
++  "weather/courtyard-cloudy-day.lwr": [
++    "69c40755d9f68873e606eddca31be7948d0dbba71f7bfd2b2bd3572a6192ec86"
++  ],
++  "weather/courtyard-cloudy-night.lwr": [
++    "877fadab28693866d96c47b17ee96354ad28b0e98d738cb1351598685ac44ed5"
++  ],
++  "weather/courtyard-overcast-day.lwr": [
++    "65feb6775394af9e2b2975456a2663f9588483eedcf7b8fb2342a28b4577fd83"
++  ],
++  "weather/courtyard-overcast-night.lwr": [
++    "3c0bf7499c1d39b2220202e3072d3bf06805a050be65305f4625b864f678f780"
++  ],
++  "weather/courtyard-rain-day.lwr": [
++    "a9ed0739b09883006929cf9ab438e3834698f974e9f117807319604ddfc4b727"
++  ],
++  "weather/courtyard-rain-night.lwr": [
++    "179d66990c24229a23eef0c234a1ad08f5bf5b9579e9bc3c12da55f2a161911a"
++  ],
++  "weather/courtyard-storm-day.lwr": [
++    "1c8598805c79486712d43186b7cab87f6579cbf42e342e4a0d1bd11bdcd37b22"
++  ],
++  "weather/courtyard-storm-night.lwr": [
++    "f439dbba4bd80bc2750d6bebf223c4087638b8fbb65db6fe590491b82521e4d0"
++  ],
++  "weather/room-cloudy-day.lwr": [
++    "e784b994e9bf881b68ddb2c166bfdf03cfaff008879a5af3350cfefa93add219"
++  ],
++  "weather/room-cloudy-night.lwr": [
++    "5911dc4a0f1d1d7509921435606e1f8200d27252583cc045603159bfe3f2fee6"
++  ],
++  "weather/room-overcast-day.lwr": [
++    "7dbba777bb8794ce554bfd3b74bc9cc8c22d08b23ccf2136e770acd3470b6597"
++  ],
++  "weather/room-overcast-night.lwr": [
++    "318af86ae51bf25997215b31d3be0c3bbbc2ea7fc22f4f2ff88a3559f1220e1e"
++  ],
++  "weather/room-rain-day.lwr": [
++    "9d5ed6189d88ec055974a993e31ac5409156641b7d704e8091cbdc287bd55981"
++  ],
++  "weather/room-rain-night.lwr": [
++    "1b498e187f5ab25465939a64911d7db16842280e5dff4db3b9fa6cee79aa7e1a"
++  ],
++  "weather/room-storm-day.lwr": [
++    "6ac5ed9e6e00830a8ef6eeb760f3cef36a36a70b46e930b8ef90a50dbaf5c4fe"
++  ],
++  "weather/room-storm-night.lwr": [
++    "9b17335fe3644e874128f9650b0df1bc39892144931ece525d5f780d031db295"
++  ]
++}
+diff --git a/tools/scene_atelier/stage.py b/tools/scene_atelier/stage.py
+new file mode 100644
+index 0000000..611cd11
+--- /dev/null
++++ b/tools/scene_atelier/stage.py
+@@ -0,0 +1,214 @@
++#!/usr/bin/env python3
++"""Little World / The Camellia House. Offline RGB565 plate finisher.
++
++Read only allowlisted artwork. Never edit an original file, save, card or photo.
++The output directory must not exist. '--public-fallback' should point at
++dist/littleworld-v4-sd/littleworld when rendering the public demo fixture.
++"""
++from __future__ import annotations
++
++import argparse
++import functools
++import hashlib
++import json
++from pathlib import Path
++import struct
++import tempfile
++import zlib
++
++import numpy as np
++from PIL import Image, ImageFilter
++from brushes import Layer, SIZE
++import home
++import garden
++import kitchen
++
++HERE=Path(__file__).resolve().parent
++REVIEWED=json.loads((HERE/'reviewed.json').read_text(encoding='utf-8'))
++WET=[f'weather/courtyard-{sky}-{time}.lwr' for sky in ('rain','storm') for time in ('day','night')]
++WET_INDEX='weather/wet-layout.bin'
++REF={'home':'daily-room-day.lwr','garden':'courtyard-day.lwr'}
++VERSION='camellia-07'
++KITCHEN_REF='rooms/kitchen-day.lwrm'
++
++
++def sha(raw):
++    return hashlib.sha256(raw).hexdigest()
++
++
++def unpack(raw):
++    if len(raw)!=1228816:
++        raise ValueError('Source must be a 1024x600 plate')
++    if raw[:4]==b'LRM1':
++        expected=struct.pack('<4sHHII',b'LRM1',*SIZE,1228800,zlib.crc32(raw[16:]))
++        if raw[:16]!=expected: raise ValueError('Invalid LRM1 header or CRC')
++    elif raw[:12]!=struct.pack('<8sHH',b'LWSR0001',*SIZE):
++        raise ValueError('Unknown plate header')
++    bits=np.frombuffer(raw,'<u2',offset=16).reshape(600,1024)
++    rgb=np.stack((bits>>11,(bits>>5)&63,bits&31),axis=2)
++    return ((rgb*255+np.array([15,31,15]))//np.array([31,63,31])).astype(np.uint8)
++
++
++def light_profile(rgb):
++    # Gather *lighting context* from the original plate. No colour transform
++    # is ever run on a non-painted pixel; the low-resolution map is not art.
++    return np.asarray(Image.fromarray(rgb).resize((64,38),Image.Resampling.BOX)
++             .filter(ImageFilter.GaussianBlur(1.15))
++             .resize(SIZE,Image.Resampling.BILINEAR),dtype=np.float32)
++
++
++@functools.lru_cache(maxsize=6)
++def painted(scene,wet,night):
++    layers=(home.layers() if scene=='home' else kitchen.layers() if scene=='kitchen' else garden.layers(wet,night))
++    drawing=Layer(); bounds={}
++    for name,layer in layers.items():
++        drawing.merge(layer)
++        bounds[name]=layer.image.getbbox()
++    rgba=np.asarray(drawing.image)
++    return rgba, bounds
++
++
++def recolor(name,raw,scene,reference):
++    wet=any(t in name for t in ('-rain-','-storm-'))
++    night='-night.' in name
++    rgb=unpack(raw)
++    rgba, bounds=painted(scene,wet if scene=='garden' else False,night if scene=='garden' else False)
++    mask=rgba[...,3]!=0
++    cx=np.nonzero(mask)
++    pixels=rgb[cx].astype(np.float32)
++    before=reference[cx]
++    local=light_profile(rgb)[cx] if name!=REF.get(scene,KITCHEN_REF) else before
++    # Green leaves retain their colour under amber practicals. In blue shade
++    # use mostly native chroma, picking up an ambient floor from nearby stone.
++    illum=np.clip((local+7)/(before+7),.09,1.45)
++    mean=illum.mean(axis=1,keepdims=True)
++    ink=rgba[cx][:,:3].astype(np.float32)
++    dark=np.clip(1-mean,0,1)
++    tint=(ink*(1-dark*.19)+before*dark*.19)*illum
++    if scene=='garden':
++        # Do not apply wood's blue/red response to the cream petals of the
++        # gate wreath. Read the direct/shade *amount* from that wall, with a
++        # minority of its temperature. A dab of stone-coloured shadow keeps
++        # the tiny ground sprays from reading as isolated black strokes.
++        x,y=cx[1],cx[0]
++        gate=((x>930)&(y<310))[:,None]
++        rose=(y<100)[:,None]
++        fleck=(y>389)[:,None]
++        value=((local*np.array([.27,.60,.13])).sum(axis=1,keepdims=True)+6)/(
++              (before*np.array([.27,.60,.13])).sum(axis=1,keepdims=True)+6)
++        gate_gain=.67*value+.33*illum
++        glaze=((1-.11*dark)*ink+.11*dark*before)*gate_gain
++        glaze_strength=.69 if wet else .86
++        tint=np.where(gate,glaze_strength*glaze+(1-glaze_strength)*local,tint)
++        tint=np.where(rose,.91*tint+.09*local,tint)
++        tint=np.where(fleck,.77*tint+.23*local,tint)
++    if scene=='kitchen':
++        # Keep neutral linen from turning orange twice in the lamp hotspot.
++        # Let the darkest corner pick up the room's evening blue wash.
++        tint=.82*tint+.18*(ink*mean)
++        tint=tint*(1-dark*.12)+local*dark*.12
++    if scene=='home':
++        # Expose fibres and existing cast shadow variations through the weave.
++        x,y=cx[1],cx[0]
++        pile=((x>235)&(x<775)&(y>393))[:,None]
++        tex=np.clip((pixels+35)/(local+35),.82,1.12)
++        tint=np.where(pile,tint*tex,tint)
++    alpha=rgba[cx][:,3:4].astype(np.float32)/255
++    mixed=np.clip(pixels*(1-alpha)+np.clip(tint,0,255)*alpha,0,255)
++    q=np.rint(mixed*np.float32([31,63,31])/255).astype(np.uint16)
++    bits=(q[:,0]<<11)|(q[:,1]<<5)|q[:,2]
++    out=np.frombuffer(raw,'<u2',offset=16).reshape(600,1024).copy()
++    count=int(np.count_nonzero(out[cx]!=bits));out[cx]=bits
++    if not 100<count<58000: raise ValueError(f'Unexpected paint coverage: {name}: {count}')
++    data=out.astype('<u2',copy=False).tobytes()
++    header=raw[:16]
++    if scene=='kitchen':
++        header=raw[:12]+struct.pack('<I',zlib.crc32(data))
++    after=header+data
++    return after,{'file':name,'scene':scene,'changed_pixels':count,
++                  'source':sha(raw),'result':sha(after),'crc32':f'{zlib.crc32(after):08x}',
++                  'bytes':len(after),'bounds_half_open':bounds}
++
++
++def read_art(base,name):
++    p=base/name
++    if not p.is_file(): return None
++    if not p.resolve().is_relative_to(base) or p.stat().st_size!=1228816:
++        raise ValueError(f'Not an expected art file: {name}')
++    raw=p.read_bytes()
++    if sha(raw) not in REVIEWED[name]:
++        raise ValueError(f'Unreviewed paint: {name}. No files were installed.')
++    return raw
++
++
++def build(base,output,fallback=None):
++    base=base.resolve(strict=True);output=output.resolve()
++    if fallback: fallback=fallback.resolve(strict=True)
++    if output.exists() or output.is_relative_to(base) or (fallback and output.is_relative_to(fallback)):
++        raise ValueError('Use a new output directory outside all source trees')
++    output.parent.mkdir(parents=True,exist_ok=True)
++    def read(name):
++        raw=read_art(base,name)
++        if raw is None and fallback and name.startswith('daily-room'):
++            raw=read_art(fallback,name)
++        return raw
++    refs={}
++    for scene,name in REF.items():
++        raw=read(name)
++        if raw is None: raise ValueError(f'Missing reference: {name}. Set --public-fallback for the public fixture.')
++        refs[scene]=light_profile(unpack(raw))
++    kitchen_source=read(KITCHEN_REF)
++    if kitchen_source is not None:
++        refs['kitchen']=light_profile(unpack(kitchen_source))
++    rows=[];wet_crcs={}
++    with tempfile.TemporaryDirectory(dir=output.parent,prefix='.camellia-') as d:
++        stage=Path(d)/'overlay';stage.mkdir()
++        for name in sorted(REVIEWED):
++            raw=read(name)
++            if raw is None: continue
++            scene='kitchen' if name.startswith('rooms/kitchen-') else 'garden' if 'courtyard' in name else 'home'
++            if scene not in refs: raise ValueError(f'No lighting reference for {name}')
++            after,row=recolor(name,raw,scene,refs[scene])
++            dest=stage/name;dest.parent.mkdir(exist_ok=True,parents=True)
++            dest.write_bytes(after)
++            if sha(dest.read_bytes())!=row['result']: raise ValueError(f'Short write: {name}')
++            if name in WET: wet_crcs[name]=(zlib.crc32(raw),zlib.crc32(after))
++            rows.append(row)
++        if wet_crcs:
++            index=base/WET_INDEX
++            if set(wet_crcs)!=set(WET) or not index.is_file() or index.stat().st_size!=40 or not index.resolve().is_relative_to(base):
++                raise ValueError('Wet layout validation requires all four reviewed wet files and their LWWP index')
++            old=index.read_bytes()
++            if old[:8]!=b'LWWP0001': raise ValueError('Invalid wet plate index')
++            updated=bytearray(old)
++            for i,name in enumerate(WET):
++                crc,mode=struct.unpack_from('<IB',old,8+i*8)
++                if crc!=wet_crcs[name][0] or mode!=(1 if i<2 else 3) or old[8+i*8+5:8+i*8+8]!=bytes(3):
++                    raise ValueError(f'Original wet pet layout does not match: {name}')
++                struct.pack_into('<I',updated,8+i*8,wet_crcs[name][1])
++            (stage/WET_INDEX).write_bytes(updated)
++            rows.append({'file':WET_INDEX,'source':sha(old),'result':sha(updated),
++                         'crc32':f'{zlib.crc32(updated):08x}','bytes':len(updated)})
++        audit={'version':VERSION,'format':'LWSR0001 / LRM1, RGB565-LE','canvas':list(SIZE),
++               'bytes_delta':0,'resources':rows}
++        (stage/'scene-art.json').write_text(json.dumps(audit,ensure_ascii=False,indent=2)+'\n',encoding='utf-8')
++        stage.rename(output)
++    return rows
++
++
++def main():
++    parser=argparse.ArgumentParser(description=__doc__)
++    parser.add_argument('base',type=Path)
++    parser.add_argument('output',type=Path)
++    parser.add_argument('--public-fallback',type=Path)
++    args=parser.parse_args()
++    try:
++        rows=build(args.base,args.output,args.public_fallback)
++        for row in rows:
++            print(f"{row['file']} {row.get('changed_pixels','index')} {row['result'][:12]}")
++    except (OSError,ValueError) as exc:
++        parser.error(str(exc))
++
++
++if __name__=='__main__':
++    main()
+diff --git a/tools/scene_atelier/verify.py b/tools/scene_atelier/verify.py
+new file mode 100644
+index 0000000..9581f93
+--- /dev/null
++++ b/tools/scene_atelier/verify.py
+@@ -0,0 +1,108 @@
++"""Regression for staged Camellia House art. No screenshots synthesised."""
++import argparse
++import hashlib
++import json
++from pathlib import Path
++import struct
++import tempfile
++import zlib
++
++import numpy as np
++from stage import build, sha, WET, WET_INDEX, REVIEWED, REF, read_art
++
++
++def check(cond,note):
++    if not cond: raise ValueError(note)
++
++
++def verify(base,overlay,fallback=None):
++    rpt=json.loads((overlay/'scene-art.json').read_text(encoding='utf-8'))
++    rows=rpt['resources'];count=0; total=0
++    for row in rows:
++        n=row['file']
++        if n==WET_INDEX:continue
++        check(n in REVIEWED,f'unrecognised {n}')
++        raw=read_art(base,n)
++        if raw is None and fallback and n.startswith('daily-room'):
++            raw=read_art(fallback,n)
++        after=(overlay/n).read_bytes()
++        check(raw is not None and sha(raw)==row['source'] and sha(after)==row['result'],n+' signature')
++        check(len(raw)==len(after)==row['bytes']==1228816,n+' size')
++        if n.endswith('.lwrm'):
++            for data in (raw,after):
++                expected=struct.pack('<4sHHII',b'LRM1',1024,600,1228800,zlib.crc32(data[16:]))
++                check(data[:16]==expected,n+' LRM1 header/CRC')
++        else: check(after[:16]==raw[:16],n+' header')
++        check(f'{zlib.crc32(after):08x}'==row['crc32'],n+' CRC')
++        def plane(b):return np.frombuffer(b,'<u2',offset=16).reshape(600,1024)
++        diff=plane(raw)!=plane(after)
++        check(diff.sum()==row['changed_pixels'],n+' coverage')
++        if row['scene']=='kitchen':
++            # Exact renderer coverage. Everything else (windows, doors, lamp,
++            # counters, chairs, floor and activities) must be identical.
++            allowed=np.zeros_like(diff)
++            for y in range(441,490):
++                lo,hi=((579-(y-441)*19//34,826+(y-441)*27//34) if y<475 else
++                       (560,853) if y<484 else (571,839))
++                allowed[y,lo:hi+1]=True
++            allowed[348:389,230:273]=True
++            allowed[240:285,720:780]=True
++            check(not np.any(diff&~allowed),n+' outside table, oven rail, fridge note')
++            protected={'oven-dials':(189,321,289,350),'handle':(695,250,724,328)}
++        elif row['scene']=='home':
++            protected={'complete animated window':(0,0,297,272),
++                       'seated actors':(438,128,620,380),'pet bed':(855,372,1024,465),
++                       'interaction frame':(406,47,529,155),'central rug':(406,443,606,506)}
++        else:
++            protected={'outside of same window':(0,0,296,260),
++                       'lantern':(747,20,814,141),'bench occupants':(340,139,745,426),
++                       'ivy atlas':(248,0,427,387),'flower atlas':(703,173,947,392)}
++        for area,(x1,y1,x2,y2) in protected.items():
++            check(not diff[y1:y2,x1:x2].any(),n+': '+area+' changed')
++        total+=int(diff.sum());count+=1
++        print(n, int(diff.sum()),'changed; exact source and output, protected zones PASS')
++    if (overlay/WET_INDEX).is_file():
++        before=(base/WET_INDEX).read_bytes();after=(overlay/WET_INDEX).read_bytes()
++        check(len(after)==40 and before[:8]==after[:8]==b'LWWP0001','wet format')
++        for i,n in enumerate(WET):
++            at=8+i*8
++            check(after[at+4:at+8]==before[at+4:at+8],n+' layout changed')
++            check(zlib.crc32((overlay/n).read_bytes())==struct.unpack_from('<I',after,at)[0],n+' index CRC')
++        print('Four wet-layout CRCs verified; baked/live-aligned modes unchanged.')
++    check(count>=2,'missing art')
++    print(f'{count} plates; {total} total changed pixels; byte delta 0.')
++
++
++def refuse(root,case):
++    try:case()
++    except ValueError: return
++    raise ValueError('Unsafe overwrite or unverified source accepted: '+str(root))
++
++
++def safety(base,overlay,fallback):
++    with tempfile.TemporaryDirectory() as d:
++        src=Path(d)/'src';dst=Path(d)/'out'
++        src.mkdir()
++        for n in REF.values():
++            p=base/n
++            if not p.exists(): p=fallback/n
++            (src/n).write_bytes(p.read_bytes())
++        refuse(overlay,lambda:build(src,overlay))
++        refuse(src,lambda:build(src,src/'child'))
++        (src/'ignored-save.txt').write_text('not art')
++        build(src,dst)
++        check(not (dst/'ignored-save.txt').exists(),'Non-art file read')
++        bad=bytearray((src/'courtyard-day.lwr').read_bytes());bad[35]^=1
++        (src/'courtyard-day.lwr').write_bytes(bad)
++        refuse(src,lambda:build(src,Path(d)/'out2'))
++        check(not (Path(d)/'out2').exists(),'Partial output')
++        print('Existing output, nested output, unknown plate blocked; non-art file omitted.')
++
++
++if __name__=='__main__':
++    p=argparse.ArgumentParser(description=__doc__)
++    p.add_argument('base',type=Path);p.add_argument('overlay',type=Path)
++    p.add_argument('--public-fallback',type=Path)
++    a=p.parse_args();b=a.base.resolve();o=a.overlay.resolve()
++    f=a.public_fallback.resolve() if a.public_fallback else None
++    verify(b,o,f);safety(b,o,f)

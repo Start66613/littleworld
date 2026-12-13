@@ -1,0 +1,30 @@
+diff --git a/host/CMakeLists.txt b/host/CMakeLists.txt
+--- a/host/CMakeLists.txt
++++ b/host/CMakeLists.txt
+@@ -45,4 +45,5 @@
+ set(LW6_SOURCES
+     ${LW6}/lw_v6_bank.c
++    ${LW6}/r5_tiles.c
+     ${LW6}/lw_v6_rooms.c
+     ${LW6}/lw_v6_rooms_assets.c
+@@ -252,4 +253,5 @@
+         ${LW6}/lw_v6_life.c ${LW6}/lw_v6_planner.c ${LW6}/lw_v6_memory.c ${LW6}/lw_v6_store.c
+         ${LW6}/lw_v6_rooms_geometry.c ${LW6}/lw_v6_rooms_kitchen.c ${LW6}/lw_v6_bank.c
++        ${LW6}/r5_tiles.c
+         ${LW6}/lw_v6_provider.c ${LW6}/lw_v6_library.c
+         ${LW_COMPONENTS}/lw_core/src/lw_state.c ${LW_COMPONENTS}/lw_core/src/lw_time.c
+@@ -270,4 +272,5 @@
+     add_test(NAME v6-room-floor COMMAND V6RoomsTests)
+     add_executable(V6BankTests ../tests/host/test_v6_bank.c ${LW_COMPONENTS}/lw_ui/src/lw_v6_bank.c
++        ${LW6}/r5_tiles.c
+         ${LW_COMPONENTS}/lw_core/src/lw_state.c ${LW_COMPONENTS}/lw_core/src/lw_time.c
+         ${LW_COMPONENTS}/lw_core/src/lw_pet.c ${LW_COMPONENTS}/lw_core/src/lw_platform.c)
+diff --git a/firmware/components/lw_ui/CMakeLists.txt b/firmware/components/lw_ui/CMakeLists.txt
+--- a/firmware/components/lw_ui/CMakeLists.txt
++++ b/firmware/components/lw_ui/CMakeLists.txt
+@@ -4,4 +4,5 @@
+         SRCS "src/lw_assets.c" "src/lw_pack.c" "src/lw_sprite.c"
+              "src/lw_v6_bank.c"
++             "src/r5_tiles.c"
+              "src/lw_v6_rooms.c"
+              "src/lw_v6_rooms_assets.c"

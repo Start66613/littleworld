@@ -1,0 +1,152 @@
+diff --git a/firmware/components/lw_ui/src/lw_v52_effects.c b/firmware/components/lw_ui/src/lw_v52_effects.c
+index 6866f9c..bb8bc9c 100644
+--- a/firmware/components/lw_ui/src/lw_v52_effects.c
++++ b/firmware/components/lw_ui/src/lw_v52_effects.c
+@@ -378,4 +378,25 @@ static void update_plants(const lw_env_state_t *env, bool environmental, uint32_
+ }
+ 
++/* Use the same advance for rendering and invalidation. Occlusion, resets
++ * and random draws stay in the original simulation, in their original order. */
++static lv_point_t rain_advance(const lw_env_state_t *env,unsigned i,unsigned ms)
++{
++    const int sign=env->wind_dir_deg!=LW_ENV_DIR_UNKNOWN && env->wind_dir_deg>180u?-1:1;
++    const unsigned speed=view.courtyard?17u+i%11u:4u+i%5u;
++    const int drift=view.courtyard?1+(int)(view.gust_strength/110u+view.drop_shift[i]/3u):0;
++    return (lv_point_t){sign*drift,(int)(speed*ms/50u)};
++}
++
++static void rain_prepare_damage(const lw_env_state_t *env,unsigned ms)
++{
++    lw_weather_damage_t d={0};
++    for (unsigned i=0;i<DROPS;++i) {
++        if (lv_obj_has_flag(view.drop[i],LV_OBJ_FLAG_HIDDEN)) continue;
++        const lv_point_t delta=rain_advance(env,i,ms);
++        lw_damage_move(&d,view.drop[i],delta.x,delta.y);
++    }
++    lw_damage_prepare(&d);
++}
++
+ static void update_particles(const lw_env_state_t *env, unsigned ms)
+ {
+@@ -398,8 +419,7 @@ static void update_particles(const lw_env_state_t *env, unsigned ms)
+     for (unsigned i = 0; i < DROPS; ++i) {
+         if (i >= limit) { lv_obj_add_flag(view.drop[i], LV_OBJ_FLAG_HIDDEN); continue; }
+-        const int speed = view.courtyard ? 17 + (int)(i % 11u) : 4 + (int)(i % 5u);
+-        view.y[i] += (int16_t)(speed * ms / 50u);
+-        const int direction = env->wind_dir_deg != LW_ENV_DIR_UNKNOWN && env->wind_dir_deg > 180u ? -1 : 1;
+-        if (view.courtyard) view.x[i] += (int16_t)(direction * (1 + view.gust_strength / 110u + view.drop_shift[i] / 3u));
++        const lv_point_t delta=rain_advance(env,i,ms);
++        view.y[i]+=(int16_t)delta.y;
++        view.x[i]+=(int16_t)delta.x;
+         const int x = view.x[i], y = view.y[i];
+         if (y > (view.courtyard ? 570 : 184) || x < 0 || x > 1022) {
+@@ -605,5 +625,8 @@ void lw_v52_effects_update(const lw_env_state_t *env, bool background_ready, boo
+         const unsigned dt = now - view.particle_updated;
+         view.particle_updated = now;
+-        update_particles(env, dt > 140u ? 140u : dt);
++        const unsigned ms=dt>140u?140u:dt;
++        if (view.courtyard && env->quality==LW_ENV_QUALITY_FULL)
++            rain_prepare_damage(env,ms);
++        update_particles(env,ms);
+     }
+     if (view.courtyard)
+diff --git a/firmware/components/lw_ui/src/lw_v52_snow_view.h b/firmware/components/lw_ui/src/lw_v52_snow_view.h
+index 424e959..421b2e6 100644
+--- a/firmware/components/lw_ui/src/lw_v52_snow_view.h
++++ b/firmware/components/lw_ui/src/lw_v52_snow_view.h
+@@ -3,4 +3,5 @@
+ #include "lw_v52_effects.h"
+ #include "lw_v52_snow_atlas.inc"
++#include "lw_v52_weather_damage.h"
+ 
+ enum { LW_SNOW_FLAKES = 26, LW_SNOW_PUFFS = 4, LW_SNOW_PATCHES = 6, LW_SNOW_Q = 64, LW_SNOW_STEP_MS = 20 };
+@@ -303,4 +304,17 @@ static void snow_render(lw_snow_view_t *s, unsigned i, unsigned cap)
+ }
+ 
++static void snow_prepare_damage(lw_snow_view_t *s)
++{
++    lw_weather_damage_t d={0};
++    for (unsigned i=0;i<LW_SNOW_FLAKES;++i) {
++        const lw_snow_particle_t *p=s->particle+i;
++        if (!p->shown) continue;
++        const int half=p->depth==2u?5:2+p->depth;
++        lw_damage_move(&d,s->flakes[i],p->x/LW_SNOW_Q-half-p->shown_x,
++                       p->y/LW_SNOW_Q-half-p->shown_y);
++    }
++    lw_damage_prepare(&d);
++}
++
+ static void lw_snow_update(lw_snow_view_t *s, bool enabled, bool full, bool winter_plate,
+                            bool night, unsigned gust, uint32_t now)
+@@ -339,4 +353,5 @@ static void lw_snow_update(lw_snow_view_t *s, bool enabled, bool full, bool wint
+         for (unsigned i=0; i<cap; ++i) snow_step(s,i,air);
+     }
++    if (s->courtyard && full) snow_prepare_damage(s);
+     snow_render_patches(s);
+     s->flakes_visible = 0;
+diff --git a/firmware/components/lw_ui/src/lw_v52_weather_damage.h b/firmware/components/lw_ui/src/lw_v52_weather_damage.h
+new file mode 100644
+index 0000000..803065b
+--- /dev/null
++++ b/firmware/components/lw_ui/src/lw_v52_weather_damage.h
+@@ -0,0 +1,60 @@
++/* Bound the number of LVGL invalid areas for dense courtyard precipitation.
++ * SPDX-License-Identifier: MIT */
++#pragma once
++#include "lvgl.h"
++
++/* The pinned renderer queues just 32 independent areas before promoting
++ * the refresh to the full screen. Moving one small widget requests both
++ * its old and new extent. Tell LVGL about their union BEFORE changing its
++ * style or position, so its normal containment test can discard duplicates.
++ * Never disable invalidation. Unpredicted jumps still redraw normally. */
++enum { LW_DAMAGE_SLOTS=26, LW_DAMAGE_GOAL=16 };
++typedef struct {
++    lv_area_t box[LW_DAMAGE_SLOTS];
++    unsigned count;
++    lv_obj_t *parent;
++} lw_weather_damage_t;
++
++static inline lv_area_t lw_damage_union(lv_area_t a,lv_area_t b)
++{
++    return (lv_area_t){a.x1<b.x1?a.x1:b.x1,a.y1<b.y1?a.y1:b.y1,
++                       a.x2>b.x2?a.x2:b.x2,a.y2>b.y2?a.y2:b.y2};
++}
++
++static inline int lw_damage_pixels(lv_area_t a)
++{
++    return (a.x2-a.x1+1)*(a.y2-a.y1+1);
++}
++
++static void lw_damage_move(lw_weather_damage_t *d,lv_obj_t *obj,int dx,int dy)
++{
++    if (!obj || (!dx && !dy) || dx>32 || dx< -32 || dy>100 || dy< -32 ||
++        d->count>=LW_DAMAGE_SLOTS) return; /* Offscreen wraps aren't local. */
++    lv_area_t a;
++    lv_obj_get_coords(obj,&a);
++    if (a.x1>a.x2 || a.y1>a.y2) return;
++    if (!d->parent) d->parent=lv_obj_get_parent(obj);
++    if (dx<0) a.x1+=dx; else a.x2+=dx;
++    if (dy<0) a.y1+=dy; else a.y2+=dy;
++    d->box[d->count++]=a;
++}
++
++static void lw_damage_prepare(lw_weather_damage_t *d)
++{
++    if (!d->parent || d->count<12u) return;
++    /* Leave slots for gusts, breathing, shadows, animals and other layers.
++     * Merge only a handful of neighbouring boxes, at minimum area cost. */
++    while (d->count>LW_DAMAGE_GOAL) {
++        int best=11000;
++        unsigned ai=0,bi=0;
++        for (unsigned i=0;i+1<d->count;++i) for (unsigned j=i+1;j<d->count;++j) {
++            const lv_area_t a=d->box[i],b=d->box[j];
++            const int cost=lw_damage_pixels(lw_damage_union(a,b))-lw_damage_pixels(a)-lw_damage_pixels(b);
++            if (cost<best) {best=cost;ai=i;bi=j;}
++        }
++        if (ai==bi) break;
++        d->box[ai]=lw_damage_union(d->box[ai],d->box[bi]);
++        d->box[bi]=d->box[--d->count];
++    }
++    for (unsigned i=0;i<d->count;++i) lv_obj_invalidate_area(d->parent,d->box+i);
++}

@@ -1,0 +1,181 @@
+diff --git a/host/v6_host.c b/host/v6_host.c
+--- a/host/v6_host.c
++++ b/host/v6_host.c
+@@ -186,4 +186,117 @@
+     *p=(lw_host_pointer_t){0};
+ }
++
++/* Independent native camera; never writes a plan, actor, meal, or controller. */
++extern int meal_key_info(unsigned a);
++static unsigned visible_start,seen_bites[2],tracked_start;
++static bool served_probe;
++static unsigned long long flush_area;
++static unsigned flush_calls;
++static FILE *bites_roi;
++static void kitchen_flush(lv_event_t *e)
++{
++    const lv_area_t *a=lv_event_get_param(e);
++    if (a) {flush_area+=(unsigned)lv_area_get_width(a)*(unsigned)lv_area_get_height(a);++flush_calls;}
++}
++static void meal_watch_init(void)
++{
++    lv_display_add_event_cb(lv_display_get_default(),kitchen_flush,LV_EVENT_FLUSH_START,NULL);
++}
++static int meal_capture(const char *out)
++{
++    if (!bites_roi) {
++        char path[780];
++        if(snprintf(path,sizeof(path),"%s/meal-frames.rgb565",out)>=(int)sizeof(path))return -1;
++        bites_roi=fopen(path,"wb");
++    }
++    lv_display_t *d=lv_display_get_default();
++    lv_draw_buf_t *buf=d?lv_display_get_buf_active(d):NULL;
++    if (!bites_roi || !buf || !buf->data || buf->header.w!=1024 || buf->header.h!=600 ||
++        buf->header.stride!=2048 || buf->header.cf!=LV_COLOR_FORMAT_RGB565)return -1;
++    for(unsigned y=277;y<529;++y)
++        if(fwrite(buf->data+2048*y+2*536,1,664,bites_roi)!=664)return -1;
++    return 0;
++}
++static void meal_log_person(const lw_life_t *w,unsigned actor)
++{
++    const lw_life_plan_t *t=&w->plan[actor];
++    const lw_life_person_t *p=&w->state.people[actor];
++    lw_life_pose_t pose=lw_life_pose(w,actor);
++    fprintf(stderr,",%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%d,%d,%u,%u",
++        p->room,p->seat,(unsigned)t->phase,(unsigned)(t->phase==LW_PHASE_BITE),
++        t->phase_ms,t->duration_ms,t->token,t->ack,(unsigned)t->canceled,
++        (unsigned)t->suspended,(unsigned)pose.kind,(unsigned)pose.frame,(unsigned)pose.behind,
++        pose.x,pose.y,w->state.kitchen.bites[actor],(unsigned)t->intent.action);
++}
++static int meal_observe(const lw_life_t *w,unsigned ms,const char *out,double elapsed)
++{
++    const lw_v6_kitchen_t *k=&w->state.kitchen;
++    bool is_bite=w->plan[0].phase==LW_PHASE_BITE || w->plan[1].phase==LW_PHASE_BITE;
++    lw_life_metrics_t m;lw_v6_metrics(&m);
++    if(k->phase==LW_V6_KITCHEN_SERVED && !tracked_start){
++        tracked_start=ms;
++        fprintf(stderr,"MEAL_SERVE,%u,%u,%u,%u\n",ms,(unsigned)w->state.world_s,k->recipe,w->caps.camera);
++    }
++    if(tracked_start && !served_probe) {
++        if(w->caps.camera==2 && !m.transitioning)served_probe=true;
++        else if(!m.transitioning && !w->paused) {
++            lw_v6_host_speed(m.speed,false);
++            (void)lw_v6_switch(w->caps.camera==1?LW_V6_SPACE_LIVING:LW_V6_SPACE_KITCHEN);
++        }
++    }
++    if(is_bite && !visible_start) {
++        visible_start=ms;
++        lw_v6_host_speed(1,false);
++        fprintf(stderr,"MEAL_SLOW,%u,%u,%u\n",ms,(unsigned)w->state.world_s,w->caps.camera);
++    }
++    if(tracked_start || is_bite) {
++        bool record=visible_start && w->caps.camera==2 && getenv("LW_MEAL_FILM");
++        if(record && meal_capture(out))return -1;
++        fprintf(stderr,"MEAL_QA,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%llu,%u,%u",
++             ms,(unsigned)lv_tick_get(),(unsigned)w->state.world_s,w->caps.camera,w->paused,
++             (unsigned)m.speed,(unsigned)k->phase,(unsigned)k->recipe,k->seated,
++             (unsigned)m.transitioning,(unsigned)record,(unsigned)(elapsed*1000.0),
++             flush_area,flush_calls,(unsigned)w->missed_frames);
++        meal_log_person(w,0);meal_log_person(w,1);
++        fprintf(stderr,",%d,%d",meal_key_info(0),meal_key_info(1));
++        fputs("\n",stderr);
++    }
++    for (unsigned a=0;a<2;++a)if(w->plan[a].phase==LW_PHASE_BITE)seen_bites[a]++;
++    if(visible_start && ((ms>visible_start+18000u && !k->bites[0]&&!k->bites[1]) ||
++                        ms>visible_start+48000u))return 1;
++    return 0;
++}
++
++
++static int meal_fixed(const char *out)
++{
++    const lw_life_t *w=lw_v6_world();
++    unsigned quiet=0,done_at=0;
++    lw_v6_host_speed(60,false);
++    meal_watch_init();
++    for (unsigned i=0;i<30000;++i) {
++        unsigned ms=(i+1)*50;
++        flush_area=0;flush_calls=0;
++        double start=host_wall_ms();
++        v5_host_test_advance(50);
++        if (!lw_life_verify(w)) return 77;
++        const bool active=w->plan[0].phase==LW_PHASE_BITE || w->plan[1].phase==LW_PHASE_BITE;
++        if (active)quiet=0;else ++quiet;
++        if (meal_observe(w,ms,out,host_wall_ms()-start)<0) return 72;
++        if (visible_start && !active && quiet>10) {
++            visible_start=0;
++            lw_v6_host_speed(60,false);
++        }
++        if (tracked_start && !w->state.kitchen.bites[0]&&!w->state.kitchen.bites[1]) {
++            if (!done_at)done_at=i;
++            if (w->state.kitchen.phase==LW_V6_KITCHEN_EMPTY || i>done_at+1600u) break;
++        }
++        if(i%20==0 || w->plan[0].phase==LW_PHASE_WAIT_PAGE ||
++           w->plan[1].phase==LW_PHASE_WAIT_PAGE)yield_io();
++    }
++    if (bites_roi && fclose(bites_roi))return 74;
++    return 0;
++}
++
+ static int frame_bmp(const char *out,const char *file)
+ {
+@@ -215,8 +328,9 @@
+     const lw_life_t *w=lw_v6_world();
+     lw_v6_host_speed(1,false);
+-    if (frame_bmp(out,"01-living")) return 1;
++    if (!getenv("LW_MEAL_FIXED") && frame_bmp(out,"01-living")) return 1;
+     if (lw_v6_switch(LW_V6_SPACE_BEDROOM)) return 1;
+     uint8_t sky=w->state.sky;
+     if (!lw_v6_switch(LW_V6_SPACE_KITCHEN) || !settle(2)) return 1;
++    if (getenv("LW_MEAL_FIXED"))return meal_fixed(out);
+     if (frame_bmp(out,"02-kitchen") || sky!=w->state.sky) return 1;
+     if (!lw_v6_switch(LW_V6_SPACE_BEDROOM) || !settle(3)) return 1;
+@@ -272,4 +386,5 @@
+         unsigned seconds=(unsigned)v6_host_param(argc,argv,4,90,1,36000);
+         unsigned fps=(unsigned)v6_host_param(argc,argv,9,2,0,25);
++        meal_watch_init();
+         unsigned frames=0;
+         unsigned next=0;
+@@ -285,5 +400,10 @@
+                 v5_host_test_clock(civil,(minute/60u)%24u,minute%60u,true);
+             }
++            flush_area=0;flush_calls=0;
++            double ms_start=host_wall_ms();
+             v5_host_test_advance(50);
++            int event=meal_observe(w,t+50u,out,host_wall_ms()-ms_start);
++            if(event<0){result=9;break;}
++            if(event>0)break;
+             if (!lw_life_verify(w)) {fprintf(stderr,"invalid native state at %u\n",t);result=6;break;}
+             if (fps && t>=next) {
+@@ -298,4 +418,5 @@
+                 w->plan[1].phase==LW_PHASE_WAIT_PAGE) yield_io();
+         }
++        if (bites_roi && fclose(bites_roi)) return 74;
+         printf("native frames exported=%u elapsed_ms=%.0f cpu_ms=%.0f working_set_peak=%llu\n",
+                 frames,host_wall_ms()-logbook.start,host_cpu_ms()-logbook.cpu,
+diff --git a/firmware/components/lw_ui/src/lw_v6_meal.inc b/firmware/components/lw_ui/src/lw_v6_meal.inc
+--- a/firmware/components/lw_ui/src/lw_v6_meal.inc
++++ b/firmware/components/lw_ui/src/lw_v6_meal.inc
+@@ -52,8 +52,9 @@
+ static void bite_mount(void)
+ {
++    if (getenv("LW_BITE_OFF")) return;
+     if (!cast.front || !cast.world || cast.world->caps.camera!=LW_V6_SPACE_KITCHEN) return;
+     if (bite_view.surface) bite_dispose();
+     if (!bite_compatible(cast.world->bank)) return;
+-    bite_view.surface=lw_v6_space_alloc(2u*MEAL_BYTES);
++    bite_view.surface=getenv("LW_BITE_OOM")?NULL:lw_v6_space_alloc(2u*MEAL_BYTES);
+     if (!bite_view.surface) return;
+     cast.metrics->live_bytes+=2u*MEAL_BYTES;
+@@ -61,5 +62,5 @@
+         meal_actor_t *r=&bite_view.view[a];
+         r->pixels=bite_view.surface+a*MEAL_BYTES;
+-        r->obj=lv_image_create(cast.front);
++        r->obj=getenv("LW_BITE_OBJ") && a?NULL:lv_image_create(cast.front);
+         if (!r->obj) {bite_dispose();return;}
+         lv_obj_remove_flag(r->obj,LV_OBJ_FLAG_CLICKABLE|LV_OBJ_FLAG_SCROLLABLE);
+@@ -151,2 +152,4 @@
+ static void bite_tick(const lw_light_scene_t *light) {(void)light;}
+ #endif
++
++int meal_key_info(unsigned a){const meal_actor_t *r=&bite_view.view[a];return !r->shown?-1:(int)r->stamp;}

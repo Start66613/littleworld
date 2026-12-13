@@ -1,0 +1,99 @@
+diff --git a/firmware/components/lw_ui/src/lw_v6_food_contact.inc b/firmware/components/lw_ui/src/lw_v6_food_contact.inc
+index b704306a12f1a236e1cf341f970dca60f4e24ad2..4c022f36cc3c6dabe9263bc54977eaf8f05a923a 100644
+--- a/firmware/components/lw_ui/src/lw_v6_food_contact.inc
++++ b/firmware/components/lw_ui/src/lw_v6_food_contact.inc
+@@ -4,10 +4,17 @@
+  * SPDX-License-Identifier: MIT */
+ #include "lw_v6_runtime.h"
+ #include "lw_v6_rooms_geometry.h"
++#include "lw_v6_meal_parts.h"
++
++bool lw_v6_meal_dishes_ready(void)
++{
++    return table_art.pixels && table_art.slot[0].image && table_art.slot[1].image;
++}
+ 
+ static unsigned tray_contact_frame(const lw_life_t *w, unsigned actor,
+                                    const lw_v6_kitchen_t *s)
+ {
++    if (!lw_v6_meal_pair_sync()) return 0;
+     if (!w || w->paused || s != &w->state.kitchen || w->caps.camera != LW_V6_SPACE_KITCHEN ||
+         !s->bites[actor] || s->bites[actor] > LW_V6_KITCHEN_BITES || !(s->seated & (1u << actor))) return 0;
+     const lw_life_plan_t *p = &w->plan[actor];
+diff --git a/firmware/components/lw_ui/src/lw_v6_meal.inc b/firmware/components/lw_ui/src/lw_v6_meal.inc
+index 5e1d3a96302fe1f57de4fc4e77758150f86e3da5..7c511eb5e7cbc853acb84d0064f208d5df9f0b17 100644
+--- a/firmware/components/lw_ui/src/lw_v6_meal.inc
++++ b/firmware/components/lw_ui/src/lw_v6_meal.inc
+@@ -1,5 +1,6 @@
+ /* Kitchen-only front arm and teaspoon cels. The seat and its shadow stay
+  * in the rear layer. Food quantity and all action clocks are read-only. */
++#include "lw_v6_meal_parts.h"
+ #ifndef LW_V6_MEAL_ANIMATION
+ #define LW_V6_MEAL_ANIMATION 1
+ #endif
+@@ -19,6 +20,7 @@ typedef struct {
+ static struct {
+     meal_actor_t view[2];
+     uint8_t *surface;
++    bool awaiting_table;
+ } bite_view;
+ static void bite_dispose(void)
+ {
+@@ -53,6 +55,10 @@ static void bite_mount(void)
+ {
+     if (!cast.front || !cast.world || cast.world->caps.camera!=LW_V6_SPACE_KITCHEN) return;
+     if (bite_view.surface) bite_dispose();
++    /* A late table may attach once. Never retry an arm allocation failure
++     * on every tick; the next kitchen visit gets a new mount. */
++    bite_view.awaiting_table=!lw_v6_meal_dishes_ready();
++    if (bite_view.awaiting_table) return;
+     if (!bite_compatible(cast.world->bank)) return;
+     bite_view.surface=lw_v6_space_alloc(2u*MEAL_BYTES);
+     if (!bite_view.surface) return;
+@@ -136,10 +142,11 @@ static bool bite_paint(unsigned a,const lw_light_scene_t *light)
+ }
+ static void bite_tick(const lw_light_scene_t *light)
+ {
++    const bool linked=lw_v6_meal_pair_sync();
+     if (!bite_view.surface) return;
+     for (unsigned a=0;a<2;++a) {
+         meal_actor_t *r=&bite_view.view[a];
+-        if (!bite_paint(a,light) && r->shown) {
++        if ((!linked || !bite_paint(a,light)) && r->shown) {
+             visible(r->obj,false);
+             r->shown=false;
+         }
+@@ -150,3 +157,17 @@ static void bite_dispose(void) {}
+ static void bite_mount(void) {}
+ static void bite_tick(const lw_light_scene_t *light) {(void)light;}
+ #endif
++
++bool lw_v6_meal_pair_sync(void)
++{
++#if LW_V6_MEAL_ANIMATION
++    /* Either view can tick first. Complete a deferred mount before either
++     * endpoint chooses an animation frame, not one frame afterwards. */
++    if (!lw_v6_meal_dishes_ready()) return false;
++    if (bite_view.awaiting_table) bite_mount();
++    return cast.world && cast.world->caps.camera==LW_V6_SPACE_KITCHEN &&
++           bite_view.surface && bite_view.view[0].obj && bite_view.view[1].obj;
++#else
++    return false;
++#endif
++}
+diff --git a/firmware/components/lw_ui/src/lw_v6_meal_parts.h b/firmware/components/lw_ui/src/lw_v6_meal_parts.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..eb4ece6f2e1eb7c5b840ea6a217f1dca0942178e
+--- /dev/null
++++ b/firmware/components/lw_ui/src/lw_v6_meal_parts.h
+@@ -0,0 +1,10 @@
++/* Transient ownership checks for the two kitchen overlays. The LVGL task
++ * owns both layers. Read current resources, not last tick's visible poses.
++ * SPDX-License-Identifier: MIT */
++#pragma once
++#include <stdbool.h>
++
++bool lw_v6_meal_dishes_ready(void);
++/* LVGL task only. Resolves a pending table/hand mount at most once and
++ * returns false while either overlay is unavailable. */
++bool lw_v6_meal_pair_sync(void);

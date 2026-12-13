@@ -1,0 +1,89 @@
+diff --git a/host/lw_art_weather_oracle.h b/host/lw_art_weather_oracle.h
+new file mode 100644
+index 0000000..391f7b3
+--- /dev/null
++++ b/host/lw_art_weather_oracle.h
+@@ -0,0 +1,62 @@
++/* Isolated weather renderer test ONLY. Renders original LVGL weather at
++ * controlled ticks and exports unaltered, tightly packed RGB565 frames.
++ * No model, state, image assets, runtime files, edits or device access.
++ * SPDX-License-Identifier: MIT */
++#pragma once
++#include "lw_v52_effects.h"
++#ifdef _WIN32
++#include <fcntl.h>
++#include <io.h>
++#endif
++
++static int lw_art_weather_oracle(void)
++{
++#ifdef _WIN32
++    if(_setmode(_fileno(stdout),_O_BINARY)<0) return 128;
++#endif
++    enum {FRAMES=360,W=1024,H=600};
++    lv_display_t *display=lv_display_get_default();
++    lv_obj_t *parent=lv_obj_create(lv_screen_active());
++    lv_obj_remove_style_all(parent);
++    lv_obj_set_size(parent,W,H);
++    lv_obj_remove_flag(parent,LV_OBJ_FLAG_SCROLLABLE);
++    lv_obj_set_style_bg_color(parent,lv_color_hex(0x3c506f),0);
++    lv_obj_set_style_bg_opa(parent,LV_OPA_COVER,0);
++    lw_env_state_t *env=lw_v52_environment();
++    if (!env || !display || !parent) return 128;
++    *env=(lw_env_state_t){.wind_speed=467,.wind_gust=718,.wind_dir_deg=43,
++                           .quality=LW_ENV_QUALITY_FULL,.light=275};
++    lw_v52_effects_mount(parent,true);
++    unsigned active=0, snow_frames=0, wet_frames=0;
++    for (unsigned frame=0;frame<FRAMES;++frame) {
++        const unsigned mode=frame/60;
++        if (frame==300) {
++            lw_v52_effects_unmount();
++            if (lw_v52_effects_mounted()) return 129;
++            lw_v52_effects_mount(parent,true);
++        }
++        const bool snow=mode<2 || mode==5;
++        env->sky=snow?LW_ENV_SKY_SNOW:mode==3?LW_ENV_SKY_RAIN:LW_ENV_SKY_THUNDERSTORM;
++        env->art=snow?LW_ENV_ART_OVERCAST:mode==3?LW_ENV_ART_RAIN:LW_ENV_ART_STORM;
++        env->rain=snow?0:mode==3?430:960;
++        env->thunder_level=(frame==147 || frame==261)?780:0;
++        env->night=mode!=0 && mode!=3;
++        env->wind_dir_deg=(frame/19u*65u+29u)%360u;
++        env->quality=frame>=275 && frame<286?LW_ENV_QUALITY_REDUCED:
++                     frame>=286 && frame<293?LW_ENV_QUALITY_OFF:LW_ENV_QUALITY_FULL;
++        /* With and without occlusion, authored rain rings and snow layers. */
++        lw_v52_effects_courtyard_wet_layout(!snow&&frame<254,!snow&&frame>=235);
++        lw_v52_effects_snow_plate(mode==1);
++        s_test_tick+=frame%43==17?161u:frame%13==8?19u:frame%7==0?96u:50u;
++        lw_v52_effects_update(env,true,false);
++        lv_refr_now(display);
++        const lw_v52_effects_sample_t s=lw_v52_effects_sample();
++        active+=s.active; snow_frames+=s.snow!=0; wet_frames+=s.drops!=0;
++        lv_draw_buf_t *buf=lv_display_get_buf_active(display);
++        if (!buf || !buf->data || buf->header.stride!=W*2 || buf->data_size<W*H*2u ||
++            fwrite(buf->data,1,W*H*2u,stdout)!=W*H*2u) return 130;
++    }
++    lw_v52_effects_unmount();
++    fprintf(stderr,"weather-oracle active=%u snow=%u rain=%u\n",active,snow_frames,wet_frames);
++    return active==FRAMES && snow_frames>=175 && wet_frames>=160 ? 0:131;
++}
+diff --git a/host/main_v5_host.c b/host/main_v5_host.c
+index cf7e5ac..a20a71d 100644
+--- a/host/main_v5_host.c
++++ b/host/main_v5_host.c
+@@ -280,6 +280,8 @@ static int resident_test(bool with_fixture, bool with_book)
+     return ok && !left_pending ? 0 : 1;
+ }
+ 
++#include "lw_art_weather_oracle.h"
++
+ int main(int argc, char **argv)
+ {
+     const char *root = getenv("LW_RESOURCE_ROOT");
+@@ -348,6 +350,7 @@ int main(int argc, char **argv)
+         sync_local(NULL);
+         lv_timer_create(sync_local, 1000, NULL);
+     }
++    if (life_check && getenv("LW_ART_WEATHER_ORACLE")) return lw_art_weather_oracle();
+     lw_system_backend_t backend = {
+         .simulated = true,
+         .network_available = s_home_mode,

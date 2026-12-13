@@ -1,0 +1,201 @@
+diff --git a/firmware/components/lw_ui/src/lw_v6_kitchen_drizzle.inc b/firmware/components/lw_ui/src/lw_v6_kitchen_drizzle.inc
+new file mode 100644
+index 0000000..2367b50
+--- /dev/null
++++ b/firmware/components/lw_ui/src/lw_v6_kitchen_drizzle.inc
+@@ -0,0 +1,159 @@
++/* Kitchen window rivulets. SPDX-License-Identifier: MIT
++ *
++ * Five tiny fixed RGB565A8 cells between the mullions. The film lives under
++ * the residents and controls. There is no second weather clock or renderer.
++ */
++enum {
++    DROP_W = 12, DROP_H = 28, DROP_COUNT = 5,
++    DROP_BYTES = 3 * DROP_W * DROP_H, DROP_CADENCE_MS = 50
++};
++static const struct {
++    int16_t x, y;
++    uint8_t period, delay;
++} drop_anchors[DROP_COUNT] = {
++    {382, 149, 23, 1}, {438, 152, 31, 7}, {356, 195, 29, 15},
++    {468, 195, 37, 11}, {389, 240, 41, 4}
++};
++static struct {
++    lv_obj_t *objects[DROP_COUNT];
++    lv_image_dsc_t images[DROP_COUNT];
++    lv_timer_t *timer;
++    uint8_t *pixels;
++    uint32_t phase;
++    bool attempted;
++    bool ink[DROP_COUNT];
++} drizzle;
++
++static void drizzle_release(bool remove_children)
++{
++    if (drizzle.timer) lv_timer_delete(drizzle.timer);
++    for (unsigned i = 0; i < DROP_COUNT; ++i) {
++        if (!drizzle.objects[i]) continue;
++        lv_image_set_src(drizzle.objects[i], NULL);
++        lv_image_cache_drop(&drizzle.images[i]);
++        if (remove_children) lv_obj_delete(drizzle.objects[i]);
++    }
++    free(drizzle.pixels);
++    memset(&drizzle, 0, sizeof(drizzle));
++}
++
++static void drop_pixel(uint8_t *cell, int x, int y, uint16_t color, uint8_t opacity)
++{
++    if ((unsigned)x >= DROP_W || (unsigned)y >= DROP_H) return;
++    const unsigned i = (unsigned)(y * DROP_W + x);
++    cell[2 * i] = (uint8_t)color;
++    cell[2 * i + 1] = (uint8_t)(color >> 8);
++    cell[2 * DROP_W * DROP_H + i] = opacity;
++}
++
++static bool drop_stroke(uint8_t *cell, unsigned i, uint32_t tick, bool storm, bool dark)
++{
++    /* Bead sticks for a moment, gathers a short trail, then slides free. */
++    static const int8_t fall[] = {-1, 1, 2, 3, 3, 4, 5, 7, 10, 14, 18, 23, 28, 34, 41};
++    const uint32_t period = drop_anchors[i].period;
++    const uint32_t t = tick + drop_anchors[i].delay;
++    const unsigned a = t % period;
++    if (a >= sizeof(fall) / sizeof(fall[0])) return false;
++    const int v = fall[a];
++    const int dx = (int)((t / period * 5u + 3u * i) % 6u);
++    const int x = 4 + dx - (v + 1) / 12;
++    const int tail = (a < 6 ? 2 : a < 10 ? 5 : 8) + (storm ? 2 : 0);
++    if (v < 0 || v - tail >= DROP_H) return false;
++    const uint16_t pale = dark ? 0xaddcu : 0xf7ffu;
++    const uint16_t glass = dark ? 0x7598u : 0xcf3du;
++    const uint16_t shade = dark ? 0x1066u : 0x428fu;
++    const bool warm = view.plate[view.slot].pixels.key.lamp_on && (i == 1 || i == 3);
++    const uint16_t gleam = warm ? (dark ? 0xff38u : 0xffbbu) : pale;
++    const int shine = dark ? 105 : 181;
++    for (int j = tail; j >= 1; --j) {
++        const int offset = j >= 6 ? 1 : 0;
++        const int alpha = (tail - j + 1) * (dark ? 61 : 98) / tail;
++        drop_pixel(cell, x + offset, v - j, pale, (uint8_t)alpha);
++        if (j <= 5) drop_pixel(cell, x - 1 + offset, v - j, shade, (uint8_t)(alpha * 2 / 3));
++    }
++    /* Outline only the falling lens, not the whole tail. The tiny inverted
++     * light at its foot catches the pendant on the two panes closest to it. */
++    if (v >= 1 && v < DROP_H) {
++        drop_pixel(cell, x - 1, v, shade, dark ? 84 : 112);
++        drop_pixel(cell, x, v, pale, (uint8_t)shine);
++        drop_pixel(cell, x + 1, v, glass, dark ? 48 : 86);
++        if (a >= 4) {
++            drop_pixel(cell, x + 1, v - 1, glass, dark ? 41 : 55);
++            drop_pixel(cell, x - 1, v + 1, shade, dark ? 55 : 69);
++            drop_pixel(cell, x, v + 1, shade, dark ? 94 : 132);
++            drop_pixel(cell, x + 1, v + 1, gleam, dark ? 77 : 125);
++            drop_pixel(cell, x, v + 2, gleam, dark ? 61 : 92);
++        } else {
++            drop_pixel(cell, x, v + 1, shade, dark ? 72 : 92);
++        }
++    }
++    if (a > 5 && a < 13) {
++        drop_pixel(cell, 4 + dx, 3, pale, dark ? 45 : 67);
++        drop_pixel(cell, 4 + dx, 4, shade, 45);
++    }
++    return true;
++}
++
++static bool drizzle_needed(void)
++{
++    return view.scene && view.behind && view.room == LW_V6_SPACE_KITCHEN &&
++        inset_saved[view.slot].raw &&
++        (view.lighting.weather == LW_WEATHER_RAIN || view.lighting.weather == LW_WEATHER_STORM);
++}
++
++static void drizzle_advance(lv_timer_t *timer)
++{
++    (void)timer;
++    if (!drizzle.pixels || !drizzle_needed() || view.fading) return;
++    const bool storm = view.lighting.weather == LW_WEATHER_STORM;
++    const bool dark = view.plate[view.slot].pixels.key.profile == LW_V6_ROOM_NIGHT;
++    /* Rotate two cells per callback. A storm must not enqueue five extra
++     * dirty areas together with the residents, prop steam and transitions. */
++    const uint32_t tick = drizzle.phase++;
++    for (unsigned pass = 0; pass < 2; ++pass) {
++        const uint32_t ordinal = tick * 2u + pass;
++        const unsigned i = ordinal % DROP_COUNT;
++        const uint32_t frame = ordinal / DROP_COUNT;
++        uint8_t *tile = drizzle.pixels + i * DROP_BYTES;
++        memset(tile + 2 * DROP_W * DROP_H, 0, DROP_W * DROP_H);
++        bool now = drop_stroke(tile, i, frame, storm, dark);
++        if (storm) now |= drop_stroke(tile, i, frame + drop_anchors[i].period / 2u, true, dark);
++        if (now || drizzle.ink[i]) {
++            lv_image_cache_drop(&drizzle.images[i]);
++            lv_obj_invalidate(drizzle.objects[i]);
++        }
++        drizzle.ink[i] = now;
++    }
++}
++
++/* Called on the LVGL thread after the current window's own layout guard.
++ * Fail once for this wet interval, then use the static weather art. */
++static void drizzle_sync(void)
++{
++    if (!drizzle_needed()) {
++        if (drizzle.attempted) drizzle_release(true);
++        return;
++    }
++    if (drizzle.attempted) return;
++    drizzle.attempted = true;
++    drizzle.pixels = lw_pixel_alloc(DROP_COUNT * DROP_BYTES);
++    if (!drizzle.pixels) return;
++    memset(drizzle.pixels, 0, DROP_COUNT * DROP_BYTES);
++    drizzle.timer = lv_timer_create(drizzle_advance, DROP_CADENCE_MS, NULL);
++    if (!drizzle.timer) goto unavailable;
++    for (unsigned i = 0; i < DROP_COUNT; ++i) {
++        lv_obj_t *image = lv_image_create(view.behind);
++        if (!image) goto unavailable;
++        drizzle.objects[i] = image;
++        lv_obj_remove_flag(image, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
++        lv_image_set_antialias(image, false);
++        lv_obj_set_pos(image, drop_anchors[i].x, drop_anchors[i].y);
++        drizzle.images[i] = lw_pixel_rgb565_image(drizzle.pixels + DROP_BYTES * i, DROP_W, DROP_H, true);
++        lv_image_set_src(image, &drizzle.images[i]);
++    }
++    drizzle_advance(NULL);
++    return;
++unavailable:
++    drizzle_release(true);
++    drizzle.attempted = true;
++}
+diff --git a/firmware/components/lw_ui/src/lw_v6_rooms.c b/firmware/components/lw_ui/src/lw_v6_rooms.c
+index ce29c0a..27fde8c 100644
+--- a/firmware/components/lw_ui/src/lw_v6_rooms.c
++++ b/firmware/components/lw_ui/src/lw_v6_rooms.c
+@@ -286,6 +286,7 @@ static lv_obj_t *picture(lv_obj_t *parent, int x, int y)
+ 
+ #include "lw_v6_kitchen_floor.inc"
+ #include "lw_v6_window_weather.inc"
++#include "lw_v6_kitchen_drizzle.inc"
+ 
+ static void unbind_plate(unsigned index)
+ {
+@@ -466,6 +467,7 @@ static void scene_deleted(lv_event_t *event)
+     (void)event;
+     (void)lv_anim_delete(view.scene, NULL);
+     if (view.note_timer != NULL) lv_timer_delete(view.note_timer);
++    drizzle_release(false);
+     bedside_art_unmount();
+     lw_v6_rooms_fixtures_unmount();
+     request_cancel(&view.refresh);
+@@ -501,6 +503,7 @@ bool lw_v6_rooms_mount(lv_obj_t *parent, lw_v6_space_t room, lw_v6_room_route_cb
+     if (room == LW_V6_SPACE_KITCHEN) {
+         lw_v6_rooms_fixtures_mount(view.props, view.controls);
+         lw_v6_rooms_fixtures_tick(&view.lighting);
++        drizzle_sync();
+     } else if (room == LW_V6_SPACE_BEDROOM) {
+         bedside_art_mount(view.behind, pixels.base, &view.lighting);
+     }
+@@ -576,6 +579,7 @@ void lw_v6_rooms_tick(const lw_v6_room_lighting_t *lighting)
+         shade_plate(view.slot);
+         if (view.fading) shade_plate(view.slot ^ 1u);
+     }
++    drizzle_sync();
+     if (preparation.status == LW_V6_ROOM_LOAD_PENDING || preparation.status == LW_V6_ROOM_LOAD_READY ||
+         view.fading) return;
+ 

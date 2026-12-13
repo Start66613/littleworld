@@ -1,0 +1,331 @@
+diff --git a/tools/scene_atelier/README.md b/tools/scene_atelier/README.md
+index e871084..4f739b9 100644
+--- a/tools/scene_atelier/README.md
++++ b/tools/scene_atelier/README.md
+@@ -1,4 +1,4 @@
+-# 茶花小屋 · 场景像素层 05
++# 茶花小屋 · 场景像素层 07
+ 
+ 只在电脑上合成独立的审阅副本。不是卡镜像，不可把整个目录复制到 TF。以 `cbd2de3ccc009bdea6ffb3c06df486e7ba06bd86` 的资源读取契约为准，固定 1024×600、16 字节头、RGB565 小端、1:1 像素。Python 3.10+，依赖 Pillow、NumPy。
+ 
+@@ -12,7 +12,7 @@ python -B tools/scene_atelier/verify.py ART_SOURCE NEW_OVERLAY
+ - **庭院**：拱顶藤蔓、小花与同一花种的木栅挂环；石缝草、落瓣与陶盆釉。雨天挂环压低亮边。只改实际落笔的像素，新笔触从底图局部取环境色，不给整张底图套滤镜。
+ - 仅匹配 reviewed.json 的已核对底图及 wet-layout.bin。现有位置、窗扇、坐姿、窝、壁灯与主要动画范围逐像素回归。未重制原始法线，未改变贴图尺寸、采样坐标和运行时分配。单个同名资源替换 0 字节增量；scene-art.json 仅作审阅清单。
+ - 雨/雷雨四张需与同一生成批次的 40 字节 wet-layout.bin 一起测试，保留原宠物布局位。不是把资源直接替换进正式介质：正式构建还需重建完整资产清单。删除审阅副本即可回退，源文件无改动。
+-- 05 范围是 21 张公共兼容底图和 2 张 V6 原生空椅底图。仅在本地用已核对的原始空椅图生成；原始图不进补丁。雪景、卧室和厨房不在此批。两个内置校验的休息椅复合版也刻意不动。未知 SHA、错误长度、旧输出目录、索引不一致均中止。
++- 07 范围是 21 张公共兼容底图、2 张 V6 原生空椅底图和 3 张 LRM1 原生厨房图。仅在本地用已核对的原始空椅图生成；原始图不进补丁。雪景和卧室不在此批。厨房桌面竹编垫、茶花桌旗、烤箱巾和冰箱便笺在同一昼/昏/夜坐标；桌旗按遮挡蒙版收边到 489 行以内，餐具不烘进底图。LRM1 每次重算载荷 CRC。两个内置校验的休息椅复合版也刻意不动。未知 SHA、错误长度、旧输出目录、索引不一致均中止。
+ 
+ ### 公开资源回放
+ 
+diff --git a/tools/scene_atelier/kitchen.py b/tools/scene_atelier/kitchen.py
+new file mode 100644
+index 0000000..099ff4c
+--- /dev/null
++++ b/tools/scene_atelier/kitchen.py
+@@ -0,0 +1,143 @@
++"""Kitchen handwork. Coordinates in the native V6 plates, not a scaled mockup.
++
++The table linen is wholly inside the opaque apron-and-top region in
++lw_v6_room_asset_table_alpha. No dinner is baked into the table. The two
++place-mat centres are the same as the runtime bowls; they read empty before
++serving and after the table is cleared.
++"""
++from math import cos, pi, sin
++from random import Random
++
++from brushes import Layer, bloom, leaf, mix
++
++
++def mats():
++    plate = Layer()
++    for index, x in enumerate((643, 754)):
++        y = 460
++        # Braided rush. An elliptic perspective on the same plane as the table.
++        plate.oval(x+1, y+2, 28, 10, "a25d36", 133)
++        plate.oval(x, y, 28, 10, "a5633a", 217)
++        plate.oval(x, y, 27, 9, "e3a960", 251)
++        plate.oval(x, y-1, 24, 8, "f4c380")
++        plate.oval(x, y, 19, 6, "d79c5d")
++        plate.oval(x, y, 17, 5, "edb874")
++        for i in range(41):
++            a = 2*pi*(i+.18*index)/41
++            x0, y0 = x+27*cos(a), y+9*sin(a)
++            x1, y1 = x+23*cos(a+.06), y+7.2*sin(a+.06)
++            plate.line([(x0+1, y0+1), (x1+1, y1+1)], "925b3d", 125)
++            plate.line([(x0, y0), (x1, y1)], "ffda92" if i%5 else "fff1c4", 176)
++        for i in range(34):
++            a = 2*pi*(i+.5)/34
++            plate.dot(x+20*cos(a), y+6*sin(a), "ffc87d" if i%2 else "bc733e", 197)
++        # One different thread through each basket, never a UI selection.
++        for k in range(7):
++            a = (k-3)*.14 + (pi+.06 if index == 0 else -.06)
++            plate.line([(x+27*cos(a), y+9*sin(a)), (x+23*cos(a+.04), y+8*sin(a+.04))],
++                       "ac644e" if index == 0 else "919250", 165)
++    return plate
++
++
++def runner():
++    cloth = Layer()
++    centre = 699
++    rng = Random(72188)
++    # A distant rolled edge and a narrow shaded drop in front of the apron.
++    for y in range(442, 485):
++        r = 18 + round(4*min(30, y-442)/30)
++        left, right = centre-r, centre+r
++        top = y < 472
++        cloth.flat(left-1, y+1, 2*r+4, 1, "743e2a", 118)
++        shade = .06 if top else (.38 if y == 472 else .46)
++        linen = mix("fff0ca", "965444", shade+.05)
++        cloth.flat(left, y, r*2+1, 1, linen)
++        if y % 3 == 0:
++            cloth.flat(left+2, y, r*2-3, 1, "c5835b", 42)
++        for sign in (-1, 1):
++            edge = centre+sign*r
++            cloth.dot(edge, y, "8f5040", 217)
++            cloth.dot(edge-sign, y, "fff1bf" if top else "f4bf8c")
++            for i in (3, 4, 7):
++                ink = "bb635b" if i == 3 else "df8b73" if i == 4 else "8e934f"
++                cloth.dot(edge-sign*i, y, mix(ink, "854635", shade))
++            if y%3 == 0:
++                cloth.dot(edge-sign*5, y, "c98c68")
++                cloth.flat(edge-sign*9, y, 2, 1, "a49c57", 144)
++        for _ in range(4):
++            x = centre+rng.randint(-r+10, r-10)
++            cloth.flat(x, y, rng.choice([1,2]), 1, "bb7142" if rng.randrange(2) else "ffeccb", 49)
++    cloth.line([(681,442), (717,442)], "e7b67c", 180)
++    cloth.line([(678,471), (720,471)], "fff8d6", 226)
++    # The rose-grid emblem shares the rose/red thread of the sofa pillows.
++    for side in (-1,1):
++        for x,y,u,v,r in [(4,457,10,454,2.3),(7,458,12,460,2),(4,461,8,464,2.3)]:
++            leaf(cloth, (centre+side*x,y), (centre+side*u,v), r,
++                 ("777342","969356","a7aa65","d8cf80"), side, 228)
++        cloth.line([(centre,460),(centre+side*7,457),(centre+side*10,454)],"807c43",192)
++    bloom(cloth,centre,457,6.5,("a25047","d97563","ffa788","aa5041","edb25f"),7,.23,.55)
++    bloom(cloth,centre-1,457,3.7,("a95545","efa27d","ffbc94","b76445","ffd583"),5,.7,.57)
++    for x in range(678,721,4):
++        y = 484+rng.randint(1,4)
++        cloth.line([(x,484),(x-1,y)],"874e37",214)
++        cloth.line([(x+1,484),(x,y)],"f6c68e")
++        cloth.dot(x,y,"ffe1a0")
++    cloth.flat(678,482,43,1,"99584b")
++    cloth.flat(678,483,43,1,"f3c496")
++    for x in range(681,718,7):
++        cloth.line([(x-3,478),(x,475),(x+3,478),(x,481),(x-3,478)],"b46854")
++        cloth.dot(x,478,"f7cd8e")
++    return cloth
++
++
++def postcard():
++    # A tiny original landscape on the fridge, held by two ceramic magnets.
++    # Stepped rows put the picture at a slight angle to the handle.
++    p = Layer()
++    def at(u,v):
++        return 731+u+round(v*.1), 252+v-round(u*.095)
++    for v in range(26):
++        x,y=at(0,v)
++        p.line([(x+2,y+2), (x+39,y-2)], "694037", 120)
++        for u in range(38):
++            colour = "fff1ce" if 0<u<37 and v not in (0,25) else "b88759"
++            if 3<=u<=34 and 3<=v<=19:
++                colour = "9ab9b6" if v<8 else "c6d5b9" if v<12 else "f8c980"
++                if (u-26)**2+(v-8)**2<10: colour="fff5cc"
++                if v>11+int(sin(.33*u)*2): colour="8f9990"
++                if v>14+int(sin(.23*u-.85)*2): colour="80924e"
++                if v>16+int(cos(.24*u-1)*2): colour="647242"
++                if v>17 and u%5==1: colour="ef9e73"
++            p.dot(*at(u,v),colour)
++    for u,v,ink,r in [(4,1,"c25a4d",4),(35,22,"b9924b",2)]:
++        x,y=at(u,v)
++        p.oval(x+1,y+1,r,r,"784838",225)
++        p.oval(x,y,r,r,ink)
++        p.flat(x-1,y-2,2,1,"fff2b7",214)
++    return p
++
++
++def towel():
++    # Woven hanging towel over the oven rail. No covered controls or dial.
++    t = Layer()
++    t.fill([(241,356),(267,356),(268,380),(264,386),(239,386)],"693b2f",140)
++    for y in range(353,384):
++        u=237-round((y-353)/15)
++        for x in range(u,u+27):
++            off=x-u
++            check=((off//4)%2+(y//4)%2)
++            c=("fff0ca","f1c6aa","dc9281")[check]
++            depth= .19 if off in (1,2,7,15,16,23) else .06
++            if y<356:depth+=.1
++            if y in (377,378,381):c="ac5a54"
++            if y==382:c="ffdda7"
++            if off in (0,26) or y==383:c="954d3e"
++            t.dot(x,y,mix(c,"86382d",depth))
++    t.line([(238,352),(260,352),(264,353)],"a96447")
++    t.line([(238,353),(261,353)],"ffeca8")
++    return t
++
++
++def layers():
++    return {'rush-mats':mats(), 'tea-rose-runner':runner(),
++            'fridge-postcard':postcard(), 'rail-linen':towel()}
+diff --git a/tools/scene_atelier/reviewed.json b/tools/scene_atelier/reviewed.json
+index bbe162f..bc8409b 100644
+--- a/tools/scene_atelier/reviewed.json
++++ b/tools/scene_atelier/reviewed.json
+@@ -14,6 +14,15 @@
+   "daily-room.lwr": [
+     "da50673917fef45c696b68464257f329b7957dfcab39afdc2f1e35fa9dcebc39"
+   ],
++  "rooms/kitchen-day.lwrm": [
++    "13f5529165ac41f8bbb6772bd99520aa1f88be043497074fc2d4d148aeb83dba"
++  ],
++  "rooms/kitchen-dusk.lwrm": [
++    "fa5be8f373b8ab13909a46d9c8bf3d7444fa4220269ae8c8796dca459b488786"
++  ],
++  "rooms/kitchen-night.lwrm": [
++    "2437546faf6f5a65ce9c6652b50e898d069e0d47713949b45dae571f91100997"
++  ],
+   "weather/courtyard-bench-empty-day.lwr": [
+     "e284d8e72c71d0fefa9cfab3c51f24c7f91b391835ca342a937b9c46530fe644"
+   ],
+diff --git a/tools/scene_atelier/stage.py b/tools/scene_atelier/stage.py
+index 2bfcf12..611cd11 100644
+--- a/tools/scene_atelier/stage.py
++++ b/tools/scene_atelier/stage.py
+@@ -21,13 +21,15 @@ from PIL import Image, ImageFilter
+ from brushes import Layer, SIZE
+ import home
+ import garden
++import kitchen
+ 
+ HERE=Path(__file__).resolve().parent
+ REVIEWED=json.loads((HERE/'reviewed.json').read_text(encoding='utf-8'))
+ WET=[f'weather/courtyard-{sky}-{time}.lwr' for sky in ('rain','storm') for time in ('day','night')]
+ WET_INDEX='weather/wet-layout.bin'
+ REF={'home':'daily-room-day.lwr','garden':'courtyard-day.lwr'}
+-VERSION='camellia-05'
++VERSION='camellia-07'
++KITCHEN_REF='rooms/kitchen-day.lwrm'
+ 
+ 
+ def sha(raw):
+@@ -35,8 +37,13 @@ def sha(raw):
+ 
+ 
+ def unpack(raw):
+-    if len(raw)!=1228816 or raw[:12]!=struct.pack('<8sHH',b'LWSR0001',*SIZE):
+-        raise ValueError('Source must be a 1024x600 LWSR0001 plate')
++    if len(raw)!=1228816:
++        raise ValueError('Source must be a 1024x600 plate')
++    if raw[:4]==b'LRM1':
++        expected=struct.pack('<4sHHII',b'LRM1',*SIZE,1228800,zlib.crc32(raw[16:]))
++        if raw[:16]!=expected: raise ValueError('Invalid LRM1 header or CRC')
++    elif raw[:12]!=struct.pack('<8sHH',b'LWSR0001',*SIZE):
++        raise ValueError('Unknown plate header')
+     bits=np.frombuffer(raw,'<u2',offset=16).reshape(600,1024)
+     rgb=np.stack((bits>>11,(bits>>5)&63,bits&31),axis=2)
+     return ((rgb*255+np.array([15,31,15]))//np.array([31,63,31])).astype(np.uint8)
+@@ -52,7 +59,7 @@ def light_profile(rgb):
+ 
+ @functools.lru_cache(maxsize=6)
+ def painted(scene,wet,night):
+-    layers=home.layers() if scene=='home' else garden.layers(wet,night)
++    layers=(home.layers() if scene=='home' else kitchen.layers() if scene=='kitchen' else garden.layers(wet,night))
+     drawing=Layer(); bounds={}
+     for name,layer in layers.items():
+         drawing.merge(layer)
+@@ -70,7 +77,7 @@ def recolor(name,raw,scene,reference):
+     cx=np.nonzero(mask)
+     pixels=rgb[cx].astype(np.float32)
+     before=reference[cx]
+-    local=light_profile(rgb)[cx] if name!=REF[scene] else before
++    local=light_profile(rgb)[cx] if name!=REF.get(scene,KITCHEN_REF) else before
+     # Green leaves retain their colour under amber practicals. In blue shade
+     # use mostly native chroma, picking up an ambient floor from nearby stone.
+     illum=np.clip((local+7)/(before+7),.09,1.45)
+@@ -95,6 +102,11 @@ def recolor(name,raw,scene,reference):
+         tint=np.where(gate,glaze_strength*glaze+(1-glaze_strength)*local,tint)
+         tint=np.where(rose,.91*tint+.09*local,tint)
+         tint=np.where(fleck,.77*tint+.23*local,tint)
++    if scene=='kitchen':
++        # Keep neutral linen from turning orange twice in the lamp hotspot.
++        # Let the darkest corner pick up the room's evening blue wash.
++        tint=.82*tint+.18*(ink*mean)
++        tint=tint*(1-dark*.12)+local*dark*.12
+     if scene=='home':
+         # Expose fibres and existing cast shadow variations through the weave.
+         x,y=cx[1],cx[0]
+@@ -108,7 +120,11 @@ def recolor(name,raw,scene,reference):
+     out=np.frombuffer(raw,'<u2',offset=16).reshape(600,1024).copy()
+     count=int(np.count_nonzero(out[cx]!=bits));out[cx]=bits
+     if not 100<count<58000: raise ValueError(f'Unexpected paint coverage: {name}: {count}')
+-    after=raw[:16]+out.astype('<u2',copy=False).tobytes()
++    data=out.astype('<u2',copy=False).tobytes()
++    header=raw[:16]
++    if scene=='kitchen':
++        header=raw[:12]+struct.pack('<I',zlib.crc32(data))
++    after=header+data
+     return after,{'file':name,'scene':scene,'changed_pixels':count,
+                   'source':sha(raw),'result':sha(after),'crc32':f'{zlib.crc32(after):08x}',
+                   'bytes':len(after),'bounds_half_open':bounds}
+@@ -141,13 +157,17 @@ def build(base,output,fallback=None):
+         raw=read(name)
+         if raw is None: raise ValueError(f'Missing reference: {name}. Set --public-fallback for the public fixture.')
+         refs[scene]=light_profile(unpack(raw))
++    kitchen_source=read(KITCHEN_REF)
++    if kitchen_source is not None:
++        refs['kitchen']=light_profile(unpack(kitchen_source))
+     rows=[];wet_crcs={}
+     with tempfile.TemporaryDirectory(dir=output.parent,prefix='.camellia-') as d:
+         stage=Path(d)/'overlay';stage.mkdir()
+         for name in sorted(REVIEWED):
+             raw=read(name)
+             if raw is None: continue
+-            scene='garden' if 'courtyard' in name else 'home'
++            scene='kitchen' if name.startswith('rooms/kitchen-') else 'garden' if 'courtyard' in name else 'home'
++            if scene not in refs: raise ValueError(f'No lighting reference for {name}')
+             after,row=recolor(name,raw,scene,refs[scene])
+             dest=stage/name;dest.parent.mkdir(exist_ok=True,parents=True)
+             dest.write_bytes(after)
+@@ -169,7 +189,7 @@ def build(base,output,fallback=None):
+             (stage/WET_INDEX).write_bytes(updated)
+             rows.append({'file':WET_INDEX,'source':sha(old),'result':sha(updated),
+                          'crc32':f'{zlib.crc32(updated):08x}','bytes':len(updated)})
+-        audit={'version':VERSION,'format':'LWSR0001, RGB565-LE','canvas':list(SIZE),
++        audit={'version':VERSION,'format':'LWSR0001 / LRM1, RGB565-LE','canvas':list(SIZE),
+                'bytes_delta':0,'resources':rows}
+         (stage/'scene-art.json').write_text(json.dumps(audit,ensure_ascii=False,indent=2)+'\n',encoding='utf-8')
+         stage.rename(output)
+diff --git a/tools/scene_atelier/verify.py b/tools/scene_atelier/verify.py
+index 4b30d0f..9581f93 100644
+--- a/tools/scene_atelier/verify.py
++++ b/tools/scene_atelier/verify.py
+@@ -28,12 +28,28 @@ def verify(base,overlay,fallback=None):
+         after=(overlay/n).read_bytes()
+         check(raw is not None and sha(raw)==row['source'] and sha(after)==row['result'],n+' signature')
+         check(len(raw)==len(after)==row['bytes']==1228816,n+' size')
+-        check(after[:16]==raw[:16],n+' header')
++        if n.endswith('.lwrm'):
++            for data in (raw,after):
++                expected=struct.pack('<4sHHII',b'LRM1',1024,600,1228800,zlib.crc32(data[16:]))
++                check(data[:16]==expected,n+' LRM1 header/CRC')
++        else: check(after[:16]==raw[:16],n+' header')
+         check(f'{zlib.crc32(after):08x}'==row['crc32'],n+' CRC')
+         def plane(b):return np.frombuffer(b,'<u2',offset=16).reshape(600,1024)
+         diff=plane(raw)!=plane(after)
+         check(diff.sum()==row['changed_pixels'],n+' coverage')
+-        if row['scene']=='home':
++        if row['scene']=='kitchen':
++            # Exact renderer coverage. Everything else (windows, doors, lamp,
++            # counters, chairs, floor and activities) must be identical.
++            allowed=np.zeros_like(diff)
++            for y in range(441,490):
++                lo,hi=((579-(y-441)*19//34,826+(y-441)*27//34) if y<475 else
++                       (560,853) if y<484 else (571,839))
++                allowed[y,lo:hi+1]=True
++            allowed[348:389,230:273]=True
++            allowed[240:285,720:780]=True
++            check(not np.any(diff&~allowed),n+' outside table, oven rail, fridge note')
++            protected={'oven-dials':(189,321,289,350),'handle':(695,250,724,328)}
++        elif row['scene']=='home':
+             protected={'complete animated window':(0,0,297,272),
+                        'seated actors':(438,128,620,380),'pet bed':(855,372,1024,465),
+                        'interaction frame':(406,47,529,155),'central rug':(406,443,606,506)}

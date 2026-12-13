@@ -1,0 +1,161 @@
+diff --git a/firmware/components/lw_ui/src/lw_v6_window_weather.inc b/firmware/components/lw_ui/src/lw_v6_window_weather.inc
+--- a/firmware/components/lw_ui/src/lw_v6_window_weather.inc
++++ b/firmware/components/lw_ui/src/lw_v6_window_weather.inc
+@@ -72,10 +72,18 @@
+     {956,277,10,3, "...,,ww+,." ",www+++.,," "+-........"},
+ };
+ 
+-static void inset_release(unsigned slot)
++static bool garden_adjusted[2];
++
++static void inset_drop_stamps(unsigned slot)
+ {
+     free(inset_saved[slot].raw);
+     inset_saved[slot].raw = NULL;
++}
++
++static void inset_release(unsigned slot)
++{
++    inset_drop_stamps(slot);
++    garden_adjusted[slot] = false;
+ }
+ 
+ static bool inset_known(const lw_v6_room_pixels_t *p, bool kitchen)
+@@ -176,6 +184,7 @@
+     if (s->y < 175) opacity = opacity * 9 / 10;
+     return inset_mix(pixel, color, opacity);
+ }
++#include "lw_v6_garden_light.inc"
+ #undef INSET_RGB
+ 
+ static void inset_apply(unsigned slot)
+@@ -191,7 +200,15 @@
+     const size_t count = (kitchen ? sizeof(rain_panes) : sizeof(garden_frost)) / sizeof(*marks);
+     uint8_t *old = inset_saved[slot].raw;
+     if (old == NULL) {
+-        if (!active || !inset_known(p, kitchen)) return;
++        if (kitchen) {
++            if (!active || !inset_known(p, true)) return;
++        } else if (!garden_adjusted[slot]) {
++            if (!inset_known(p, false)) return;
++            garden_adjust(p);
++            garden_adjusted[slot] = true;
++            lv_image_cache_drop(&plate->base);
++        }
++        if (!active) return;
+         size_t size = 0;
+         for (size_t i = 0; i < count; ++i) {
+             const inset_stamp_t *s = &marks[i];
+@@ -230,6 +247,6 @@
+             }
+         }
+     }
+-    if (!active) inset_release(slot);
++    if (!active) inset_drop_stamps(slot);
+     lv_image_cache_drop(&plate->base);
+ }
+diff --git a/firmware/components/lw_ui/src/lw_v6_garden_light.inc b/firmware/components/lw_ui/src/lw_v6_garden_light.inc
+new file mode 100644
+--- /dev/null
++++ b/firmware/components/lw_ui/src/lw_v6_garden_light.inc
+@@ -0,0 +1,100 @@
++/* Small garden lantern, seen through the bedroom window. SPDX-License-Identifier: MIT
++ *
++ * This plate already contains a painted halo. Rebalance just that patch of
++ * masonry before the weather stamps, then paint a glint on the original
++ * glass. The profile comes from this plate, not either room's light switch.
++ */
++static char garden_lantern(int x, int y)
++{
++    static const char shape[] =
++        "........D........" "........C........" ".......BCD......."
++        "........C........" ".......ABB......." ".......BCC......."
++        ".......ACC......." "......ABBBB......" ".....AABCDCA....."
++        "....AABBCDCBA...." "....ABCBCDCCA...." "....ACDCCCDCB...."
++        "....ABCBCDDCB...." "..AABBBCDDDCCBA.." ".AABBBBCDCCCCBBA."
++        "ABBBCCDDDDDDCCCBA" ".ABCCBDDDDDCDCB.." ".ABEGCEFFGGCGCB.."
++        ".ABFFCEFIGGCGCB.." "..BEDCFGIGHCGBA.." "..BFDCHHFGHEFBA.."
++        "..BHGCHFFGHFFB..." "..BHGCHGFGHEFB..." "..CFFCFFHGFEDB..."
++        "...BCBFGGFFDBA..." "...CCDHHGGGDBA..." "...BBCCDDDCCB...."
++        "...ABCDEEDCBA...." "....ABBBBBAA....." ".....ABCCBA......"
++        ".......BCC......." ".......BCD......." ".......ABB......."
++        "........C........" "........B........" "........C........";
++    _Static_assert(sizeof(shape) == 17 * 36 + 1, "garden lantern stamp");
++    return (unsigned)(x-935) < 17u && (unsigned)(y-129) < 36u ?
++           shape[(y-129)*17 + x-935] : '.';
++}
++
++static uint16_t garden_lit(uint16_t c, unsigned phase, int x, int y)
++{
++    static const uint16_t glass[3][9] = {
++        {INSET_RGB(0x57443c), INSET_RGB(0x765648), INSET_RGB(0x916f5d),
++         INSET_RGB(0xc49c7d), INSET_RGB(0x856f60), INSET_RGB(0xb09c89),
++         INSET_RGB(0xc0b2a2), INSET_RGB(0xd4c4ac), INSET_RGB(0xf2e4c4)},
++        {INSET_RGB(0x452e2d), INSET_RGB(0x694332), INSET_RGB(0x915634),
++         INSET_RGB(0xc48653), INSET_RGB(0x97613e), INSET_RGB(0xb97c43),
++         INSET_RGB(0xd99755), INSET_RGB(0xf0b667), INSET_RGB(0xffcf7f)},
++        {INSET_RGB(0x362731), INSET_RGB(0x492e2d), INSET_RGB(0x774127),
++         INSET_RGB(0x9c5331), INSET_RGB(0xab5b2b), INSET_RGB(0xd88035),
++         INSET_RGB(0xf7ae4f), INSET_RGB(0xfdd97b), INSET_RGB(0xfff2bb)}
++    };
++    const int dx = x - 943, dy = y - 150;
++    const int d = dx*dx + dy*dy;
++    char mark = garden_lantern(x, y);
++    if (mark != '.') {
++        /* The slanted daylight reflection breaks up into a tiny wick at night. */
++        if (phase != LW_V6_ROOM_DAY && x >= 941 && x <= 945 && y >= 146 && y <= 153) {
++            mark = d <= 2 ? 'I' : d <= 7 ? 'H' : 'G';
++        }
++        return inset_mix(c, glass[phase][mark-'A'], phase == LW_V6_ROOM_DAY ? 28 : 23);
++    }
++    if (phase == LW_V6_ROOM_NIGHT) {
++        if (d >= 260) return c;
++        return inset_mix(c, INSET_RGB(0xffb653), (260-d)/34);
++    }
++    /* The masonry on both sides of the fixed mullion preserves the plate's
++     * original broken edges. Fade out before the drape or the garden. */
++    int w = (1296-d)/24;
++    if (w <= 0) return c;
++    if (w > 32) w = 32;
++    int r = (c >> 11) & 31, g = (c >> 5) & 63, b = c & 31;
++    if (r <= 12 || g <= b*2 || r*2 <= g) return c;
++    if (r < 24) w = w*(r-12)/12;
++    if (phase == LW_V6_ROOM_DUSK) w = w*2/5;
++    int red = (3*r + b + 2)/4;
++    int green = (7*g + 2*r + b + 6)/10;
++    int blue = (4*b + 2*r + g + 4)/10;
++    uint16_t stone = (uint16_t)((red << 11) | (green << 5) | blue);
++    if (garden_lantern(x+5,y-6) != '.') stone = inset_mix(stone,INSET_RGB(0x574046),7);
++    return inset_mix(c, stone, w);
++}
++
++static void garden_adjust(const lw_v6_room_pixels_t *p)
++{
++    for (int y = 119; y <= 181; ++y) {
++        const int hem = 958 + (y-119)/7;
++        for (int x = 909; x < hem; ++x) {
++            if (x >= 917 && x <= 923) continue;
++            uint8_t *raw = p->base + (y * LW_V6_ROOM_WIDTH + x)*2;
++            const uint16_t a = (uint16_t)(raw[0] | (raw[1] << 8));
++            const uint16_t b = garden_lit(a, p->key.profile, x, y);
++            raw[0] = (uint8_t)b;
++            raw[1] = (uint8_t)(b >> 8);
++        }
++    }
++    if (p->key.profile == LW_V6_ROOM_NIGHT) {
++        /* Warm highlights on the upward edges of three flower heads.
++         * These small arcs avoid every frost stamp, even when it thaws. */
++        static const uint16_t petals[][3] = {
++            {938,188,4}, {940,188,6}, {941,189,6}, {942,189,7}, {943,189,5},
++            {948,183,7}, {949,183,8}, {950,182,8}, {950,183,5}, {951,182,5},
++            {954,188,4}, {955,188,5}, {956,187,6}, {957,187,4}
++        };
++        for (size_t i=0; i<sizeof(petals)/sizeof(*petals); ++i) {
++            uint8_t *raw = p->base + (petals[i][1]*LW_V6_ROOM_WIDTH + petals[i][0])*2;
++            const uint16_t a = (uint16_t)(raw[0] | (raw[1] << 8));
++            const uint16_t b = inset_mix(a, INSET_RGB(0xffbd7c), petals[i][2]);
++            raw[0] = (uint8_t)b;
++            raw[1] = (uint8_t)(b >> 8);
++        }
++    }
++}

@@ -1,0 +1,47 @@
+diff --git a/host/v5_host_test.c b/host/v5_host_test.c
+index 9dc43f8..73f0733 100644
+--- a/host/v5_host_test.c
++++ b/host/v5_host_test.c
+@@ -839,7 +839,7 @@ static bool lw_art_meter_finish(void)
+     return true;
+ }
+ 
+-static bool lw_art_pair(const char *out, const char *label)
++bool lw_art_pair(const char *out, const char *label)
+ {
+     /* Paired ablation: pause the test clock. Hide only this feature's
+      * local image; reset any lit streak to its original cool palette.
+diff --git a/host/v6_host.c b/host/v6_host.c
+index 07decc2..e9c3283 100644
+--- a/host/v6_host.c
++++ b/host/v6_host.c
+@@ -249,8 +249,29 @@ static int exercise_yard(void)
+     return 0;
+ }
+ 
++/* Headless test-only: keep real V6 world, selected weather and native
++ * rendering. Pair only the local glint layer at one frozen LVGL tick. */
++extern bool lw_art_pair(const char *out,const char *label);
++static int exercise_reflections(const char *out)
++{
++    const lw_life_t *w=lw_v6_world();
++    unsigned sky=w->state.sky;
++    lw_v6_host_speed(1,false);
++    if (!lw_v6_switch(LW_V6_SPACE_YARD) || !settle(1)) return 121;
++    for (unsigned phase=0;phase<2;++phase) {
++        for (int i=0;i<(phase?17:36);++i) v5_host_test_advance(25);
++        if (!lw_life_verify(w) || w->state.sky!=sky || !lw_v51_test_yard_independent_plate()) return 122;
++        if (!lw_art_pair(out,phase?"b":"a")) return 123;
++    }
++    if (!lw_v6_switch(LW_V6_SPACE_LIVING) || !settle(0) || w->state.sky!=sky ||
++        lw_v51_courtyard_interactive() || !lw_life_verify(w)) return 124;
++    puts("PASS V6 reflection pair: 2 frozen ticks, unchanged sky, returned from independent yard");
++    return 0;
++}
++
+ static int exercise_scenes(const char *out)
+ {
++    if (getenv("LW_ART_PAIR")) return exercise_reflections(out);
+     if (getenv("LW_TEST_V6_YARD_ONLY")) return exercise_yard();
+     const lw_life_t *w=lw_v6_world();
+     lw_v6_host_speed(1,false);
