@@ -8,7 +8,7 @@ enum { TRAY_STILL, TRAY_PREP, TRAY_PLATE, TRAY_SIP, TRAY_STEP_MS = 80 };
 _Static_assert(40 * 22 <= TABLE_ART_CAPACITY, "tray art needs the original bowl slots");
 static struct {
     lv_timer_t *timer;
-    uint8_t phase, recipe, bites[2], motion, step, seats;
+    uint8_t phase, recipe, bites[2], motion, step, seats, contact[2];
     uint32_t served;
     bool seen;
 } tray;
@@ -326,3 +326,5 @@ static void tray_receive(const lw_v6_kitchen_t *s)
     }
     if (tray.timer) tray_draw();
 }
+
+#include "lw_v6_food_contact.inc"

@@ -237,7 +237,10 @@ void lw_v6_rooms_fixtures_tick(const lw_v6_room_lighting_t *light)
                                          (state->seated << 9));
     const uint32_t key = effect | ((uint32_t)(light->daylight >> 3) << 11) |
                          (light->lamp_on ? (1u << 16) : 0u) | (1u << 17);
-    if (fixtures.last_render == key) return;
+    if (fixtures.last_render == key) {
+        tray_contact_tick(valid ? state : NULL, false);
+        return;
+    }
     fixtures.last_render = key;
     const bool heat = valid && state->phase == LW_V6_KITCHEN_HEATING;
     if (table_art.pixels) {
@@ -266,6 +269,7 @@ void lw_v6_rooms_fixtures_tick(const lw_v6_room_lighting_t *light)
                 meal_draw(true, soup, index, state->bites[index], light);
         }
         tray_receive(valid ? state : NULL);
+        tray_contact_tick(valid ? state : NULL, true);
     } else {
         for (unsigned index = 0; index < 2; ++index) {
             set_visible(fixtures.ingredients[index], prepared);
