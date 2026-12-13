@@ -45,7 +45,8 @@ static inline void lw_menu_slider_skin(lv_obj_t *slider)
     lv_obj_set_style_pad_all(slider, 7, LV_PART_KNOB);
     lv_obj_set_style_outline_width(slider, 2, LV_PART_KNOB);
     lv_obj_set_style_outline_color(slider, lv_color_hex(MENU_SUNSET), LV_PART_KNOB);
-    lv_obj_set_style_outline_color(slider, lv_color_hex(MENU_GOLD), LV_PART_KNOB | LV_STATE_PRESSED);
+    const lv_style_selector_t held = (lv_style_selector_t)LV_PART_KNOB | (lv_style_selector_t)LV_STATE_PRESSED;
+    lv_obj_set_style_outline_color(slider, lv_color_hex(MENU_GOLD), held);
 }
 
 static inline void lw_menu_outline(lv_obj_t *obj)

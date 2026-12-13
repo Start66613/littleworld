@@ -434,18 +434,21 @@ static void draw_password(void)
     lv_obj_set_pos(keypad, 25, 231);
     lv_obj_set_size(keypad, 512, 246);
     lv_keyboard_set_textarea(keypad, c.password);
+    const lv_style_selector_t checked = (lv_style_selector_t)LV_PART_ITEMS | (lv_style_selector_t)LV_STATE_CHECKED;
+    const lv_style_selector_t pressed = (lv_style_selector_t)LV_PART_ITEMS | (lv_style_selector_t)LV_STATE_PRESSED;
+    const lv_style_selector_t checked_pressed = checked | (lv_style_selector_t)LV_STATE_PRESSED;
     lv_obj_set_style_text_font(keypad, &lv_font_montserrat_20, LV_PART_ITEMS);
     lv_obj_set_style_bg_color(keypad, lv_color_hex(PAPER), 0);
     lv_obj_set_style_bg_color(keypad, lv_color_hex(SOFT), LV_PART_ITEMS);
-    lv_obj_set_style_bg_color(keypad, lv_color_hex(MENU_SKY), LV_PART_ITEMS | LV_STATE_CHECKED);
-    lv_obj_set_style_bg_color(keypad, lv_color_hex(MENU_GOLD), LV_PART_ITEMS | LV_STATE_PRESSED);
+    lv_obj_set_style_bg_color(keypad, lv_color_hex(MENU_SKY), checked);
+    lv_obj_set_style_bg_color(keypad, lv_color_hex(MENU_GOLD), pressed);
     lv_obj_set_style_text_color(keypad, lv_color_hex(INK), LV_PART_ITEMS);
     /* Function keys are checked items, not ordinary letters. Override the
      * default light-theme dark ink for that state as well as its press. */
-    lv_obj_set_style_text_color(keypad, lv_color_hex(MENU_GOLD), LV_PART_ITEMS | LV_STATE_CHECKED);
-    lv_obj_set_style_text_color(keypad, lv_color_hex(MENU_SKY), LV_PART_ITEMS | LV_STATE_CHECKED | LV_STATE_PRESSED);
-    lv_obj_set_style_bg_color(keypad, lv_color_hex(MENU_GOLD), LV_PART_ITEMS | LV_STATE_CHECKED | LV_STATE_PRESSED);
-    lv_obj_set_style_text_color(keypad, lv_color_hex(MENU_SKY), LV_PART_ITEMS | LV_STATE_PRESSED);
+    lv_obj_set_style_text_color(keypad, lv_color_hex(MENU_GOLD), checked);
+    lv_obj_set_style_text_color(keypad, lv_color_hex(MENU_SKY), checked_pressed);
+    lv_obj_set_style_bg_color(keypad, lv_color_hex(MENU_GOLD), checked_pressed);
+    lv_obj_set_style_text_color(keypad, lv_color_hex(MENU_SKY), pressed);
     lv_obj_add_event_cb(keypad, keyboard, LV_EVENT_READY, NULL);
     lv_obj_add_event_cb(keypad, keyboard, LV_EVENT_CANCEL, NULL);
 }
