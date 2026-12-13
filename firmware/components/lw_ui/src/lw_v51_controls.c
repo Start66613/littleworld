@@ -8,13 +8,14 @@
 #include "lw_content.h"
 #include "lw_sfx.h"
 #include "lw_v51_motion.h"
+#include "lw_v5_menu.h"
 
 LV_FONT_DECLARE(lw_font_18);
 LV_FONT_DECLARE(lw_font_22);
 LV_FONT_DECLARE(lw_font_28);
 LV_FONT_DECLARE(lw_font_device_18);
 
-enum { PAPER = 0xfff8ef, SOFT = 0xece0d3, INK = 0x382b25, MUTED = 0x68594f, AMBER = 0x9a5842 };
+enum { PAPER = MENU_SHEET, SOFT = MENU_KEY, INK = MENU_INK, MUTED = MENU_MUTED, AMBER = MENU_GOLD };
 typedef enum { VIEW_CONTROLS, VIEW_WIFI, VIEW_PASSWORD } view_t;
 typedef enum {
     CLOSE, OPEN_WIFI, BACK_WIFI, BACK_CONTROLS, WIFI_SWITCH, SCAN,
@@ -74,13 +75,28 @@ static lv_obj_t *label(lv_obj_t *parent, const char *text, const lv_font_t *font
 static lv_obj_t *button(lv_obj_t *parent, const char *text, int x, int y, int w, int h,
                         command_t id, bool selected)
 {
-    lv_obj_t *obj = box(parent, x, y, w, h, selected ? AMBER : SOFT, 12);
+    lv_obj_t *obj = box(parent, x, y, w, h, selected ? AMBER : SOFT, 15);
     lv_obj_add_flag(obj, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_set_style_bg_opa(obj, LV_OPA_80, LV_STATE_PRESSED);
-    lv_obj_set_style_opa(obj, LV_OPA_50, LV_STATE_DISABLED);
+    lv_obj_set_style_bg_color(obj, lv_color_hex(selected ? MENU_SUNSET : MENU_PRESSED), LV_STATE_PRESSED);
+    lv_obj_set_style_bg_color(obj, lv_color_hex(selected ? MENU_MUTED : MENU_ROW), LV_STATE_DISABLED);
     lv_obj_t *caption = label(obj, text, &lw_font_18, 0, 0, w - 10, selected ? PAPER : INK);
     lv_obj_set_style_text_align(caption, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_center(caption);
+    /* The existing command ID still owns the entire hit area, including the glyph. */
+    lw_menu_art_t glyph = MENU_COUNT;
+    switch (id) {
+    case OPEN_WIFI: glyph = MENU_WIFI; break;
+    case MUTE: glyph = c.system->prefs.muted ? MENU_SPEAKER : MENU_MUTE; break;
+    case NIGHT: glyph = MENU_MOON; break;
+    case BLANK: glyph = MENU_SLEEP; break;
+    case TIME: glyph = MENU_CLOCK; break;
+    case MUSIC: glyph = MENU_MUSIC; break;
+    default: break;
+    }
+    if (glyph != MENU_COUNT) {
+        lw_menu_icon(obj, glyph, 12, (h - 32) / 2);
+        lv_obj_set_width(caption, w - 50);
+        lv_obj_align(caption, LV_ALIGN_CENTER, 17, 0);
+    } else lv_obj_center(caption);
     lv_obj_add_event_cb(obj, command, LV_EVENT_CLICKED, (void *)(intptr_t)id);
     lw_v51_motion_press(obj);
     return obj;
@@ -93,7 +109,10 @@ static void set_text(lv_obj_t *caption, const char *value)
 
 static void set_button(lv_obj_t *button_object, const char *value, bool enabled, bool visible)
 {
-    set_text(lv_obj_get_child(button_object, 0), value);
+    lv_obj_t *text = lv_obj_get_child(button_object, 0);
+    set_text(text, value);
+    if (button_object != c.scan_button)
+        lv_obj_set_style_text_color(text, lv_color_hex(enabled ? MENU_INK : 0x9daeb8), 0);
     if (enabled) lv_obj_remove_state(button_object, LV_STATE_DISABLED);
     else lv_obj_add_state(button_object, LV_STATE_DISABLED);
     if (visible) lv_obj_remove_flag(button_object, LV_OBJ_FLAG_HIDDEN);
@@ -176,20 +195,20 @@ static void slider_change(lv_event_t *event)
 
 static void slider(int y, unsigned volume)
 {
-    label(c.panel, volume ? "音量" : "亮度", &lw_font_22, 38, y, 130, INK);
+    lw_menu_icon(c.panel, volume ? MENU_SPEAKER : MENU_SUN, 34, y);
+    label(c.panel, volume ? "音量" : "亮度", &lw_font_22, 79, y + 2, 70, INK);
     unsigned value = volume ? c.system->prefs.volume : c.system->prefs.brightness;
     char percent[12];
     snprintf(percent, sizeof(percent), "%u%%", value);
-    c.slider_label[volume] = label(c.panel, percent, &lw_font_18, 466, y + 4, 62, MUTED);
+    c.slider_label[volume] = label(c.panel, percent, &lw_font_18, 466, y + 4, 62, AMBER);
+    lv_obj_set_style_text_align(c.slider_label[volume], LV_TEXT_ALIGN_RIGHT, 0);
     lv_obj_t *obj = lv_slider_create(c.panel);
     lv_obj_set_pos(obj, 153, y + 11);
     lv_obj_set_size(obj, 289, 10);
-    lv_obj_set_ext_click_area(obj, 16);
+    lv_obj_set_ext_click_area(obj, 17);
     lv_slider_set_range(obj, volume ? 0 : 10, 100);
     lv_slider_set_value(obj, (int32_t)value, LV_ANIM_OFF);
-    lv_obj_set_style_bg_color(obj, lv_color_hex(SOFT), LV_PART_MAIN);
-    lv_obj_set_style_bg_color(obj, lv_color_hex(AMBER), LV_PART_KNOB);
-    lv_obj_set_style_bg_color(obj, lv_color_hex(AMBER), LV_PART_INDICATOR);
+    lw_menu_slider_skin(obj);
     if (volume ? c.system->backend.volume == NULL : c.system->backend.brightness == NULL) {
         lv_obj_add_state(obj, LV_STATE_DISABLED);
     }
@@ -199,14 +218,17 @@ static void slider(int y, unsigned volume)
 
 static void draw_controls(void)
 {
-    c.heading = label(c.panel, "控制中心", &lw_font_28, 34, 25, 356, INK);
+    lw_menu_icon(c.panel, MENU_MORE, 34, 24);
+    c.heading = label(c.panel, "控制中心", &lw_font_28, 79, 25, 310, INK);
     button(c.panel, "关闭", 438, 18, 92, 48, CLOSE, false);
-    button(c.panel, "Wi-Fi", 34, 87, 130, 57, OPEN_WIFI, true);
+    button(c.panel, "Wi-Fi", 34, 87, 130, 57, OPEN_WIFI, false);
     char status[80];
     wifi_status(status, sizeof(status));
     c.summary = label(c.panel, status, &lw_font_18, 187, 104, 325, MUTED);
+    box(c.panel, 34, 163, 494, 1, MENU_LINE, 0);
     slider(184, 0);
     slider(250, 1);
+    box(c.panel, 34, 300, 494, 1, MENU_LINE, 0);
     button(c.panel, c.system->prefs.muted ? "取消静音" : "静音", 34, 322, 150, 55, MUTE, false);
     button(c.panel, "切换夜间", 204, 322, 150, 55, NIGHT, false);
     button(c.panel, "关闭屏幕", 374, 322, 154, 55, BLANK, false);
@@ -332,7 +354,8 @@ static void refresh_wifi(void)
 static void draw_wifi(void)
 {
     button(c.panel, "返回", 26, 18, 88, 48, BACK_CONTROLS, false);
-    c.heading = label(c.panel, "Wi-Fi", &lw_font_28, 136, 27, 254, INK);
+    lw_menu_icon(c.panel, MENU_WIFI, 136, 25);
+    c.heading = label(c.panel, "Wi-Fi", &lw_font_28, 181, 26, 210, INK);
     button(c.panel, "关闭", 438, 18, 92, 48, CLOSE, false);
     c.summary = label(c.panel, "", &lw_font_18, 32, 86, 499, MUTED);
     c.list_title = label(c.panel, "", &lw_font_18, 32, 122, 294, MUTED);
@@ -397,7 +420,12 @@ static void draw_password(void)
     c.password_toggle = button(c.panel, "显示", 445, 89, 84, 49, SHOW_PASSWORD, false);
     lv_textarea_set_placeholder_text(c.password, "输入密码");
     lv_obj_set_style_text_font(c.password, &lw_font_22, 0);
-    lv_obj_set_style_bg_color(c.password, lv_color_hex(PAPER), 0);
+    lv_obj_set_style_bg_color(c.password, lv_color_hex(MENU_SKY), 0);
+    lv_obj_set_style_text_color(c.password, lv_color_hex(INK), 0);
+    lv_obj_set_style_border_color(c.password, lv_color_hex(MENU_OFF), 0);
+    lv_obj_set_style_text_color(c.password, lv_color_hex(MUTED), LV_PART_TEXTAREA_PLACEHOLDER);
+    lv_obj_set_style_bg_color(c.password, lv_color_hex(MENU_GOLD), LV_PART_CURSOR);
+    lv_obj_set_style_border_color(c.password, lv_color_hex(MENU_GOLD), LV_PART_CURSOR);
     button(c.panel, "连接", 399, 154, 130, 48, CONNECT, true);
     c.note = label(c.panel, c.system->backend.simulated ? "模拟连接，无需真实密码" : "连接成功后可保存密码",
                    &lw_font_18, 30, 168, 351, MUTED);
@@ -407,7 +435,17 @@ static void draw_password(void)
     lv_obj_set_size(keypad, 512, 246);
     lv_keyboard_set_textarea(keypad, c.password);
     lv_obj_set_style_text_font(keypad, &lv_font_montserrat_20, LV_PART_ITEMS);
-    lv_obj_set_style_bg_color(keypad, lv_color_hex(SOFT), 0);
+    lv_obj_set_style_bg_color(keypad, lv_color_hex(PAPER), 0);
+    lv_obj_set_style_bg_color(keypad, lv_color_hex(SOFT), LV_PART_ITEMS);
+    lv_obj_set_style_bg_color(keypad, lv_color_hex(MENU_SKY), LV_PART_ITEMS | LV_STATE_CHECKED);
+    lv_obj_set_style_bg_color(keypad, lv_color_hex(MENU_GOLD), LV_PART_ITEMS | LV_STATE_PRESSED);
+    lv_obj_set_style_text_color(keypad, lv_color_hex(INK), LV_PART_ITEMS);
+    /* Function keys are checked items, not ordinary letters. Override the
+     * default light-theme dark ink for that state as well as its press. */
+    lv_obj_set_style_text_color(keypad, lv_color_hex(MENU_GOLD), LV_PART_ITEMS | LV_STATE_CHECKED);
+    lv_obj_set_style_text_color(keypad, lv_color_hex(MENU_SKY), LV_PART_ITEMS | LV_STATE_CHECKED | LV_STATE_PRESSED);
+    lv_obj_set_style_bg_color(keypad, lv_color_hex(MENU_GOLD), LV_PART_ITEMS | LV_STATE_CHECKED | LV_STATE_PRESSED);
+    lv_obj_set_style_text_color(keypad, lv_color_hex(MENU_SKY), LV_PART_ITEMS | LV_STATE_PRESSED);
     lv_obj_add_event_cb(keypad, keyboard, LV_EVENT_READY, NULL);
     lv_obj_add_event_cb(keypad, keyboard, LV_EVENT_CANCEL, NULL);
 }
@@ -550,12 +588,13 @@ void lw_v51_controls_open(lv_obj_t *parent, lw_system_t *system, const lw_v51_co
     }
     c.system = system;
     c.hooks = hooks;
-    c.overlay = box(parent, 0, 0, 1024, 600, INK, 0);
+    c.overlay = box(parent, 0, 0, 1024, 600, MENU_SHADOW, 0);
     lv_obj_set_style_bg_opa(c.overlay, LV_OPA_30, 0);
     lv_obj_add_flag(c.overlay, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_event_cb(c.overlay, dismiss_outside, LV_EVENT_CLICKED, NULL);
     lv_obj_add_event_cb(c.overlay, swipe_close, LV_EVENT_GESTURE, NULL);
     c.panel = box(c.overlay, 431, 46, 561, 508, PAPER, 24);
+    lw_menu_outline(c.panel);
     lv_obj_add_flag(c.panel, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_GESTURE_BUBBLE);
     render(VIEW_CONTROLS);
     /* The live room shares the display bus. The scrim and frame land once;
