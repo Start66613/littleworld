@@ -248,6 +248,8 @@ static int r5_partial(resident_view_t *r,const uint8_t *pack,lw_life_pose_t v,
     return 1;
 }
 
+#include "lw_v6_turn.inc"
+
 static bool paint(lw_life_pose_t v,const lw_light_scene_t *light)
 {
     unsigned a=v.actor;
@@ -255,6 +257,11 @@ static bool paint(lw_life_pose_t v,const lw_light_scene_t *light)
     const lw_life_plan_t *t=&cast.world->plan[a];
     const lw_cel_clip_t *c=&cast.world->bank->clips[a][v.kind];
     if (!v.token || !c->count || !r->image) return false;
+#if LW_V6_READER_TURN
+    const int turn=turn_choose(cast.world->bank,&v);
+    const lw_cel_clip_t *plain=c;
+    if (turn>=0) c=&turn_shape;
+#endif
     const uint8_t *tiles=a==1 && v.kind==LW_CEL_READ ? r5_side_for(cast.world->bank):NULL;
     const bool cached=tiles && r5_tail_owned(r);
     if (tiles) {
@@ -282,6 +289,14 @@ static bool paint(lw_life_pose_t v,const lw_light_scene_t *light)
         uint8_t *raw=cached ? r->pixels+R5_ALIGN : cast.scratch;
         if (!cached) {
             const unsigned idx=tiles ? 0u:v.frame;
+#if LW_V6_READER_TURN
+            if (turn>=0) {
+                if (!turn_frame(cast.world->bank,turn,raw)) {
+                    c=plain;
+                    if (!lw_cel_frame(c,idx,raw,LW_CEL_MAX_BYTES)) return false;
+                }
+            } else
+#endif
             if (!lw_cel_frame(c,idx,raw,LW_CEL_MAX_BYTES)) return false;
             if (tiles) r5_snapshot(tiles,raw,raw+R5_ALIGN);
         }
