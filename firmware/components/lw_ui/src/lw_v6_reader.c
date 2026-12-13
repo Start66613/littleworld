@@ -345,19 +345,84 @@ static lv_obj_t *text_label(lv_obj_t *parent, const char *msg, int x, int y, int
     return label;
 }
 
+#include "lw_v6_paper_marks.inc"
+
+/* Paint each tiny mark inside an existing hit target. Nothing is attached to
+ * the scrolling body, and no extra input objects, timers or layers are needed. */
+static void draw_paper_mark(lv_event_t *event)
+{
+    lv_obj_t *hit = lv_event_get_target_obj(event);
+    const unsigned action = (unsigned)(uintptr_t)lv_event_get_user_data(event);
+    const bool down = lv_obj_has_state(hit, LV_STATE_PRESSED);
+    const bool disabled = lv_obj_has_state(hit, LV_STATE_DISABLED);
+    const lv_image_dsc_t *art;
+    lv_area_t box;
+    lv_obj_get_coords(hit, &box);
+    int x = box.x1 + 9;
+    int dy = down ? 2 : 0;
+    lv_color_t ink = lv_color_hex(0xffcf89);
+    if (action >= ACTION_BOOK) {
+        static const lv_image_dsc_t *const covers[] = {
+            &paper_book0, &paper_book1, &paper_book2, &paper_book3
+        };
+        art = covers[(action - ACTION_BOOK) % 4u];
+    } else if (action == ACTION_SHELF) {
+        art = &paper_open;
+        x = box.x1 + 11;
+    } else if (action == ACTION_MARK) {
+        art = &paper_flag;
+        x = box.x1 + 12;
+        ink = lv_obj_get_style_text_color(hit, LV_PART_MAIN);
+    } else {
+        const bool next = action == ACTION_NEXT;
+        art = next ? &paper_next : &paper_prev;
+        const int step = down ? 2 : 0;
+        x = box.x1 + (lv_area_get_width(&box) - 10) / 2 + (next ? 34 + step : -34 - step);
+        if (disabled) ink = lv_color_hex(C_SOFT);
+        dy = 0;
+    }
+    const int y = box.y1 + (lv_area_get_height(&box) - art->header.h) / 2 + dy;
+    const lv_area_t rect = {x, y, x + art->header.w - 1, y + art->header.h - 1};
+    lv_draw_image_dsc_t mark;
+    lv_draw_image_dsc_init(&mark);
+    mark.src = art;
+    mark.antialias = false;
+    mark.recolor = ink;
+    lv_draw_image(lv_event_get_layer(event), &mark, &rect);
+}
+
+/* The same pressed finish is applied after toggling a bookmark, not just
+ * when constructing the page. Light text never lands on the pale key. */
+static void paint_reader_button(lv_obj_t *hit, reader_action_t action, bool selected)
+{
+    const bool turn = action == ACTION_PREV || action == ACTION_NEXT;
+    const uint32_t rest = turn ? 0x283746 : selected ? C_ACCENT : C_CARD;
+    const uint32_t held = turn ? 0x425e71 : selected ? 0x693f34 : 0xe7cfad;
+    lv_obj_set_style_bg_color(hit, lv_color_hex(rest), LV_PART_MAIN);
+    lv_obj_set_style_bg_color(hit, lv_color_hex(held), LV_STATE_PRESSED);
+    lv_obj_set_style_text_color(hit, lv_color_hex(turn || selected ? C_PAPER : C_INK), LV_PART_MAIN);
+}
+
 static lv_obj_t *button(lv_obj_t *parent, const char *label, int x, int y, int w, int h,
                         reader_action_t action, bool selected, bool enabled)
 {
-    lv_obj_t *hit = surface(parent, x, y, w, h, selected ? C_ACCENT : C_CARD, 1);
+    lv_obj_t *hit = surface(parent, x, y, w, h, C_CARD, 1);
     lv_obj_add_flag(hit, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_event_cb(hit, handle_action, LV_EVENT_CLICKED, (void *)(uintptr_t)action);
-    lv_obj_set_style_bg_color(hit, lv_color_hex(C_BORDER), LV_STATE_PRESSED);
-    lv_obj_set_style_bg_color(hit, lv_color_hex(C_PARCHMENT), LV_STATE_DISABLED);
+    paint_reader_button(hit, action, selected);
+    lv_obj_set_style_bg_color(hit, lv_color_hex(0xe7ddce), LV_STATE_DISABLED);
+    lv_obj_set_style_border_color(hit, lv_color_hex(0xd4c7b7), LV_STATE_DISABLED);
+    lv_obj_set_style_text_color(hit, lv_color_hex(0x6f6259), LV_STATE_DISABLED);
     if (!enabled) lv_obj_add_state(hit, LV_STATE_DISABLED);
-    lv_obj_t *caption = text_label(hit, label, 0, 0, 0, selected ? C_PAPER : C_INK);
-    lv_obj_center(caption);
+    lv_obj_t *caption = text_label(hit, label, 0, 0, 0, C_INK);
+    lv_obj_remove_local_style_prop(caption, LV_STYLE_TEXT_COLOR, LV_PART_MAIN);
+    const int offset = action == ACTION_PREV ? 7 : action == ACTION_NEXT ? -7 :
+                       action == ACTION_MARK ? 10 : action == ACTION_SHELF ? 15 : 0;
+    lv_obj_align(caption, LV_ALIGN_CENTER, offset, 0);
+    if (offset) lv_obj_add_event_cb(hit, draw_paper_mark, LV_EVENT_DRAW_MAIN, (void *)(uintptr_t)action);
     return hit;
 }
+
 
 static void show_status(const char *text)
 {
@@ -396,11 +461,19 @@ static void show_shelf(void)
         const char *category = view.list.available[n] ? view.list.books[n].category : "";
         lv_obj_t *tile = surface(view.stage, x, y, 452, 62, C_CARD, 1);
         lv_obj_add_flag(tile, LV_OBJ_FLAG_CLICKABLE);
-        lv_obj_set_style_bg_color(tile, lv_color_hex(C_PARCHMENT), LV_STATE_PRESSED);
+        lv_obj_set_style_bg_color(tile, lv_color_hex(0xe9d6b6), LV_STATE_PRESSED);
+        lv_obj_set_style_border_color(tile, lv_color_hex(0xab7550), LV_STATE_PRESSED);
         if (!view.list.available[n]) lv_obj_add_state(tile, LV_STATE_DISABLED);
         lv_obj_add_event_cb(tile, handle_action, LV_EVENT_CLICKED, (void *)(uintptr_t)(ACTION_BOOK + n));
-        (void)text_label(tile, title, 15, 5, 414, C_INK);
-        (void)text_label(tile, category, 15, 30, 414, C_SOFT);
+        if (view.list.available[n]) {
+            lv_obj_add_event_cb(tile, draw_paper_mark, LV_EVENT_DRAW_MAIN,
+                                (void *)(uintptr_t)(ACTION_BOOK + n));
+        }
+        /* DOT needs a fixed height. The default content height lets long
+         * book titles reflow over the category, even after the atlas loads. */
+        lv_obj_t *name = text_label(tile, title, 32, 3, 414, C_INK);
+        lv_obj_set_height(name, 27);
+        (void)text_label(tile, category, 32, 30, 414, C_SOFT);
     }
     if (!view.list.count) {
         const char *message = view.loaded ? "本栏暂无可读内容" : "正在读取书目";
@@ -602,9 +675,7 @@ static void perform_action(reader_action_t action)
         view.progress.bookmark = view.progress.bookmark == view.page.page ?
             LW_V6_LIBRARY_NO_BOOKMARK : view.page.page;
         const bool marked = view.progress.bookmark == view.page.page;
-        lv_obj_set_style_bg_color(view.mark_button, lv_color_hex(marked ? C_ACCENT : C_CARD), LV_PART_MAIN);
-        lv_obj_set_style_text_color(lv_obj_get_child(view.mark_button, 0),
-                                    lv_color_hex(marked ? C_PAPER : C_INK), LV_PART_MAIN);
+        paint_reader_button(view.mark_button, ACTION_MARK, marked);
         lv_obj_add_state(view.jump_button, LV_STATE_DISABLED);
         save_position();
     } else if ((action == ACTION_CHAPTER_PREV || action == ACTION_CHAPTER_NEXT) &&
