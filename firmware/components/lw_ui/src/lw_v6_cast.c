@@ -132,6 +132,8 @@ static void bind_actor(resident_view_t *r)
     r->visible=r->painted=false;
 }
 
+#include "lw_v6_meal.inc"
+
 void lw_v6_cast_bind(lv_obj_t *plane,lv_obj_t *rear,lv_obj_t *overlay)
 {
     cast.front=plane;cast.rear=rear?rear:plane;cast.overlay=overlay;
@@ -144,10 +146,12 @@ void lw_v6_cast_bind(lv_obj_t *plane,lv_obj_t *rear,lv_obj_t *overlay)
     }
     for (unsigned a=0;a<2;++a) bind_actor(&cast.actor[a]);
     cast.speaking=UINT32_MAX;
+    bite_mount();
 }
 
 void lw_v6_cast_unbind(void)
 {
+    bite_dispose();
     for (unsigned a=0;a<2;++a) {
         resident_view_t *r=&cast.actor[a];
         if (r->group) lv_obj_delete(r->group);
@@ -374,6 +378,7 @@ void lw_v6_cast_render(void)
             (v.kind==LW_CEL_PUT && v.frame<10)) at_shelf=false;
         if (!paint(v,&light)) ++cast.metrics->failures;
     }
+    bite_tick(&light);
     if (cast.spine) visible(cast.spine,at_shelf);
     if (cast.actor[0].visible && cast.actor[1].visible &&
         cast.actor[0].last.behind==cast.actor[1].last.behind) {
