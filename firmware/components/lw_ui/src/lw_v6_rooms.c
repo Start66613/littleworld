@@ -452,11 +452,14 @@ static void controls_create(void)
     lv_obj_add_flag(view.note, LV_OBJ_FLAG_HIDDEN);
 }
 
+#include "lw_v6_bedside_art.inc"
+
 static void scene_deleted(lv_event_t *event)
 {
     (void)event;
     (void)lv_anim_delete(view.scene, NULL);
     if (view.note_timer != NULL) lv_timer_delete(view.note_timer);
+    bedside_art_unmount();
     lw_v6_rooms_fixtures_unmount();
     request_cancel(&view.refresh);
     unbind_plate(0);
@@ -491,6 +494,8 @@ bool lw_v6_rooms_mount(lv_obj_t *parent, lw_v6_space_t room, lw_v6_room_route_cb
     if (room == LW_V6_SPACE_KITCHEN) {
         lw_v6_rooms_fixtures_mount(view.props, view.controls);
         lw_v6_rooms_fixtures_tick(&view.lighting);
+    } else if (room == LW_V6_SPACE_BEDROOM) {
+        bedside_art_mount(view.behind, pixels.base, &view.lighting);
     }
     lv_obj_add_event_cb(view.scene, scene_deleted, LV_EVENT_DELETE, NULL);
     return true;
@@ -559,6 +564,7 @@ void lw_v6_rooms_tick(const lw_v6_room_lighting_t *lighting)
     const lw_weather_kind_t prior_weather = view.lighting.weather;
     view.lighting = *lighting;
     lw_v6_rooms_fixtures_tick(lighting);
+    if (view.room == LW_V6_SPACE_BEDROOM) bedside_art_tick(lighting);
     if (view.lighting.weather != prior_weather) {
         shade_plate(view.slot);
         if (view.fading) shade_plate(view.slot ^ 1u);
