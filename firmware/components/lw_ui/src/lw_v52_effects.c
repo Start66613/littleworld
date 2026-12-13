@@ -7,6 +7,7 @@
 #include "lw_v52_glass_water.h"
 #include "lw_v52_snow_view.h"
 #include "lw_v52_rain_motion.h"
+#include "lw_v52_lantern_water.h"
 #include "lw_pixel_utils.h"
 #include "lw_v52_weather_art.h"
 #include "src/misc/cache/instance/lv_image_cache.h"
@@ -52,6 +53,7 @@ static struct {
     lw_v52_gust_t gust;
     lw_wind_view_t wind;
     lw_v52_rain_motion_t rain;
+    lw_glint_t glint;
     unsigned gust_strength, gust_count, rain_ticks;
     bool gust_active, umbrella, water_aligned;
     loop_t loop[LOOP_COUNT];
@@ -125,6 +127,7 @@ void lw_v52_effects_mount(lv_obj_t *parent, bool courtyard)
     view.random = 0x52353232u ^ (lv_tick_get() | 1u);
     view.gust.random = view.random ^ 0x9e3779b9u;
     view.updated = view.particle_updated = lv_tick_get();
+    if (courtyard) lw_glint_mount(&view.glint,parent);
     for (unsigned i = 0; i < LOOP_COUNT; ++i) {
         view.loop[i].object = lv_image_create(parent);
         lv_obj_remove_flag(view.loop[i].object, LV_OBJ_FLAG_CLICKABLE);
@@ -267,6 +270,7 @@ void lw_v52_effects_courtyard_plate(const lv_image_dsc_t *plate, lw_env_art_t ar
     if (!view.mounted || !view.courtyard || !plate) return;
     if (view.plate == plate && view.plate_art == art && view.tint_opa == opacity) return;
     view.plate = plate;
+    view.glint.lantern = lw_glint_lit(plate);
     view.plate_art = art;
     view.tint_opa = opacity;
     for (unsigned i = 0; i < PLANTS; ++i) {
@@ -391,6 +395,9 @@ static void update_particles(const lw_env_state_t *env, unsigned ms)
             lv_obj_add_flag(view.drop[i], LV_OBJ_FLAG_HIDDEN);
             continue;
         }
+        if (view.courtyard)
+            lw_glint_drop(&view.glint,view.drop[i],i,view.x[i],view.y[i],
+                          env->night && env->quality==LW_ENV_QUALITY_FULL);
         lv_obj_set_pos(view.drop[i], view.x[i], view.y[i]);
         lv_obj_remove_flag(view.drop[i], LV_OBJ_FLAG_HIDDEN);
     }
@@ -471,6 +478,8 @@ void lw_v52_effects_rebase(uint32_t suspended_ms)
     if (view.courtyard) {
         view.wind.updated = view.updated - LW_WIND_STEP_MS;
         lw_v52_rain_motion_rebase(&view.rain, view.updated);
+        view.glint.begun += suspended_ms;
+        view.glint.updated = view.updated;
     }
     else view.glass.clock = view.updated - GLASS_DELAY;
     for (unsigned i = 0; i < LOOP_COUNT; ++i) {
@@ -582,6 +591,12 @@ void lw_v52_effects_update(const lw_env_state_t *env, bool background_ready, boo
                                   env->rain >= 100u && view.water_aligned,
                                   env->quality == LW_ENV_QUALITY_FULL, view.umbrella && view.water_aligned,
                                   night, env->rain, now);
+    if (view.courtyard)
+        lw_glint_update(&view.glint,view.plate,&view.rain,
+                        environmental && env->quality==LW_ENV_QUALITY_FULL &&
+                        view.water_aligned && view.umbrella && view.tint_opa==LV_OPA_TRANSP &&
+                        weather>=LW_ENV_ART_RAIN && view.plate_art==weather && env->rain>=100u && !snowing,
+                        weather==LW_ENV_ART_STORM,night,now);
     if (environmental && env->thunder_level > 0) lv_obj_remove_flag(view.flash, LV_OBJ_FLAG_HIDDEN);
     else lv_obj_add_flag(view.flash, LV_OBJ_FLAG_HIDDEN);
 }
@@ -607,6 +622,7 @@ void lw_v52_effects_unmount(void)
     if (view.courtyard) {
         if (view.wind.object) lv_obj_delete(view.wind.object);
         lw_v52_rain_motion_unmount(&view.rain);
+        lw_glint_release(&view.glint);
     }
     else gw_release(&view.glass);
     for (unsigned i = 0; i < LOOP_COUNT; ++i) reset_loop(&view.loop[i]);
