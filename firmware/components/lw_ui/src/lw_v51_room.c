@@ -514,6 +514,8 @@ static void set_text_color(lv_obj_t *object, uint32_t color)
     lv_obj_set_style_text_color(object, lv_color_hex(color), 0);
 }
 
+#include "lw_v51_wall_clock.inc"
+
 static void draw_envelope(void)
 {
     lv_obj_t *paper = panel(room.container, 173, 293, 38, 12, 0xf5cf9d, LV_OPA_COVER, 1);
@@ -531,7 +533,7 @@ static void draw_envelope(void)
 
 static void build_todo(void)
 {
-    room.todo = panel(room.container, TODO_X, TODO_Y, TODO_W, 44, 0x33232a, LV_OPA_60, 12);
+    room.todo = panel(room.container, TODO_X, TODO_Y, TODO_W, 44, 0x252e3b, LV_OPA_80, 12);
     lv_obj_set_style_border_width(room.todo, 1, 0);
     lv_obj_set_style_border_color(room.todo, lv_color_hex(0xffe0c5), 0);
     lv_obj_set_style_border_opa(room.todo, LV_OPA_40, 0);
@@ -541,12 +543,12 @@ static void build_todo(void)
     room.empty = text(room.todo, "暂无待办", &lw_font_18, 86, 6, 118, 0xffe5ce);
     for (unsigned i = 0; i < TODO_LIMIT; ++i) {
         room.rows[i] = panel(room.todo, 8, 34 + (int)i * TODO_ROW_H,
-                             TODO_W - 16, TODO_ROW_H - 3, 0x84665c, LV_OPA_30, 5);
+                             TODO_W - 16, TODO_ROW_H - 3, 0x526473, LV_OPA_40, 5);
         room.tick[i] = panel(room.rows[i], 5, 6, 15, 15, 0xfce2c3, LV_OPA_TRANSP, 4);
         lv_obj_set_style_border_width(room.tick[i], 1, 0);
         lv_obj_set_style_border_color(room.tick[i], lv_color_hex(0xfce2c3), 0);
         room.titles[i] = text(room.rows[i], "", lw_v5_body_font(), 29, 0, 150, 0xfff1db);
-        room.at[i] = text(room.rows[i], "", &lw_font_18, 153, 3, 81, 0xf1d0b1);
+        room.at[i] = text(room.rows[i], "", &lw_font_18, 153, 3, 81, 0xffdc9d);
         lv_obj_set_style_text_align(room.at[i], LV_TEXT_ALIGN_RIGHT, 0);
         visible(room.rows[i], false);
     }
@@ -568,9 +570,9 @@ static void update_todo(void)
             if (strcmp(lv_label_get_text(room.titles[i]), next[i].title) != 0) {
                 lv_obj_set_style_text_font(room.titles[i], lw_v51_ime_display_font(next[i].title), 0);
             }
+            room_reminder_measure(i, next[i].time);
             label_text(room.titles[i], next[i].title);
             label_text(room.at[i], next[i].time);
-            lv_obj_set_width(room.titles[i], next[i].time[0] == '\0' ? 202 : 121);
         }
     }
 }
@@ -962,7 +964,7 @@ static void paint_scene(room_variant_t variant)
     }
     lv_obj_set_style_image_recolor(room.photo, lv_color_hex(0x624557), 0);
     lv_obj_set_style_image_recolor_opa(room.photo, dark ? LV_OPA_50 : LV_OPA_TRANSP, 0);
-    const uint32_t text_color = dark ? 0xffe8cf : 0x553a35;
+    const uint32_t text_color = LW_V51_COMPACT_WALL_CLOCK ? 0xffda98 : (dark ? 0xffe8cf : 0x553a35);
     set_text_color(room.date, text_color);
     set_text_color(room.next, dark ? 0xffe8cf : 0x553a35);
     lv_obj_set_style_bg_color(room.next, lv_color_hex(dark ? 0x3c2935 : 0xf1ddc7), 0);
@@ -2118,6 +2120,9 @@ bool lw_v51_room_mount(lv_obj_t *parent, const char *root, bool courtyard_availa
     room.photo = image(room.container, FRAME_X, FRAME_Y, NULL);
     visible(room.photo, false);
     draw_envelope();
+#if LW_V51_COMPACT_WALL_CLOCK
+    wall_clock_mount();
+#else
     room.glass = lw_v51_glass_bind(room.container);
     if (!room.glass) {
         room.fallback_time = text(room.container, "--:--", &lw_font_88, 257, 48, 510, 0xfff4df);
@@ -2125,6 +2130,7 @@ bool lw_v51_room_mount(lv_obj_t *parent, const char *root, bool courtyard_availa
     }
     room.date = text(room.container, "", &lw_font_18, 342, 3, 340, 0x51362d);
     lv_obj_set_style_text_align(room.date, LV_TEXT_ALIGN_CENTER, 0);
+#endif
     room.next = text(room.container, "", &lw_font_18, 633, 155, 213, 0x51362d);
     lv_obj_set_height(room.next, lv_font_get_line_height(&lw_font_18) + 6);
     lv_obj_set_style_pad_hor(room.next, 7, 0);
@@ -2189,11 +2195,20 @@ void lw_v51_room_tick(const lw_ui_clock_t *clock, bool night)
         if (lw_date_valid(today)) {
             int index = (lw_days_from_civil(today.year, today.month, today.day) + 4) % 7;
             if (index < 0) index += 7;
+#if LW_V51_COMPACT_WALL_CLOCK
+            snprintf(date, sizeof(date), "%u月%u日 %s%s", clock->month, clock->day,
+                     weekdays[index], clock->stale ? "\n待校时" : "");
+#else
             snprintf(date, sizeof(date), "%u 月 %u 日  %s%s", clock->month, clock->day,
                      weekdays[index], clock->stale ? " · 待校时" : "");
+#endif
         }
     }
+#if LW_V51_COMPACT_WALL_CLOCK
+    wall_clock_date(date);
+#else
     label_text(room.date, date);
+#endif
     if (strcmp(room.painted, time) != 0) {
         memcpy(room.painted, time, sizeof(time));
         if (room.glass) {
@@ -2201,14 +2216,18 @@ void lw_v51_room_tick(const lw_ui_clock_t *clock, bool night)
             const uint16_t *pixels = scene != NULL ? (const uint16_t *)scene->data : NULL;
             lw_v51_glass_paint(time, pixels, room.variant == ROOM_DARK, room.glass_style);
         } else {
+#if LW_V51_COMPACT_WALL_CLOCK
+            wall_clock_finish(room.glass_style);
+#endif
             label_text(room.fallback_time, time);
         }
     }
     update_todo();
     char upcoming[192];
     if (clock != NULL && clock->trusted && lw_v5_reminders_summary(upcoming, sizeof(upcoming))) {
-        label_text(room.next, upcoming);
-        visible(room.next, true);
+        const bool repeated = room_reminder_repeated(upcoming);
+        if (!repeated) label_text(room.next, upcoming);
+        visible(room.next, !repeated);
     } else {
         visible(room.next, false);
     }
