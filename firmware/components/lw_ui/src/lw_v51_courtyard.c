@@ -1000,7 +1000,9 @@ static void refresh_backdrop(bool night)
         court.nap_legacy_plate = false;
     court.weather_pending = false;
     const bool independent=lw_v6_active();
-    const lv_image_dsc_t *weather = independent || court.nap_legacy_plate ? NULL : snow ?
+    const lv_image_dsc_t *weather = independent ?
+        (snow ? lw_v52_weather_art_bench_snow(night) : NULL) :
+        court.nap_legacy_plate ? NULL : snow ?
         lw_v52_weather_art_snow(true, night, &court.weather_pending) :
         lw_v52_weather_art_yard(art, night, &court.weather_pending);
     /* Overlap the exact weather read with the base/motion load. Don't bind
