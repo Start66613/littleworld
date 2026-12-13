@@ -306,14 +306,26 @@ static void snow_render(lw_snow_view_t *s, unsigned i, unsigned cap)
 static void snow_prepare_damage(lw_snow_view_t *s)
 {
     lw_weather_damage_t d={0};
+    unsigned goal=LW_DAMAGE_GOAL;
     for (unsigned i=0;i<LW_SNOW_FLAKES;++i) {
         const lw_snow_particle_t *p=s->particle+i;
-        if (!p->shown) continue;
         const int half=p->depth==2u?5:2+p->depth;
-        lw_damage_move(&d,s->flakes[i],p->x/LW_SNOW_Q-half-p->shown_x,
-                       p->y/LW_SNOW_Q-half-p->shown_y);
+        const int x=p->x/LW_SNOW_Q-half, y=p->y/LW_SNOW_Q-half;
+        /* New flakes have no previous rectangle. On visible arrivals or
+         * teleports leave two extra slots for the old/new edge footprints.
+         * Keep the ordinary snow budget on all other updates. */
+        if (!p->shown) {
+            const int size=2*half;
+            if (x<1024 && x+size>0 && y<600 && y+size>0 &&
+                (!s->winter_plate || p->rest_ms || !snow_behind_prop(p->depth,x,y,size)))
+                goal=LW_DAMAGE_GOAL-2u;
+            continue;
+        }
+        const int dx=x-p->shown_x, dy=y-p->shown_y;
+        if (dx>32 || dx< -32 || dy>100 || dy< -32) goal=LW_DAMAGE_GOAL-2u;
+        lw_damage_move(&d,s->flakes[i],dx,dy);
     }
-    lw_damage_prepare(&d);
+    lw_damage_prepare_to(&d,goal);
 }
 
 static void lw_snow_update(lw_snow_view_t *s, bool enabled, bool full, bool winter_plate,
@@ -360,6 +372,20 @@ static void lw_snow_update(lw_snow_view_t *s, bool enabled, bool full, bool wint
     if (!s->exhaling && (int32_t)(now - s->next_breath) >= 0) {
         s->exhaling=true; s->breathe=now; ++s->breaths;
         s->next_breath=now+3600u+snow_draw(s)%3400u;
+    }
+    /* The four exhaled puffs can enqueue a dozen tiny invalidations:
+     * movement, diameter and opacity. Their whole path is bounded by
+     * x = [509,574], y = [232,250] in scene space. Predeclare a local
+     * envelope; LVGL still handles any future out-of-envelope movement. */
+    if (full && s->exhaling && s->puffs[0]) {
+        lv_obj_t *parent = lv_obj_get_parent(s->puffs[0]);
+        if (parent) {
+            lv_area_t layer;
+            lv_obj_get_coords(parent, &layer);
+            const lv_area_t cloud = {layer.x1 + 508, layer.y1 + 231,
+                                     layer.x1 + 575, layer.y1 + 251};
+            lv_obj_invalidate_area(parent, &cloud);
+        }
     }
     for (unsigned i=0;i<LW_SNOW_PUFFS;++i) {
         lv_obj_t *o=s->puffs[i]; if (!o) continue;

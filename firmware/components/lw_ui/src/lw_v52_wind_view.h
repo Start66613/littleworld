@@ -129,6 +129,21 @@ static void lw_wind_update(lw_wind_view_t *w, uint32_t now, unsigned strength,
         w->visible += next.opacity != 0;
         if (old->x == next.x && old->y == next.y && old->reach == next.reach &&
             old->bend == next.bend && old->opacity == next.opacity && old->shade == next.shade) continue;
+        if (old->opacity && next.opacity) {
+            /* Reserve one dirty slot, rather than two, when the renderer
+             * would join the two streak bounds anyway. Keep long jumps split. */
+            const lv_area_t a = lw_wind_bounds(&layer, old);
+            const lv_area_t b = lw_wind_bounds(&layer, &next);
+            const lv_area_t both = {
+                a.x1 < b.x1 ? a.x1 : b.x1, a.y1 < b.y1 ? a.y1 : b.y1,
+                a.x2 > b.x2 ? a.x2 : b.x2, a.y2 > b.y2 ? a.y2 : b.y2
+            };
+            if (lv_area_get_size(&both) < lv_area_get_size(&a) + lv_area_get_size(&b)) {
+                *old = next;
+                lv_obj_invalidate_area(w->object, &both);
+                continue;
+            }
+        }
         if (old->opacity) {
             const lv_area_t dirty = lw_wind_bounds(&layer, old);
             lv_obj_invalidate_area(w->object, &dirty);

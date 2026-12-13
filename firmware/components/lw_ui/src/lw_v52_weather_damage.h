@@ -39,12 +39,13 @@ static void lw_damage_move(lw_weather_damage_t *d,lv_obj_t *obj,int dx,int dy)
     d->box[d->count++]=a;
 }
 
-static void lw_damage_prepare(lw_weather_damage_t *d)
+static void lw_damage_prepare_to(lw_weather_damage_t *d, unsigned goal)
 {
-    if (!d->parent || d->count<12u) return;
+    /* A wave of wraps can expose formerly hidden drops in the same tick. */
+    if (!d->parent || d->count == 0u) return;
     /* Leave slots for gusts, breathing, shadows, animals and other layers.
      * Merge only a handful of neighbouring boxes, at minimum area cost. */
-    while (d->count>LW_DAMAGE_GOAL) {
+    while (d->count>goal) {
         int best=11000;
         unsigned ai=0,bi=0;
         for (unsigned i=0;i+1<d->count;++i) for (unsigned j=i+1;j<d->count;++j) {
@@ -57,4 +58,9 @@ static void lw_damage_prepare(lw_weather_damage_t *d)
         d->box[bi]=d->box[--d->count];
     }
     for (unsigned i=0;i<d->count;++i) lv_obj_invalidate_area(d->parent,d->box+i);
+}
+
+static void lw_damage_prepare(lw_weather_damage_t *d)
+{
+    lw_damage_prepare_to(d, LW_DAMAGE_GOAL);
 }
