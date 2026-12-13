@@ -32,6 +32,8 @@
 #include <stdatomic.h>
 #endif
 #ifdef ESP_PLATFORM
+#include "esp_heap_caps.h"
+#include "esp_log.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #elif !defined(_WIN32)
@@ -500,7 +502,7 @@ static void *courtyard_loader(void *context)
     request_release(request);
     loader_set(&loader_busy, 0);
 #ifdef ESP_PLATFORM
-    vTaskDelete(NULL);
+    vTaskDeleteWithCaps(NULL);
 #elif defined(_WIN32)
     return 0;
 #else
@@ -526,7 +528,10 @@ static void start_request(void)
     loader_init(&request->canceled, 0);
     court.request = request;
 #ifdef ESP_PLATFORM
-    if (xTaskCreate(courtyard_loader, "lw_courtyard", 4096, request, 3, NULL) == pdPASS) return;
+    /* As for book I/O, keep transient SD worker stacks out of internal RAM. */
+    if (xTaskCreateWithCaps(courtyard_loader, "lw_courtyard", 6144, request, 3, NULL,
+                            MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) == pdPASS) return;
+    ESP_LOGE("lw_scene", "worker creation failed: lw_v51_courtyard");
 #elif defined(_WIN32)
     HANDLE worker = CreateThread(NULL, 0, courtyard_loader, request, 0, NULL);
     if (worker != NULL) { CloseHandle(worker); return; }

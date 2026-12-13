@@ -10,6 +10,20 @@
 #include "lw_v51_room.h"
 #include "lw_ui_clock.h"
 #include "lw_environment.h"
+#ifdef ESP_PLATFORM
+#include "esp_log.h"
+#include "esp_heap_caps.h"
+static void scene_log(const char *stage, unsigned room, unsigned elapsed)
+{
+    ESP_LOGI("lw_scene", "%s room=%u ms=%u internal=%u largest=%u psram_free=%u psram_largest=%u",
+             stage, room, elapsed, (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+             (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL),
+             (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM),
+             (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM));
+}
+#else
+#define scene_log(stage,room,elapsed) ((void)0)
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -206,6 +220,7 @@ static bool prepare(unsigned room,bool manual)
         (room==1 && !w->caps.yard) || (room==2 && !w->caps.kitchen) || (room==3 && !w->caps.bedroom)) return false;
     lw_v6_room_lighting_t env=light(room);
     if (room>=2 && !lw_v6_rooms_prepare((lw_v6_space_t)room,app.root_path,&env)) return false;
+    scene_log("request",room,0);
     app.request=room;
     app.manual=manual;
     app.request_time=lv_tick_get();
@@ -327,6 +342,7 @@ static void transition(uint32_t now)
             lw_v6_room_load_t status=lw_v6_rooms_load_status((lw_v6_space_t)app.request);
             if (status==LW_V6_ROOM_LOAD_PENDING && now-app.request_time<12000u) return;
             if (status!=LW_V6_ROOM_LOAD_READY) {
+                scene_log("load-failed",app.request,now-app.request_time);
                 ++app.metrics.failures;
                 lw_v6_rooms_cancel_prepare();clear_transition();return;
             }
@@ -343,6 +359,7 @@ static void transition(uint32_t now)
     }
     if (!revealed()) {
         if (now-app.request_time>12000u) {
+            scene_log("timeout",app.request,now-app.request_time);
             ++app.metrics.failures;
             clear_transition();
             app.hooks.present(LW_V5_HOME);
@@ -352,7 +369,8 @@ static void transition(uint32_t now)
     if (!app.reveal_at) {
         app.reveal_at=now;
         ++app.metrics.switches;
-        app.metrics.last_load_ms=now-app.request_time;
+        app.metrics.last_load_ms=lv_tick_get()-app.request_time;
+        scene_log("ready",app.request,app.metrics.last_load_ms);
         if (app.metrics.last_load_ms>app.metrics.peak_load_ms)
             app.metrics.peak_load_ms=app.metrics.last_load_ms;
         lw_v6_cast_render();
@@ -440,6 +458,7 @@ static void alive(lv_timer_t *timer)
         (void)lw_v6_reader_hold(app.root,app.library);
         app.metrics.live_bytes+=sizeof(lw_life_t)+sizeof(lw_life_state_t)+app.world->bank->bytes;
         app.metrics.ready=true;
+        scene_log("active",0,app.metrics.boot_ms);
         app.fps_base=now;
         observe(); app.env_tick=now;
         app.hooks.activate();

@@ -15,6 +15,8 @@
 #include <stdatomic.h>
 #endif
 #ifdef ESP_PLATFORM
+#include "esp_heap_caps.h"
+#include "esp_log.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #elif !defined(_WIN32)
@@ -156,7 +158,7 @@ static void *room_worker(void *context)
     request_release(request);
     (void)atomic_swap(&worker_busy, 0);
 #ifdef ESP_PLATFORM
-    vTaskDelete(NULL);
+    vTaskDeleteWithCaps(NULL);
 #elif defined(_WIN32)
     return 0;
 #else
@@ -180,8 +182,11 @@ static lw_v6_room_load_t request_start(room_request_t **destination, const char 
     atomic_setup(&request->stage, (unsigned)LW_V6_ROOM_LOAD_PENDING);
     *destination = request;
 #ifdef ESP_PLATFORM
-    if (xTaskCreate(room_worker, "lw_rooms", 4096, request, 3, NULL) == pdPASS)
+    /* As for book I/O, keep transient SD worker stacks out of internal RAM. */
+    if (xTaskCreateWithCaps(room_worker, "lw_rooms", 6144, request, 3, NULL,
+                            MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) == pdPASS)
         return LW_V6_ROOM_LOAD_PENDING;
+    ESP_LOGE("lw_scene", "worker creation failed: lw_v6_rooms");
 #elif defined(_WIN32)
     HANDLE thread = CreateThread(NULL, 0, room_worker, request, 0, NULL);
     if (thread != NULL) {
