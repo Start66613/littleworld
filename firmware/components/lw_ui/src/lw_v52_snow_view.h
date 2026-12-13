@@ -2,6 +2,7 @@
 #pragma once
 #include "lw_v52_effects.h"
 #include "lw_v52_snow_atlas.inc"
+#include "lw_v52_weather_damage.h"
 
 enum { LW_SNOW_FLAKES = 26, LW_SNOW_PUFFS = 4, LW_SNOW_PATCHES = 6, LW_SNOW_Q = 64, LW_SNOW_STEP_MS = 20 };
 typedef struct {
@@ -302,6 +303,19 @@ static void snow_render(lw_snow_view_t *s, unsigned i, unsigned cap)
     ++s->flakes_visible;
 }
 
+static void snow_prepare_damage(lw_snow_view_t *s)
+{
+    lw_weather_damage_t d={0};
+    for (unsigned i=0;i<LW_SNOW_FLAKES;++i) {
+        const lw_snow_particle_t *p=s->particle+i;
+        if (!p->shown) continue;
+        const int half=p->depth==2u?5:2+p->depth;
+        lw_damage_move(&d,s->flakes[i],p->x/LW_SNOW_Q-half-p->shown_x,
+                       p->y/LW_SNOW_Q-half-p->shown_y);
+    }
+    lw_damage_prepare(&d);
+}
+
 static void lw_snow_update(lw_snow_view_t *s, bool enabled, bool full, bool winter_plate,
                            bool night, unsigned gust, uint32_t now)
 {
@@ -338,6 +352,7 @@ static void lw_snow_update(lw_snow_view_t *s, bool enabled, bool full, bool wint
         s->pending_ms -= LW_SNOW_STEP_MS;
         for (unsigned i=0; i<cap; ++i) snow_step(s,i,air);
     }
+    if (s->courtyard && full) snow_prepare_damage(s);
     snow_render_patches(s);
     s->flakes_visible = 0;
     for (unsigned i=0; i<LW_SNOW_FLAKES; ++i) snow_render(s,i,cap);

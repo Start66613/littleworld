@@ -373,6 +373,27 @@ static void update_plants(const lw_env_state_t *env, bool environmental, uint32_
     }
 }
 
+/* Use the same advance for rendering and invalidation. Occlusion, resets
+ * and random draws stay in the original simulation, in their original order. */
+static lv_point_t rain_advance(const lw_env_state_t *env,unsigned i,unsigned ms)
+{
+    const int sign=env->wind_dir_deg!=LW_ENV_DIR_UNKNOWN && env->wind_dir_deg>180u?-1:1;
+    const unsigned speed=view.courtyard?17u+i%11u:4u+i%5u;
+    const int drift=view.courtyard?1+(int)(view.gust_strength/110u+view.drop_shift[i]/3u):0;
+    return (lv_point_t){sign*drift,(int)(speed*ms/50u)};
+}
+
+static void rain_prepare_damage(const lw_env_state_t *env,unsigned ms)
+{
+    lw_weather_damage_t d={0};
+    for (unsigned i=0;i<DROPS;++i) {
+        if (lv_obj_has_flag(view.drop[i],LV_OBJ_FLAG_HIDDEN)) continue;
+        const lv_point_t delta=rain_advance(env,i,ms);
+        lw_damage_move(&d,view.drop[i],delta.x,delta.y);
+    }
+    lw_damage_prepare(&d);
+}
+
 static void update_particles(const lw_env_state_t *env, unsigned ms)
 {
     const bool glass_occupies_window = !view.courtyard && (view.room_glass_active || view.room_window);
@@ -382,10 +403,9 @@ static void update_particles(const lw_env_state_t *env, unsigned ms)
     if (limit) ++view.rain_ticks;
     for (unsigned i = 0; i < DROPS; ++i) {
         if (i >= limit) { lv_obj_add_flag(view.drop[i], LV_OBJ_FLAG_HIDDEN); continue; }
-        const int speed = view.courtyard ? 17 + (int)(i % 11u) : 4 + (int)(i % 5u);
-        view.y[i] += (int16_t)(speed * ms / 50u);
-        const int direction = env->wind_dir_deg != LW_ENV_DIR_UNKNOWN && env->wind_dir_deg > 180u ? -1 : 1;
-        if (view.courtyard) view.x[i] += (int16_t)(direction * (1 + view.gust_strength / 110u + view.drop_shift[i] / 3u));
+        const lv_point_t delta=rain_advance(env,i,ms);
+        view.y[i]+=(int16_t)delta.y;
+        view.x[i]+=(int16_t)delta.x;
         const int x = view.x[i], y = view.y[i];
         if (y > (view.courtyard ? 570 : 184) || x < 0 || x > 1022) {
             reset_particle(i);
@@ -589,7 +609,10 @@ void lw_v52_effects_update(const lw_env_state_t *env, bool background_ready, boo
     } else if (now - view.particle_updated >= (view.courtyard ? 45u : 65u)) {
         const unsigned dt = now - view.particle_updated;
         view.particle_updated = now;
-        update_particles(env, dt > 140u ? 140u : dt);
+        const unsigned ms=dt>140u?140u:dt;
+        if (view.courtyard && env->quality==LW_ENV_QUALITY_FULL)
+            rain_prepare_damage(env,ms);
+        update_particles(env,ms);
     }
     if (view.courtyard)
         lw_v52_rain_motion_update(&view.rain, environmental && weather >= LW_ENV_ART_RAIN &&
