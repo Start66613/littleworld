@@ -83,7 +83,17 @@ def threshold(indoor):
     return image
 
 
+def panel(image):
+    # Native pixels avoid fractional sampling in narrow repaint clips.
+    # Match the full-screen transform's half-sample vertical phase.
+    image = image.resize((32, 40), Image.Resampling.NEAREST)
+    if image.crop((0, 0, 32, 1)).getbbox():
+        raise ValueError("Keep the transparent top border for pixel alignment")
+    return image.crop((0, 1, 32, 41))
+
+
 def encode(name,image):
+    image=panel(image)
     data=bytearray()
     for y in range(image.height):
         for x in range(image.width):
@@ -91,14 +101,14 @@ def encode(name,image):
             assert a in (0,255)
             data.extend(pack("<H",((r>>3)<<11)|((g>>2)<<5)|(b>>3)))
     data.extend(image.getchannel("A").tobytes())
-    assert len(data)==16*20*3
+    assert len(data)==32*40*3
     var="lw_threshold_"+name
     out=["_Alignas(4) static const uint8_t "+var+"_pixels[] = {"]
     for i in range(0,len(data),20):
         out.append("    "+",".join("0x%02x"%b for b in data[i:i+20])+",")
     out.extend(["};","static const lv_image_dsc_t "+var+" = {",
                 "    .header = { .magic = LV_IMAGE_HEADER_MAGIC, .cf = LV_COLOR_FORMAT_RGB565A8,",
-                "                .w = 16, .h = 20, .stride = 32 },",
+                "                .w = 32, .h = 40, .stride = 64 },",
                 "    .data_size = sizeof("+var+"_pixels), .data = "+var+"_pixels,",
                 "};"])
     return out
@@ -115,6 +125,6 @@ if __name__ == "__main__":
         if options.export:
             options.export.mkdir(exist_ok=True,parents=True)
             image.save(options.export/(name+".png"))
-            image.resize((32,40),Image.Resampling.NEAREST).save(options.export/(name+"-2x.png"))
+            panel(image).save(options.export/(name+"-2x.png"))
     TARGET.write_bytes(("\n".join(parts)+"\n").encode("ascii"))
-    print("Garden and home: two 16x20 RGB565A8 doorways; 1920 bytes excluding descriptors.")
+    print("Garden and home: two 32x40 RGB565A8 doorways; 7680 bytes excluding descriptors.")

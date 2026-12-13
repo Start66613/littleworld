@@ -34,7 +34,7 @@ static inline lv_obj_t *lw_scene_nav_create(lv_obj_t *parent, bool returning, lv
     lv_image_set_src(threshold, returning ? &lw_threshold_home : &lw_threshold_garden);
     lv_image_set_pivot(threshold, 0, 0);
     lv_image_set_antialias(threshold, false);
-    lv_image_set_scale(threshold, 2 * LV_SCALE_NONE);
+    /* Native-size art keeps narrow, partially clipped rain/snow redraws phase-stable. */
     lv_obj_set_pos(threshold, 9, 4);
 
     static const lv_point_precise_t right[] = {{2, 8}, {15, 8}, {10, 3}, {15, 8}, {10, 13}};
