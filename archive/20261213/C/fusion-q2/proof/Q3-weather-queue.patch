@@ -1,0 +1,110 @@
+diff --git a/firmware/components/lw_ui/src/lw_v52_snow_view.h b/firmware/components/lw_ui/src/lw_v52_snow_view.h
+--- a/firmware/components/lw_ui/src/lw_v52_snow_view.h
++++ b/firmware/components/lw_ui/src/lw_v52_snow_view.h
+@@ -306,14 +306,26 @@
+ static void snow_prepare_damage(lw_snow_view_t *s)
+ {
+     lw_weather_damage_t d={0};
++    unsigned goal=LW_DAMAGE_GOAL;
+     for (unsigned i=0;i<LW_SNOW_FLAKES;++i) {
+         const lw_snow_particle_t *p=s->particle+i;
+-        if (!p->shown) continue;
+         const int half=p->depth==2u?5:2+p->depth;
+-        lw_damage_move(&d,s->flakes[i],p->x/LW_SNOW_Q-half-p->shown_x,
+-                       p->y/LW_SNOW_Q-half-p->shown_y);
+-    }
+-    lw_damage_prepare(&d);
++        const int x=p->x/LW_SNOW_Q-half, y=p->y/LW_SNOW_Q-half;
++        /* New flakes have no previous rectangle. On visible arrivals or
++         * teleports leave two extra slots for the old/new edge footprints.
++         * Keep the ordinary snow budget on all other updates. */
++        if (!p->shown) {
++            const int size=2*half;
++            if (x<1024 && x+size>0 && y<600 && y+size>0 &&
++                (!s->winter_plate || p->rest_ms || !snow_behind_prop(p->depth,x,y,size)))
++                goal=LW_DAMAGE_GOAL-2u;
++            continue;
++        }
++        const int dx=x-p->shown_x, dy=y-p->shown_y;
++        if (dx>32 || dx< -32 || dy>100 || dy< -32) goal=LW_DAMAGE_GOAL-2u;
++        lw_damage_move(&d,s->flakes[i],dx,dy);
++    }
++    lw_damage_prepare_to(&d,goal);
+ }
+ 
+ static void lw_snow_update(lw_snow_view_t *s, bool enabled, bool full, bool winter_plate,
+@@ -361,6 +373,20 @@
+         s->exhaling=true; s->breathe=now; ++s->breaths;
+         s->next_breath=now+3600u+snow_draw(s)%3400u;
+     }
++    /* The four exhaled puffs can enqueue a dozen tiny invalidations:
++     * movement, diameter and opacity. Their whole path is bounded by
++     * x = [509,574], y = [232,250] in scene space. Predeclare a local
++     * envelope; LVGL still handles any future out-of-envelope movement. */
++    if (full && s->exhaling && s->puffs[0]) {
++        lv_obj_t *parent = lv_obj_get_parent(s->puffs[0]);
++        if (parent) {
++            lv_area_t layer;
++            lv_obj_get_coords(parent, &layer);
++            const lv_area_t cloud = {layer.x1 + 508, layer.y1 + 231,
++                                     layer.x1 + 575, layer.y1 + 251};
++            lv_obj_invalidate_area(parent, &cloud);
++        }
++    }
+     for (unsigned i=0;i<LW_SNOW_PUFFS;++i) {
+         lv_obj_t *o=s->puffs[i]; if (!o) continue;
+         unsigned age=now-s->breathe;
+diff --git a/firmware/components/lw_ui/src/lw_v52_weather_damage.h b/firmware/components/lw_ui/src/lw_v52_weather_damage.h
+--- a/firmware/components/lw_ui/src/lw_v52_weather_damage.h
++++ b/firmware/components/lw_ui/src/lw_v52_weather_damage.h
+@@ -39,12 +39,13 @@
+     d->box[d->count++]=a;
+ }
+ 
+-static void lw_damage_prepare(lw_weather_damage_t *d)
++static void lw_damage_prepare_to(lw_weather_damage_t *d, unsigned goal)
+ {
+-    if (!d->parent || d->count<12u) return;
++    /* A wave of wraps can expose formerly hidden drops in the same tick. */
++    if (!d->parent || d->count == 0u) return;
+     /* Leave slots for gusts, breathing, shadows, animals and other layers.
+      * Merge only a handful of neighbouring boxes, at minimum area cost. */
+-    while (d->count>LW_DAMAGE_GOAL) {
++    while (d->count>goal) {
+         int best=11000;
+         unsigned ai=0,bi=0;
+         for (unsigned i=0;i+1<d->count;++i) for (unsigned j=i+1;j<d->count;++j) {
+@@ -58,3 +59,8 @@
+     }
+     for (unsigned i=0;i<d->count;++i) lv_obj_invalidate_area(d->parent,d->box+i);
+ }
++
++static void lw_damage_prepare(lw_weather_damage_t *d)
++{
++    lw_damage_prepare_to(d, LW_DAMAGE_GOAL);
++}
+diff --git a/firmware/components/lw_ui/src/lw_v52_wind_view.h b/firmware/components/lw_ui/src/lw_v52_wind_view.h
+--- a/firmware/components/lw_ui/src/lw_v52_wind_view.h
++++ b/firmware/components/lw_ui/src/lw_v52_wind_view.h
+@@ -129,6 +129,21 @@
+         w->visible += next.opacity != 0;
+         if (old->x == next.x && old->y == next.y && old->reach == next.reach &&
+             old->bend == next.bend && old->opacity == next.opacity && old->shade == next.shade) continue;
++        if (old->opacity && next.opacity) {
++            /* Reserve one dirty slot, rather than two, when the renderer
++             * would join the two streak bounds anyway. Keep long jumps split. */
++            const lv_area_t a = lw_wind_bounds(&layer, old);
++            const lv_area_t b = lw_wind_bounds(&layer, &next);
++            const lv_area_t both = {
++                a.x1 < b.x1 ? a.x1 : b.x1, a.y1 < b.y1 ? a.y1 : b.y1,
++                a.x2 > b.x2 ? a.x2 : b.x2, a.y2 > b.y2 ? a.y2 : b.y2
++            };
++            if (lv_area_get_size(&both) < lv_area_get_size(&a) + lv_area_get_size(&b)) {
++                *old = next;
++                lv_obj_invalidate_area(w->object, &both);
++                continue;
++            }
++        }
+         if (old->opacity) {
+             const lv_area_t dirty = lw_wind_bounds(&layer, old);
+             lv_obj_invalidate_area(w->object, &dirty);
