@@ -8,8 +8,11 @@
 #if LW_V51_COMPACT_WALL_CLOCK
 LV_FONT_DECLARE(lw_font_44);
 
-enum { WALL_X = 636, WALL_Y = 20, WALL_W = 130, WALL_H = 84 };
-_Static_assert((int)WALL_X >= (int)LW_V51_CLOCK_X && WALL_X + WALL_W <= LW_V51_CLOCK_X + LW_V51_CLOCK_W,
+enum {
+    WALL_X = 636, WALL_Y = 20, WALL_W = 130, WALL_H = 84,
+    WALL_HIT_X = LW_V51_CLOCK_X, WALL_HIT_RIGHT = LW_V51_CLOCK_X + LW_V51_CLOCK_W
+};
+_Static_assert(WALL_X >= WALL_HIT_X && WALL_X + WALL_W <= WALL_HIT_RIGHT,
                "compact clock must remain inside the established clock hit area");
 _Static_assert(WALL_Y + WALL_H + 21 < 158, "stale-time caption must also stay inside the hit area");
 
