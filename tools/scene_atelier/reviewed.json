@@ -14,6 +14,15 @@
   "daily-room.lwr": [
     "da50673917fef45c696b68464257f329b7957dfcab39afdc2f1e35fa9dcebc39"
   ],
+  "rooms/kitchen-day.lwrm": [
+    "13f5529165ac41f8bbb6772bd99520aa1f88be043497074fc2d4d148aeb83dba"
+  ],
+  "rooms/kitchen-dusk.lwrm": [
+    "fa5be8f373b8ab13909a46d9c8bf3d7444fa4220269ae8c8796dca459b488786"
+  ],
+  "rooms/kitchen-night.lwrm": [
+    "2437546faf6f5a65ce9c6652b50e898d069e0d47713949b45dae571f91100997"
+  ],
   "weather/courtyard-bench-empty-day.lwr": [
     "e284d8e72c71d0fefa9cfab3c51f24c7f91b391835ca342a937b9c46530fe644"
   ],

@@ -21,13 +21,15 @@ from PIL import Image, ImageFilter
 from brushes import Layer, SIZE
 import home
 import garden
+import kitchen
 
 HERE=Path(__file__).resolve().parent
 REVIEWED=json.loads((HERE/'reviewed.json').read_text(encoding='utf-8'))
 WET=[f'weather/courtyard-{sky}-{time}.lwr' for sky in ('rain','storm') for time in ('day','night')]
 WET_INDEX='weather/wet-layout.bin'
 REF={'home':'daily-room-day.lwr','garden':'courtyard-day.lwr'}
-VERSION='camellia-05'
+VERSION='camellia-07'
+KITCHEN_REF='rooms/kitchen-day.lwrm'
 
 
 def sha(raw):
@@ -35,8 +37,13 @@ def sha(raw):
 
 
 def unpack(raw):
-    if len(raw)!=1228816 or raw[:12]!=struct.pack('<8sHH',b'LWSR0001',*SIZE):
-        raise ValueError('Source must be a 1024x600 LWSR0001 plate')
+    if len(raw)!=1228816:
+        raise ValueError('Source must be a 1024x600 plate')
+    if raw[:4]==b'LRM1':
+        expected=struct.pack('<4sHHII',b'LRM1',*SIZE,1228800,zlib.crc32(raw[16:]))
+        if raw[:16]!=expected: raise ValueError('Invalid LRM1 header or CRC')
+    elif raw[:12]!=struct.pack('<8sHH',b'LWSR0001',*SIZE):
+        raise ValueError('Unknown plate header')
     bits=np.frombuffer(raw,'<u2',offset=16).reshape(600,1024)
     rgb=np.stack((bits>>11,(bits>>5)&63,bits&31),axis=2)
     return ((rgb*255+np.array([15,31,15]))//np.array([31,63,31])).astype(np.uint8)
@@ -52,7 +59,7 @@ def light_profile(rgb):
 
 @functools.lru_cache(maxsize=6)
 def painted(scene,wet,night):
-    layers=home.layers() if scene=='home' else garden.layers(wet,night)
+    layers=(home.layers() if scene=='home' else kitchen.layers() if scene=='kitchen' else garden.layers(wet,night))
     drawing=Layer(); bounds={}
     for name,layer in layers.items():
         drawing.merge(layer)
@@ -70,7 +77,7 @@ def recolor(name,raw,scene,reference):
     cx=np.nonzero(mask)
     pixels=rgb[cx].astype(np.float32)
     before=reference[cx]
-    local=light_profile(rgb)[cx] if name!=REF[scene] else before
+    local=light_profile(rgb)[cx] if name!=REF.get(scene,KITCHEN_REF) else before
     # Green leaves retain their colour under amber practicals. In blue shade
     # use mostly native chroma, picking up an ambient floor from nearby stone.
     illum=np.clip((local+7)/(before+7),.09,1.45)
@@ -95,6 +102,11 @@ def recolor(name,raw,scene,reference):
         tint=np.where(gate,glaze_strength*glaze+(1-glaze_strength)*local,tint)
         tint=np.where(rose,.91*tint+.09*local,tint)
         tint=np.where(fleck,.77*tint+.23*local,tint)
+    if scene=='kitchen':
+        # Keep neutral linen from turning orange twice in the lamp hotspot.
+        # Let the darkest corner pick up the room's evening blue wash.
+        tint=.82*tint+.18*(ink*mean)
+        tint=tint*(1-dark*.12)+local*dark*.12
     if scene=='home':
         # Expose fibres and existing cast shadow variations through the weave.
         x,y=cx[1],cx[0]
@@ -108,7 +120,11 @@ def recolor(name,raw,scene,reference):
     out=np.frombuffer(raw,'<u2',offset=16).reshape(600,1024).copy()
     count=int(np.count_nonzero(out[cx]!=bits));out[cx]=bits
     if not 100<count<58000: raise ValueError(f'Unexpected paint coverage: {name}: {count}')
-    after=raw[:16]+out.astype('<u2',copy=False).tobytes()
+    data=out.astype('<u2',copy=False).tobytes()
+    header=raw[:16]
+    if scene=='kitchen':
+        header=raw[:12]+struct.pack('<I',zlib.crc32(data))
+    after=header+data
     return after,{'file':name,'scene':scene,'changed_pixels':count,
                   'source':sha(raw),'result':sha(after),'crc32':f'{zlib.crc32(after):08x}',
                   'bytes':len(after),'bounds_half_open':bounds}
@@ -141,13 +157,17 @@ def build(base,output,fallback=None):
         raw=read(name)
         if raw is None: raise ValueError(f'Missing reference: {name}. Set --public-fallback for the public fixture.')
         refs[scene]=light_profile(unpack(raw))
+    kitchen_source=read(KITCHEN_REF)
+    if kitchen_source is not None:
+        refs['kitchen']=light_profile(unpack(kitchen_source))
     rows=[];wet_crcs={}
     with tempfile.TemporaryDirectory(dir=output.parent,prefix='.camellia-') as d:
         stage=Path(d)/'overlay';stage.mkdir()
         for name in sorted(REVIEWED):
             raw=read(name)
             if raw is None: continue
-            scene='garden' if 'courtyard' in name else 'home'
+            scene='kitchen' if name.startswith('rooms/kitchen-') else 'garden' if 'courtyard' in name else 'home'
+            if scene not in refs: raise ValueError(f'No lighting reference for {name}')
             after,row=recolor(name,raw,scene,refs[scene])
             dest=stage/name;dest.parent.mkdir(exist_ok=True,parents=True)
             dest.write_bytes(after)
@@ -169,7 +189,7 @@ def build(base,output,fallback=None):
             (stage/WET_INDEX).write_bytes(updated)
             rows.append({'file':WET_INDEX,'source':sha(old),'result':sha(updated),
                          'crc32':f'{zlib.crc32(updated):08x}','bytes':len(updated)})
-        audit={'version':VERSION,'format':'LWSR0001, RGB565-LE','canvas':list(SIZE),
+        audit={'version':VERSION,'format':'LWSR0001 / LRM1, RGB565-LE','canvas':list(SIZE),
                'bytes_delta':0,'resources':rows}
         (stage/'scene-art.json').write_text(json.dumps(audit,ensure_ascii=False,indent=2)+'\n',encoding='utf-8')
         stage.rename(output)

@@ -28,12 +28,28 @@ def verify(base,overlay,fallback=None):
         after=(overlay/n).read_bytes()
         check(raw is not None and sha(raw)==row['source'] and sha(after)==row['result'],n+' signature')
         check(len(raw)==len(after)==row['bytes']==1228816,n+' size')
-        check(after[:16]==raw[:16],n+' header')
+        if n.endswith('.lwrm'):
+            for data in (raw,after):
+                expected=struct.pack('<4sHHII',b'LRM1',1024,600,1228800,zlib.crc32(data[16:]))
+                check(data[:16]==expected,n+' LRM1 header/CRC')
+        else: check(after[:16]==raw[:16],n+' header')
         check(f'{zlib.crc32(after):08x}'==row['crc32'],n+' CRC')
         def plane(b):return np.frombuffer(b,'<u2',offset=16).reshape(600,1024)
         diff=plane(raw)!=plane(after)
         check(diff.sum()==row['changed_pixels'],n+' coverage')
-        if row['scene']=='home':
+        if row['scene']=='kitchen':
+            # Exact renderer coverage. Everything else (windows, doors, lamp,
+            # counters, chairs, floor and activities) must be identical.
+            allowed=np.zeros_like(diff)
+            for y in range(441,490):
+                lo,hi=((579-(y-441)*19//34,826+(y-441)*27//34) if y<475 else
+                       (560,853) if y<484 else (571,839))
+                allowed[y,lo:hi+1]=True
+            allowed[348:389,230:273]=True
+            allowed[240:285,720:780]=True
+            check(not np.any(diff&~allowed),n+' outside table, oven rail, fridge note')
+            protected={'oven-dials':(189,321,289,350),'handle':(695,250,724,328)}
+        elif row['scene']=='home':
             protected={'complete animated window':(0,0,297,272),
                        'seated actors':(438,128,620,380),'pet bed':(855,372,1024,465),
                        'interaction frame':(406,47,529,155),'central rug':(406,443,606,506)}
