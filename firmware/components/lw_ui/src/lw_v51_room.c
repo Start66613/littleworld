@@ -567,11 +567,7 @@ static void update_todo(void)
     for (unsigned i = 0; i < TODO_LIMIT; ++i) {
         visible(room.rows[i], i < count);
         if (i < count) {
-            if (strcmp(lv_label_get_text(room.titles[i]), next[i].title) != 0) {
-                lv_obj_set_style_text_font(room.titles[i], lw_v51_ime_display_font(next[i].title), 0);
-            }
             room_reminder_measure(i, next[i].time);
-            label_text(room.titles[i], next[i].title);
             label_text(room.at[i], next[i].time);
         }
     }
